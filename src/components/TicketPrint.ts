@@ -29,9 +29,12 @@ export interface TicketData {
   change: number;
   currencySymbol: string;
   sellerName: string;
+  registerName?: string | null;
   paymentDetails?: Record<string, string | boolean | null>;
   wallet?: WalletSaleResult | null;
 }
+
+const SEP_LINE = '---------------------------------------';
 
 const escapeHtml = (value: string): string =>
   value.replace(/[&<>'"]/g, (character) => ({
@@ -46,6 +49,33 @@ const moneyClean = (value: number, symbol: string): string => {
   const num = Number(value) || 0;
   const formatted = Number.isInteger(num) ? String(num) : num.toFixed(2);
   return `${symbol}${formatted}`;
+};
+
+const resolveRegisterName = (data: TicketData): string => {
+  const details = data.paymentDetails;
+  const fromDetails =
+    (details && (details.cash_register_name || details.register_name || details.caja_name)) || '';
+  if (typeof fromDetails === 'string' && fromDetails.trim()) {
+    return fromDetails.trim();
+  }
+  if (data.registerName && data.registerName.trim()) {
+    return data.registerName.trim();
+  }
+  try {
+    const raw = window.localStorage.getItem('pos_active_register') || window.localStorage.getItem('pos_register_name') || '';
+    if (raw) {
+      if (raw.startsWith('{')) {
+        const parsed = JSON.parse(raw) as { name?: string; register_name?: string; code?: string };
+        const candidate = parsed.name || parsed.register_name || parsed.code || '';
+        if (candidate) return String(candidate).trim();
+      } else {
+        return raw.trim();
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'DTPV-02';
 };
 
 const barcodeSvg = (value: string): string => {
@@ -100,7 +130,7 @@ function buildPaymentDetailsHtml(data: TicketData): string {
     } catch {
       rows = `<div class="row"><span>Desglose:</span><span>${escapeHtml(String(details.mixed_payments))}</span></div>`;
     }
-    return rows ? `<div class="sep-dash">----------------------------------------------</div><div class="center small">Desglose de pago mixto</div>${rows}` : '';
+    return rows ? `<div class="sep-line">${SEP_LINE}</div><div class="center small">Desglose de pago mixto</div>${rows}` : '';
   }
   const lines: string[] = [];
   if (data.paymentMethod === 'tarjeta') {
@@ -126,7 +156,7 @@ function buildPaymentDetailsHtml(data: TicketData): string {
     if (details.transfer_origin_account) lines.push(`<div class="row"><span>Cta. origen:</span><span>${escapeHtml(String(details.transfer_origin_account))}</span></div>`);
     if (details.transfer_concept) lines.push(`<div>Concepto: ${escapeHtml(String(details.transfer_concept))}</div>`);
   }
-  return lines.length ? `<div class="sep-dash">----------------------------------------------</div><div class="center small">Detalles de pago</div>${lines.join('')}` : '';
+  return lines.length ? `<div class="sep-line">${SEP_LINE}</div><div class="center small">Detalles de pago</div>${lines.join('')}` : '';
 }
 
 function buildWalletHtml(data: TicketData): string {
@@ -138,7 +168,7 @@ function buildWalletHtml(data: TicketData): string {
     `<div class="row"><span>PUNTOS GANADOS:</span><span>${wallet.points_earned.toFixed(2)} pts</span></div>`,
     `<div class="row"><span>SALDO MONEDERO:</span><span>${moneyClean(wallet.balance, data.currencySymbol)}</span></div>`,
   ];
-  return `<div class="sep-dash">----------------------------------------------</div><div class="totals">${rows.join('')}</div>`;
+  return `<div class="sep-line">${SEP_LINE}</div><div class="totals">${rows.join('')}</div>`;
 }
 
 function buildTicketBody(data: TicketData): string {
@@ -149,10 +179,12 @@ function buildTicketBody(data: TicketData): string {
         ? 'PAGO MIXTO'
         : data.paymentMethod.replace(/_/g, ' ').toUpperCase();
 
+  const registerLabel = resolveRegisterName(data);
+
   const itemsHtml = data.items
     .map((item) => {
       const clave = (item.barcode || item.sku || '').slice(-4) || '-';
-      return `<div class="item-block"><div class="item-desc">${escapeHtml(item.product_name)}</div><div class="item-row"><span class="c-clave">${escapeHtml(clave)}</span><span class="c-cant">${item.quantity}</span><span class="c-precio">${moneyClean(item.unit_price, data.currencySymbol)}</span><span class="c-importe">${moneyClean(item.line_total, data.currencySymbol)}</span></div></div><div class="sep-dash">----------------------------------------------</div>`;
+      return `<div class="item-block"><div class="item-desc">${escapeHtml(item.product_name)}</div><div class="item-row"><span class="c-clave">${escapeHtml(clave)}</span><span class="c-cant">${item.quantity}</span><span class="c-precio">${moneyClean(item.unit_price, data.currencySymbol)}</span><span class="c-importe">${moneyClean(item.line_total, data.currencySymbol)}</span></div></div><div class="sep-line">${SEP_LINE}</div>`;
     })
     .join('');
 
@@ -163,7 +195,7 @@ function buildTicketBody(data: TicketData): string {
   const walletHtml = buildWalletHtml(data);
   const discountHtml = data.discount > 0 ? `<div class="row"><span>DESCUENTO:</span><span>-${moneyClean(data.discount, data.currencySymbol)}</span></div>` : '';
 
-  return `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}${data.branch?.phone ? `<div>${escapeHtml(data.branch.phone)}</div>` : ''}</div></header><div class="sep-double">==============================</div><div class="cols-title">DESCRIPCION</div><div class="cols-header"><span class="c-clave">CLAVE</span><span class="c-cant">CANT</span><span class="c-precio">PREC</span><span class="c-importe">IMP</span></div><div class="sep-double">==============================</div>${itemsHtml}<div class="totals-section">${discountHtml}<div class="total-main"><span>TOTAL, A PAGAR:</span><span>${moneyClean(data.total, data.currencySymbol)}</span></div><div class="payment-method">${escapeHtml(paymentLabel)}</div><div class="payment-line"><span>PAGO CON:</span><span>${moneyClean(data.amountReceived || data.total, data.currencySymbol)}</span></div><div class="payment-line"><span>CAMBIO:</span><span>${moneyClean(data.change, data.currencySymbol)}</span></div></div>${walletHtml}${paymentDetailsHtml}<div class="sep-double">==============================</div><div class="meta-section"><div>${escapeHtml(data.createdAt)}</div><div>F: ${escapeHtml(data.folio)}</div><div>CAJA: ${escapeHtml(data.branch?.name || 'NOMBRE DE CAJA')}</div><div>Cliente: ${escapeHtml(data.customerName)}</div><div class="attendant">LE ATENDIO: ${escapeHtml(data.sellerName)}</div></div>${barcodeSvg(data.folio)}<div class="thanks-footer">GRACIAS POR SU COMPRA</div><div class="ticket-cut-space"></div>`;
+  return `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}${data.branch?.phone ? `<div>${escapeHtml(data.branch.phone)}</div>` : ''}</div></header><div class="sep-line">${SEP_LINE}</div><div class="cols-title">DESCRIPCION</div><div class="cols-header"><span class="c-clave">CLAVE</span><span class="c-cant">CANT</span><span class="c-precio">PREC</span><span class="c-importe">IMP</span></div><div class="sep-line">${SEP_LINE}</div>${itemsHtml}<div class="totals-section">${discountHtml}<div class="total-main"><span>TOTAL, A PAGAR:</span><span>${moneyClean(data.total, data.currencySymbol)}</span></div><div class="payment-method">${escapeHtml(paymentLabel)}</div><div class="payment-line"><span>PAGO CON:</span><span>${moneyClean(data.amountReceived || data.total, data.currencySymbol)}</span></div><div class="payment-line"><span>CAMBIO:</span><span>${moneyClean(data.change, data.currencySymbol)}</span></div></div>${walletHtml}${paymentDetailsHtml}<div class="sep-line">${SEP_LINE}</div><div class="meta-section"><div>${escapeHtml(data.createdAt)}</div><div>F: ${escapeHtml(data.folio)}</div><div>CAJA: ${escapeHtml(registerLabel)}</div><div>Cliente: ${escapeHtml(data.customerName)}</div><div class="attendant">LE ATENDIO: ${escapeHtml(data.sellerName)}</div></div>${barcodeSvg(data.folio)}<div class="thanks-footer">GRACIAS POR SU COMPRA</div><div class="ticket-cut-space"></div>`;
 }
 
 function buildTicketDocument(data: TicketData): string {
@@ -173,14 +205,13 @@ function buildTicketDocument(data: TicketData): string {
     @page { size: ${width} auto; margin: 0mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; page-break-inside: avoid; }
     html, body { width: ${width}; margin: 0; padding: 0; background: #fff; color: #000; }
-    body { width: 48mm; margin: 0 auto; padding: 1.5mm 0 2mm 0; font-family: Arial, Helvetica, sans-serif; font-size: 9.5px; line-height: 1.16; color: #000; -webkit-font-smoothing: none; }
+    body { width: 47.5mm; margin: 0; padding: 1.5mm 0 2mm 0.5mm; font-family: Arial, Helvetica, sans-serif; font-size: 9.5px; line-height: 1.16; color: #000; -webkit-font-smoothing: none; }
     header { text-align: center; color: #000; }
     .header-logo { font-size: 9.5px; font-weight: 500; margin-bottom: 0.5mm; }
     .logo { display: block; max-width: 100%; max-height: 18mm; margin: 0 auto 0.8mm; object-fit: contain; }
     .store-title { font-size: 10.5px; font-weight: 800; text-transform: uppercase; line-height: 1.15; margin-bottom: 0.5mm; }
     .store-sub { font-size: 9px; font-weight: 500; line-height: 1.15; }
-    .sep-double { font-family: 'Courier New', Courier, monospace; font-size: 8.5px; font-weight: 700; letter-spacing: -0.6px; white-space: nowrap; overflow: hidden; margin: 1mm 0; }
-    .sep-dash { font-family: 'Courier New', Courier, monospace; font-size: 8px; font-weight: 600; letter-spacing: -0.5px; white-space: nowrap; overflow: hidden; margin: 0.6mm 0; }
+    .sep-line { font-family: 'Courier New', Courier, monospace; font-size: 8px; font-weight: 400; letter-spacing: -0.4px; white-space: nowrap; overflow: hidden; margin: 0.8mm 0; }
     .cols-title { font-size: 9.5px; font-weight: 800; margin-bottom: 0.4mm; }
     .cols-header { display: flex; justify-content: space-between; font-size: 9px; font-weight: 800; }
     .item-block { margin: 0.5mm 0; }
@@ -299,20 +330,22 @@ export async function generateTicketPdfBase64(data: TicketData): Promise<string>
 }
 
 export function buildTicketText(data: TicketData): string {
+  const registerLabel = resolveRegisterName(data);
   const lines: string[] = [];
   lines.push(`*${data.storeName}*`);
   branchAddress(data.branch).forEach((line) => lines.push(line));
   if (data.branch?.phone) lines.push(`Tel: ${data.branch.phone}`);
-  lines.push('==============================');
+  lines.push(SEP_LINE);
   lines.push(`Folio: ${data.folio}`);
   lines.push(`Fecha: ${data.createdAt}`);
+  lines.push(`CAJA: ${registerLabel}`);
   lines.push(`Vendedor: ${data.sellerName}`);
   lines.push(`Cliente: ${data.customerName}`);
-  lines.push('==============================');
+  lines.push(SEP_LINE);
   data.items.forEach((item) => {
     lines.push(item.product_name.toUpperCase());
     lines.push(`${item.quantity} x ${moneyClean(item.unit_price, data.currencySymbol)} = ${moneyClean(item.line_total, data.currencySymbol)}`);
-    lines.push('----------------------------------------------');
+    lines.push(SEP_LINE);
   });
   if (data.discount > 0) lines.push(`DESCUENTO: -${moneyClean(data.discount, data.currencySymbol)}`);
   lines.push(`*TOTAL, A PAGAR: ${moneyClean(data.total, data.currencySymbol)}*`);
@@ -326,7 +359,7 @@ export function buildTicketText(data: TicketData): string {
     lines.push(`PUNTOS GANADOS: ${data.wallet.points_earned.toFixed(2)} pts`);
     lines.push(`SALDO MONEDERO: ${moneyClean(data.wallet.balance, data.currencySymbol)}`);
   }
-  lines.push('==============================');
+  lines.push(SEP_LINE);
   lines.push(`LE ATENDIO: ${data.sellerName.toUpperCase()}`);
   lines.push('GRACIAS POR SU COMPRA');
   return lines.join('\n');
@@ -365,31 +398,30 @@ function buildCashTicketDocument(data: CashTicketData): string {
   const sectionsHtml = (data.sections ?? [])
     .map(
       (s) =>
-        `<div class="sep-dash">----------------------------------------------</div><div class="center small">${escapeHtml(s.heading)}</div>${s.rows
+        `<div class="sep-line">${SEP_LINE}</div><div class="center small">${escapeHtml(s.heading)}</div>${s.rows
           .map((r) => `<div class="row"><span>${escapeHtml(r.label)}</span><span>${escapeHtml(r.value)}</span></div>`)
           .join('')}`
     )
     .join('');
   const resultHtml =
     data.resultLabel && data.resultValue
-      ? `<div class="sep-double">==============================</div><div class="row total-main"><span>${escapeHtml(data.resultLabel)}</span><span>${escapeHtml(data.resultValue)}</span></div>`
+      ? `<div class="sep-line">${SEP_LINE}</div><div class="row total-main"><span>${escapeHtml(data.resultLabel)}</span><span>${escapeHtml(data.resultValue)}</span></div>`
       : '';
   const signatureHtml = data.signatureLine
-    ? `<div class="sep-dash">----------------------------------------------</div><div style="margin-top:6mm;text-align:center;"><div style="border-top:1px solid #000;width:70%;margin:0 auto;"></div><div class="small" style="margin-top:1mm;">Firma del cajero</div></div>`
+    ? `<div class="sep-line">${SEP_LINE}</div><div style="margin-top:6mm;text-align:center;"><div style="border-top:1px solid #000;width:70%;margin:0 auto;"></div><div class="small" style="margin-top:1mm;">Firma del cajero</div></div>`
     : '';
-  const body = `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}</div></header><div class="sep-double">==============================</div><div class="center small">${escapeHtml(data.title)}</div><div class="sep-double">==============================</div>${rowsHtml}${sectionsHtml}${resultHtml}${signatureHtml}<div class="thanks-footer">GRACIAS POR SU PREFERENCIA</div><div class="ticket-cut-space"></div>`;
+  const body = `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}</div></header><div class="sep-line">${SEP_LINE}</div><div class="center small">${escapeHtml(data.title)}</div><div class="sep-line">${SEP_LINE}</div>${rowsHtml}${sectionsHtml}${resultHtml}${signatureHtml}<div class="thanks-footer">GRACIAS POR SU PREFERENCIA</div><div class="ticket-cut-space"></div>`;
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(data.title)} ${escapeHtml(data.folio)}</title><style>
     @page { size: ${width} auto; margin: 0mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; page-break-inside: avoid; }
     html, body { width: ${width}; margin: 0; padding: 0; background: #fff; color: #000; }
-    body { width: 48mm; margin: 0 auto; padding: 1.5mm 0 2mm 0; font-family: Arial, Helvetica, sans-serif; font-size: 9.5px; line-height: 1.16; color: #000; -webkit-font-smoothing: none; }
+    body { width: 47.5mm; margin: 0; padding: 1.5mm 0 2mm 0.5mm; font-family: Arial, Helvetica, sans-serif; font-size: 9.5px; line-height: 1.16; color: #000; -webkit-font-smoothing: none; }
     header { text-align: center; color: #000; }
     .header-logo { font-size: 9.5px; font-weight: 500; margin-bottom: 0.5mm; }
     .logo { display: block; max-width: 70%; max-height: 18mm; margin: 0 auto 0.8mm; object-fit: contain; }
     .store-title { font-size: 10.5px; font-weight: 800; text-transform: uppercase; line-height: 1.15; margin-bottom: 0.5mm; }
     .store-sub { font-size: 9px; font-weight: 500; line-height: 1.15; }
-    .sep-double { font-family: 'Courier New', Courier, monospace; font-size: 8.5px; font-weight: 700; letter-spacing: -0.6px; white-space: nowrap; overflow: hidden; margin: 1mm 0; }
-    .sep-dash { font-family: 'Courier New', Courier, monospace; font-size: 8px; font-weight: 600; letter-spacing: -0.5px; white-space: nowrap; overflow: hidden; margin: 0.6mm 0; }
+    .sep-line { font-family: 'Courier New', Courier, monospace; font-size: 8px; font-weight: 400; letter-spacing: -0.4px; white-space: nowrap; overflow: hidden; margin: 0.8mm 0; }
     .row { display: flex; justify-content: space-between; gap: 3px; font-size: 9px; font-weight: 700; margin: 0.4mm 0; }
     .total-main { font-size: 11px; font-weight: 800; }
     .center { text-align: center; }
