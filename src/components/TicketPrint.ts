@@ -78,21 +78,36 @@ const resolveRegisterName = (data: TicketData): string => {
   return 'DTPV-02';
 };
 
-const barcodeSvg = (value: string): string => {
-  const bars = value.split('').flatMap((character) => {
-    const code = character.charCodeAt(0);
-    return Array.from({ length: 7 }, (_, index) => (((code >> index) & 1) === 1 ? 3 : 1));
-  });
-  const width = bars.reduce((sum, bar) => sum + bar, 0) + 16;
-  let x = 8;
-  const rectangles = bars
-    .map((bar, index) => {
-      const rect = index % 2 === 0 ? `<rect x="${x}" y="0" width="${bar}" height="34"/>` : '';
-      x += bar;
-      return rect;
-    })
-    .join('');
-  return `<svg class="barcode" viewBox="0 0 ${width} 44" role="img" aria-label="Código de barras ${escapeHtml(value)}"><g fill="#000">${rectangles}</g><text x="50%" y="43" text-anchor="middle">${escapeHtml(value)}</text></svg>`;
+const qrMatrix = (text: string): boolean[][] => {
+  const qr = QRCode.create(text || 'FOLIO', { errorCorrectionLevel: 'M' });
+  const size = qr.modules.size;
+  const data = qr.modules.data;
+  const matrix: boolean[][] = [];
+  for (let r = 0; r < size; r++) {
+    const row: boolean[] = [];
+    for (let c = 0; c < size; c++) {
+      row.push(Boolean(data[r * size + c]));
+    }
+    matrix.push(row);
+  }
+  return matrix;
+};
+
+const folioQrSvg = (folio: string): string => {
+  const cleanFolio = (folio || '').trim() || 'SIN-FOLIO';
+  const matrix = qrMatrix(cleanFolio);
+  const count = matrix.length;
+  const quiet = 2;
+  const totalModules = count + quiet * 2;
+  const rects: string[] = [];
+  for (let r = 0; r < count; r++) {
+    for (let c = 0; c < count; c++) {
+      if (matrix[r][c]) {
+        rects.push(`<rect x="${c + quiet}" y="${r + quiet}" width="1" height="1"/>`);
+      }
+    }
+  }
+  return `<div class="qr-block"><svg class="qr-code" viewBox="0 0 ${totalModules} ${totalModules}" width="84" height="84" shape-rendering="crispEdges" role="img" aria-label="Código QR folio ${escapeHtml(cleanFolio)}"><rect x="0" y="0" width="${totalModules}" height="${totalModules}" fill="#ffffff"/><g fill="#000000">${rects.join('')}</g></svg><div class="qr-folio-label">${escapeHtml(cleanFolio)}</div></div>`;
 };
 
 const branchAddress = (branch: Branch): string[] =>
@@ -195,7 +210,7 @@ function buildTicketBody(data: TicketData): string {
   const walletHtml = buildWalletHtml(data);
   const discountHtml = data.discount > 0 ? `<div class="row"><span>DESCUENTO:</span><span>-${moneyClean(data.discount, data.currencySymbol)}</span></div>` : '';
 
-  return `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}${data.branch?.phone ? `<div>${escapeHtml(data.branch.phone)}</div>` : ''}</div></header><div class="sep-line">${SEP_LINE}</div><div class="cols-title">DESCRIPCION</div><div class="cols-header"><span class="c-clave">CLAVE</span><span class="c-cant">CANT</span><span class="c-precio">PREC</span><span class="c-importe">IMP</span></div><div class="sep-line">${SEP_LINE}</div>${itemsHtml}<div class="totals-section">${discountHtml}<div class="total-main"><span>TOTAL, A PAGAR:</span><span>${moneyClean(data.total, data.currencySymbol)}</span></div><div class="payment-method">${escapeHtml(paymentLabel)}</div><div class="payment-line"><span>PAGO CON:</span><span>${moneyClean(data.amountReceived || data.total, data.currencySymbol)}</span></div><div class="payment-line"><span>CAMBIO:</span><span>${moneyClean(data.change, data.currencySymbol)}</span></div></div>${walletHtml}${paymentDetailsHtml}<div class="sep-line">${SEP_LINE}</div><div class="meta-section"><div>${escapeHtml(data.createdAt)}</div><div>F: ${escapeHtml(data.folio)}</div><div>CAJA: ${escapeHtml(registerLabel)}</div><div>Cliente: ${escapeHtml(data.customerName)}</div><div class="attendant">LE ATENDIO: ${escapeHtml(data.sellerName)}</div></div>${barcodeSvg(data.folio)}<div class="thanks-footer">GRACIAS POR SU COMPRA</div><div class="ticket-cut-space"></div>`;
+  return `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}${data.branch?.phone ? `<div>${escapeHtml(data.branch.phone)}</div>` : ''}</div></header><div class="sep-line">${SEP_LINE}</div><div class="cols-title">DESCRIPCION</div><div class="cols-header"><span class="c-clave">CLAVE</span><span class="c-cant">CANT</span><span class="c-precio">PREC</span><span class="c-importe">IMP</span></div><div class="sep-line">${SEP_LINE}</div>${itemsHtml}<div class="totals-section">${discountHtml}<div class="total-main"><span>TOTAL, A PAGAR:</span><span>${moneyClean(data.total, data.currencySymbol)}</span></div><div class="payment-method">${escapeHtml(paymentLabel)}</div><div class="payment-line"><span>PAGO CON:</span><span>${moneyClean(data.amountReceived || data.total, data.currencySymbol)}</span></div><div class="payment-line"><span>CAMBIO:</span><span>${moneyClean(data.change, data.currencySymbol)}</span></div></div>${walletHtml}${paymentDetailsHtml}<div class="sep-line">${SEP_LINE}</div><div class="meta-section"><div>${escapeHtml(data.createdAt)}</div><div>F: ${escapeHtml(data.folio)}</div><div>CAJA: ${escapeHtml(registerLabel)}</div><div>Cliente: ${escapeHtml(data.customerName)}</div><div class="attendant">LE ATENDIO: ${escapeHtml(data.sellerName)}</div></div>${folioQrSvg(data.folio)}<div class="thanks-footer">GRACIAS POR SU COMPRA</div><div class="ticket-cut-space"></div>`;
 }
 
 function buildTicketDocument(data: TicketData): string {
@@ -230,9 +245,9 @@ function buildTicketDocument(data: TicketData): string {
     .attendant { margin-top: 1mm; font-weight: 800; }
     .center { text-align: center; }
     .small { font-size: 8.5px; font-weight: 700; }
-    .barcode { display: block; width: 34mm; max-width: 100%; height: 9.5mm; margin: 2mm auto 0.5mm; page-break-inside: avoid; }
-    .barcode text { font: bold 6.5px 'Courier New', monospace; fill: #000; }
-    .barcode rect { fill: #000; }
+    .qr-block { margin: 1.8mm auto 0.5mm; text-align: center; page-break-inside: avoid; }
+    .qr-code { display: block; width: 22mm; height: 22mm; max-width: 100%; margin: 0 auto; }
+    .qr-folio-label { margin-top: 0.4mm; font: bold 6.5px 'Courier New', monospace; color: #000; text-align: center; word-break: break-all; }
     .thanks-footer { margin-top: 1.5mm; font-size: 10px; font-weight: 800; text-align: center; text-transform: uppercase; }
     .ticket-cut-space { height: 5mm; }
     @media print {
