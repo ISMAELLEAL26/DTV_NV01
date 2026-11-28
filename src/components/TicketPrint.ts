@@ -199,13 +199,13 @@ function buildTicketBody(data: TicketData): string {
 }
 
 function buildTicketDocument(data: TicketData): string {
-  const width = '48mm';
+  const width = '46mm';
   const bodyContent = buildTicketBody(data);
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ticket ${escapeHtml(data.folio)}</title><style>
     @page { size: ${width} auto; margin: 0mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; page-break-inside: avoid; }
     html, body { width: 100%; max-width: ${width}; margin: 0; padding: 0; background: #fff; color: #000; }
-    body { width: 100%; margin: 0; padding: 1.5mm 1.5mm 2mm 1mm; font-family: Arial, Helvetica, sans-serif; font-size: 9.5px; line-height: 1.16; color: #000; -webkit-font-smoothing: none; }
+    body { width: 100%; margin: 0; padding: 1.5mm 2.5mm 2mm 0.5mm; font-family: Arial, Helvetica, sans-serif; font-size: 9.5px; line-height: 1.16; color: #000; -webkit-font-smoothing: none; }
     header { text-align: center; color: #000; }
     .header-logo { font-size: 9.5px; font-weight: 500; margin-bottom: 0.5mm; }
     .logo { display: block; max-width: 100%; max-height: 18mm; margin: 0 auto 0.8mm; object-fit: contain; }
@@ -230,7 +230,7 @@ function buildTicketDocument(data: TicketData): string {
     .attendant { margin-top: 1mm; font-weight: 800; }
     .center { text-align: center; }
     .small { font-size: 8.5px; font-weight: 700; }
-    .barcode { display: block; width: 36mm; max-width: 100%; height: 9.5mm; margin: 2mm auto 0.5mm; page-break-inside: avoid; }
+    .barcode { display: block; width: 34mm; max-width: 100%; height: 9.5mm; margin: 2mm auto 0.5mm; page-break-inside: avoid; }
     .barcode text { font: bold 6.5px 'Courier New', monospace; fill: #000; }
     .barcode rect { fill: #000; }
     .thanks-footer { margin-top: 1.5mm; font-size: 10px; font-weight: 800; text-align: center; text-transform: uppercase; }
@@ -313,13 +313,13 @@ export async function generateTicketPdfBase64(data: TicketData): Promise<string>
     else iframe.addEventListener('load', () => resolve(), { once: true });
   });
   await new Promise<void>((resolve) => setTimeout(resolve, 300));
-  const pdf = new jsPDF({ unit: 'mm', format: [48, 297], orientation: 'portrait' });
+  const pdf = new jsPDF({ unit: 'mm', format: [46, 297], orientation: 'portrait' });
   const bodyEl = doc.body;
   await pdf.html(bodyEl, {
     callback: () => {},
     x: 1,
     y: 2,
-    width: 46,
+    width: 44,
     windowWidth: 240,
     autoPaging: 'text',
   });
@@ -390,7 +390,7 @@ export interface CashTicketData {
 }
 
 function buildCashTicketDocument(data: CashTicketData): string {
-  const width = '48mm';
+  const width = '46mm';
   const addressHtml = branchAddress(data.branch).map((line) => `<div>${escapeHtml(line)}</div>`).join('');
   const logoSource = data.branch?.logo_url || data.logoUrl;
   const logoHtml = logoSource ? `<img class="logo" src="${escapeHtml(logoSource)}" alt="Logotipo" />` : `<div class="center header-logo">Logotipo</div>`;
@@ -415,7 +415,7 @@ function buildCashTicketDocument(data: CashTicketData): string {
     @page { size: ${width} auto; margin: 0mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; page-break-inside: avoid; }
     html, body { width: 100%; max-width: ${width}; margin: 0; padding: 0; background: #fff; color: #000; }
-    body { width: 100%; margin: 0; padding: 1.5mm 1.5mm 2mm 1mm; font-family: Arial, Helvetica, sans-serif; font-size: 9.5px; line-height: 1.16; color: #000; -webkit-font-smoothing: none; }
+    body { width: 100%; margin: 0; padding: 1.5mm 2.5mm 2mm 0.5mm; font-family: Arial, Helvetica, sans-serif; font-size: 9.5px; line-height: 1.16; color: #000; -webkit-font-smoothing: none; }
     header { text-align: center; color: #000; }
     .header-logo { font-size: 9.5px; font-weight: 500; margin-bottom: 0.5mm; }
     .logo { display: block; max-width: 70%; max-height: 18mm; margin: 0 auto 0.8mm; object-fit: contain; }
