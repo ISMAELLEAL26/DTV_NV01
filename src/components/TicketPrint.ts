@@ -33,32 +33,48 @@ export interface TicketData {
   wallet?: WalletSaleResult | null;
 }
 
-const escapeHtml = (value: string): string => value.replace(/[&<>'"]/g, (character) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;',
-}[character] ?? character));
+const escapeHtml = (value: string): string =>
+  value.replace(/[&<>'"]/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    "'": '&#39;',
+    '"': '&quot;',
+  }[character] ?? character));
 
-const money = (value: number, symbol: string): string => `${symbol}${value.toFixed(2)}`;
+const moneyClean = (value: number, symbol: string): string => {
+  const num = Number(value) || 0;
+  const formatted = Number.isInteger(num) ? String(num) : num.toFixed(2);
+  return `${symbol}${formatted}`;
+};
 
 const barcodeSvg = (value: string): string => {
   const bars = value.split('').flatMap((character) => {
     const code = character.charCodeAt(0);
-    return Array.from({ length: 7 }, (_, index) => ((code >> index) & 1) === 1 ? 3 : 1);
+    return Array.from({ length: 7 }, (_, index) => (((code >> index) & 1) === 1 ? 3 : 1));
   });
   const width = bars.reduce((sum, bar) => sum + bar, 0) + 16;
   let x = 8;
-  const rectangles = bars.map((bar, index) => {
-    const rect = index % 2 === 0 ? `<rect x="${x}" y="0" width="${bar}" height="42"/>` : '';
-    x += bar;
-    return rect;
-  }).join('');
-  return `<svg class="barcode" viewBox="0 0 ${width} 54" role="img" aria-label="Código de barras ${escapeHtml(value)}"><g fill="#000">${rectangles}</g><text x="50%" y="53" text-anchor="middle">${escapeHtml(value)}</text></svg>`;
+  const rectangles = bars
+    .map((bar, index) => {
+      const rect = index % 2 === 0 ? `<rect x="${x}" y="0" width="${bar}" height="34"/>` : '';
+      x += bar;
+      return rect;
+    })
+    .join('');
+  return `<svg class="barcode" viewBox="0 0 ${width} 44" role="img" aria-label="Código de barras ${escapeHtml(value)}"><g fill="#000">${rectangles}</g><text x="50%" y="43" text-anchor="middle">${escapeHtml(value)}</text></svg>`;
 };
 
-const branchAddress = (branch: Branch): string[] => [
-  [branch.street, branch.exterior_number && `No. ${branch.exterior_number}`, branch.interior_number && `Int. ${branch.interior_number}`].filter(Boolean).join(' '),
-  [branch.neighborhood, branch.locality, branch.municipality, branch.state, branch.postal_code && `C.P. ${branch.postal_code}`].filter(Boolean).join(', '),
-  branch.address ?? '',
-].filter(Boolean);
+const branchAddress = (branch: Branch): string[] =>
+  [
+    [branch.street, branch.exterior_number && `No. ${branch.exterior_number}`, branch.interior_number && `Int. ${branch.interior_number}`]
+      .filter(Boolean)
+      .join(' '),
+    [branch.neighborhood, branch.locality, branch.municipality, branch.state, branch.postal_code && `C.P. ${branch.postal_code}`]
+      .filter(Boolean)
+      .join(', '),
+    branch.address ?? '',
+  ].filter(Boolean);
 
 export async function generateQrDataUrl(text: string): Promise<string> {
   try {
@@ -75,11 +91,16 @@ function buildPaymentDetailsHtml(data: TicketData): string {
     let rows = '';
     try {
       const payments = JSON.parse(String(details.mixed_payments)) as Array<{ method: string; amount: number }>;
-      rows = payments.map((payment) => `<div class="row"><span>${escapeHtml(payment.method.replace(/_/g, ' '))}:</span><span>${money(Number(payment.amount), data.currencySymbol)}</span></div>`).join('');
+      rows = payments
+        .map(
+          (payment) =>
+            `<div class="row"><span>${escapeHtml(payment.method.replace(/_/g, ' '))}:</span><span>${moneyClean(Number(payment.amount), data.currencySymbol)}</span></div>`
+        )
+        .join('');
     } catch {
       rows = `<div class="row"><span>Desglose:</span><span>${escapeHtml(String(details.mixed_payments))}</span></div>`;
     }
-    return rows ? `<div class="divider"></div><div class="center small">Desglose de pago mixto</div>${rows}` : '';
+    return rows ? `<div class="sep-dash">----------------------------------------------</div><div class="center small">Desglose de pago mixto</div>${rows}` : '';
   }
   const lines: string[] = [];
   if (data.paymentMethod === 'tarjeta') {
@@ -105,65 +126,84 @@ function buildPaymentDetailsHtml(data: TicketData): string {
     if (details.transfer_origin_account) lines.push(`<div class="row"><span>Cta. origen:</span><span>${escapeHtml(String(details.transfer_origin_account))}</span></div>`);
     if (details.transfer_concept) lines.push(`<div>Concepto: ${escapeHtml(String(details.transfer_concept))}</div>`);
   }
-  return lines.length ? `<div class="divider"></div><div class="center small">Detalles de pago</div>${lines.join('')}` : '';
+  return lines.length ? `<div class="sep-dash">----------------------------------------------</div><div class="center small">Detalles de pago</div>${lines.join('')}` : '';
 }
 
 function buildWalletHtml(data: TicketData): string {
   const wallet = data.wallet;
   if (!wallet) return '';
   const rows = [
-    wallet.redeemed > 0 ? `<div class="row"><span>PAGO MONEDERO:</span><span>-${money(wallet.redeemed, data.currencySymbol)}</span></div>` : '',
-    wallet.change_saved > 0 ? `<div class="row"><span>CAMBIO A MONEDERO:</span><span>${money(wallet.change_saved, data.currencySymbol)}</span></div>` : '',
+    wallet.redeemed > 0 ? `<div class="row"><span>PAGO MONEDERO:</span><span>-${moneyClean(wallet.redeemed, data.currencySymbol)}</span></div>` : '',
+    wallet.change_saved > 0 ? `<div class="row"><span>CAMBIO A MONEDERO:</span><span>${moneyClean(wallet.change_saved, data.currencySymbol)}</span></div>` : '',
     `<div class="row"><span>PUNTOS GANADOS:</span><span>${wallet.points_earned.toFixed(2)} pts</span></div>`,
-    `<div class="row"><span>SALDO MONEDERO:</span><span>${money(wallet.balance, data.currencySymbol)}</span></div>`,
+    `<div class="row"><span>SALDO MONEDERO:</span><span>${moneyClean(wallet.balance, data.currencySymbol)}</span></div>`,
   ];
-  return `<div class="divider"></div><div class="totals">${rows.join('')}</div>`;
+  return `<div class="sep-dash">----------------------------------------------</div><div class="totals">${rows.join('')}</div>`;
 }
 
 function buildTicketBody(data: TicketData): string {
-  const paymentLabel = data.paymentMethod === 'monedero_electronico'
-    ? 'Monedero electrónico'
-    : data.paymentMethod === 'mixto'
-      ? 'Pago mixto'
-      : data.paymentMethod.replace('_', ' ').replace(/^./, (letter) => letter.toUpperCase());
-  const itemsHtml = data.items.map((item) => `<div class="item"><div class="item-name"><b>${escapeHtml(item.product_name)}</b></div><div class="cols"><span class="c-clave">${escapeHtml((item.barcode ?? '').slice(-4))}</span><span class="c-cant">${item.quantity}</span><span class="c-precio">${money(item.unit_price, data.currencySymbol)}</span><span class="c-importe">${money(item.line_total, data.currencySymbol)}</span></div></div>`).join('');
+  const paymentLabel =
+    data.paymentMethod === 'monedero_electronico'
+      ? 'MONEDERO ELECTRONICO'
+      : data.paymentMethod === 'mixto'
+        ? 'PAGO MIXTO'
+        : data.paymentMethod.replace(/_/g, ' ').toUpperCase();
+
+  const itemsHtml = data.items
+    .map((item) => {
+      const clave = (item.barcode || item.sku || '').slice(-4) || '-';
+      return `<div class="item-block"><div class="item-desc">${escapeHtml(item.product_name)}</div><div class="item-row"><span class="c-clave">${escapeHtml(clave)}</span><span class="c-cant">${item.quantity}</span><span class="c-precio">${moneyClean(item.unit_price, data.currencySymbol)}</span><span class="c-importe">${moneyClean(item.line_total, data.currencySymbol)}</span></div></div><div class="sep-dash">----------------------------------------------</div>`;
+    })
+    .join('');
+
   const addressHtml = branchAddress(data.branch).map((line) => `<div>${escapeHtml(line)}</div>`).join('');
   const logoSource = data.branch?.logo_url || data.logoUrl;
-  const logoHtml = logoSource ? `<img class="logo" src="${escapeHtml(logoSource)}" alt="Logotipo" />` : '';
+  const logoHtml = logoSource ? `<img class="logo" src="${escapeHtml(logoSource)}" alt="Logotipo" />` : `<div class="center header-logo">Logotipo</div>`;
   const paymentDetailsHtml = buildPaymentDetailsHtml(data);
-  const discountHtml = data.discount > 0 ? `<div class="row"><span>Descuento:</span><span>-${money(data.discount, data.currencySymbol)}</span></div>` : '';
-  return `<header>${logoHtml}<h1>${escapeHtml(data.storeName)}</h1>${addressHtml}<div>${escapeHtml(data.branch.phone ?? '')}</div></header><div class="divider"></div><div class="row"><span>Venta:</span><span>${escapeHtml(data.createdAt)}</span></div><div class="row"><span>Vendedor:</span><span>${escapeHtml(data.sellerName)}</span></div><div class="row"><span>Folio:</span><span>${escapeHtml(data.folio)}</span></div><div>Cliente: ${escapeHtml(data.customerName)}</div><div class="divider"></div><div>DESCRIPCION</div><div class="cols"><span class="c-clave">CLAVE</span><span class="c-cant">CANT</span><span class="c-precio">PRECIO</span><span class="c-importe">IMPORTE</span></div><div class="divider"></div>${itemsHtml}<div class="divider"></div><div class="totals">${discountHtml}<div class="row"><span>TOTAL, A PAGAR:</span><span>${money(data.total, data.currencySymbol)}</span></div><div class="row"><span>METODO:</span><span>${paymentLabel}</span></div><div class="row"><span>PAGO CON:</span><span>${money(data.amountReceived || data.total, data.currencySymbol)}</span></div><div class="row"><span>CAMBIO:</span><span>${money(data.change, data.currencySymbol)}</span></div></div>${buildWalletHtml(data)}${paymentDetailsHtml}${barcodeSvg(data.folio)}<div class="center small">GRACIAS POR SU COMPRA</div><div class="ticket-spacer"><div>&nbsp;</div><div>&nbsp;</div><div>&nbsp;</div><div>&nbsp;</div><div>&nbsp;</div></div><div class="center small">.</div>`;
+  const walletHtml = buildWalletHtml(data);
+  const discountHtml = data.discount > 0 ? `<div class="row"><span>DESCUENTO:</span><span>-${moneyClean(data.discount, data.currencySymbol)}</span></div>` : '';
+
+  return `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}${data.branch?.phone ? `<div>${escapeHtml(data.branch.phone)}</div>` : ''}</div></header><div class="sep-double">==============================</div><div class="cols-title">DESCRIPCION</div><div class="cols-header"><span class="c-clave">CLAVE</span><span class="c-cant">CANT</span><span class="c-precio">PREC</span><span class="c-importe">IMP</span></div><div class="sep-double">==============================</div>${itemsHtml}<div class="totals-section">${discountHtml}<div class="total-main"><span>TOTAL, A PAGAR:</span><span>${moneyClean(data.total, data.currencySymbol)}</span></div><div class="payment-method">${escapeHtml(paymentLabel)}</div><div class="payment-line"><span>PAGO CON:</span><span>${moneyClean(data.amountReceived || data.total, data.currencySymbol)}</span></div><div class="payment-line"><span>CAMBIO:</span><span>${moneyClean(data.change, data.currencySymbol)}</span></div></div>${walletHtml}${paymentDetailsHtml}<div class="sep-double">==============================</div><div class="meta-section"><div>${escapeHtml(data.createdAt)}</div><div>F: ${escapeHtml(data.folio)}</div><div>CAJA: ${escapeHtml(data.branch?.name || 'NOMBRE DE CAJA')}</div><div>Cliente: ${escapeHtml(data.customerName)}</div><div class="attendant">LE ATENDIO: ${escapeHtml(data.sellerName)}</div></div>${barcodeSvg(data.folio)}<div class="thanks-footer">GRACIAS POR SU COMPRA</div><div class="ticket-cut-space"></div>`;
 }
 
 function buildTicketDocument(data: TicketData): string {
   const width = '58mm';
-  const fontSize = '12px';
-  const padding = '4mm';
-  const h1Size = '14px';
-  const smallSize = '10px';
   const bodyContent = buildTicketBody(data);
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ticket ${escapeHtml(data.folio)}</title><style>
-    @page { size: ${width} auto; margin: 0; }
-    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; color: #000 !important; background: #fff !important; border-color: #000 !important; opacity: 1 !important; page-break-inside: avoid; }
+    @page { size: ${width} auto; margin: 0mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; page-break-inside: avoid; }
     html, body { width: ${width}; margin: 0; padding: 0; background: #fff; color: #000; }
-    body { padding: ${padding}; color: #000; font-family: 'Courier New', monospace; font-size: ${fontSize}; font-weight: bold; line-height: 1.4; -webkit-font-smoothing: none; }
+    body { width: 48mm; margin: 0 auto; padding: 1.5mm 0 2mm 0; font-family: Arial, Helvetica, sans-serif; font-size: 9.5px; line-height: 1.16; color: #000; -webkit-font-smoothing: none; }
     header { text-align: center; color: #000; }
-    .logo { display: block; max-width: 100%; max-height: 26mm; margin: 0 auto 1mm; object-fit: contain; }
-    h1 { font-size: ${h1Size}; margin: 0 0 1mm; text-transform: uppercase; color: #000; font-weight: bold; }
-    .center { text-align: center; color: #000; }
-    .divider { border-top: 1px dashed #000; margin: 2mm 0; color: #000; }
-    .row { display: flex; justify-content: space-between; gap: 4px; color: #000; font-weight: bold; }
-    .item { margin: 1mm 0; page-break-inside: avoid; color: #000; font-weight: bold; }
-    .item-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .cols { display: grid; grid-template-columns: 11mm 8mm 1fr 1fr; gap: 1mm; }
-    .c-cant { text-align: center; }
-    .c-precio, .c-importe { text-align: right; }
-    .small { font-size: ${smallSize}; color: #000; font-weight: bold; }
-    .barcode { display: block; width: 90%; height: 18mm; margin: 3mm auto 1mm; page-break-inside: avoid; }
-    .barcode text { font: bold 8px 'Courier New', monospace; fill: #000; }
+    .header-logo { font-size: 9.5px; font-weight: 500; margin-bottom: 0.5mm; }
+    .logo { display: block; max-width: 100%; max-height: 18mm; margin: 0 auto 0.8mm; object-fit: contain; }
+    .store-title { font-size: 10.5px; font-weight: 800; text-transform: uppercase; line-height: 1.15; margin-bottom: 0.5mm; }
+    .store-sub { font-size: 9px; font-weight: 500; line-height: 1.15; }
+    .sep-double { font-family: 'Courier New', Courier, monospace; font-size: 8.5px; font-weight: 700; letter-spacing: -0.6px; white-space: nowrap; overflow: hidden; margin: 1mm 0; }
+    .sep-dash { font-family: 'Courier New', Courier, monospace; font-size: 8px; font-weight: 600; letter-spacing: -0.5px; white-space: nowrap; overflow: hidden; margin: 0.6mm 0; }
+    .cols-title { font-size: 9.5px; font-weight: 800; margin-bottom: 0.4mm; }
+    .cols-header { display: flex; justify-content: space-between; font-size: 9px; font-weight: 800; }
+    .item-block { margin: 0.5mm 0; }
+    .item-desc { font-size: 9.5px; font-weight: 700; text-transform: uppercase; word-break: break-word; margin-bottom: 0.3mm; }
+    .item-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 9px; }
+    .c-clave { width: 22%; font-weight: 400; text-align: left; }
+    .c-cant { width: 16%; font-weight: 400; text-align: center; }
+    .c-precio { width: 31%; font-weight: 700; text-align: right; }
+    .c-importe { width: 31%; font-weight: 400; text-align: right; }
+    .totals-section { margin-top: 0.8mm; }
+    .total-main { font-size: 11px; font-weight: 800; display: flex; justify-content: space-between; margin-bottom: 0.5mm; }
+    .payment-method { font-size: 10px; font-weight: 800; text-transform: uppercase; margin-bottom: 0.5mm; }
+    .payment-line { font-size: 10.5px; font-weight: 800; display: flex; justify-content: space-between; margin-bottom: 0.4mm; }
+    .row { display: flex; justify-content: space-between; gap: 3px; font-size: 9px; font-weight: 700; margin: 0.4mm 0; }
+    .meta-section { margin-top: 0.8mm; font-size: 9px; font-weight: 700; line-height: 1.22; word-break: break-word; }
+    .attendant { margin-top: 1mm; font-weight: 800; }
+    .center { text-align: center; }
+    .small { font-size: 8.5px; font-weight: 700; }
+    .barcode { display: block; width: 38mm; height: 9.5mm; margin: 2mm auto 0.5mm; page-break-inside: avoid; }
+    .barcode text { font: bold 6.5px 'Courier New', monospace; fill: #000; }
     .barcode rect { fill: #000; }
-    .ticket-spacer { line-height: 1.4; }
-    b, strong { color: #000; font-weight: bold; }
+    .thanks-footer { margin-top: 1.5mm; font-size: 10px; font-weight: 800; text-align: center; text-transform: uppercase; }
+    .ticket-cut-space { height: 5mm; }
     @media print {
       html, body { width: ${width}; margin: 0; }
       .no-print, button { display: none !important; }
@@ -228,7 +268,7 @@ export async function generateTicketPdfBase64(data: TicketData): Promise<string>
   iframe.style.position = 'fixed';
   iframe.style.left = '-9999px';
   iframe.style.top = '0';
-  iframe.style.width = '280px';
+  iframe.style.width = '240px';
   iframe.style.height = '600px';
   iframe.style.border = 'none';
   document.body.appendChild(iframe);
@@ -242,14 +282,14 @@ export async function generateTicketPdfBase64(data: TicketData): Promise<string>
     else iframe.addEventListener('load', () => resolve(), { once: true });
   });
   await new Promise<void>((resolve) => setTimeout(resolve, 300));
-  const pdf = new jsPDF({ unit: 'mm', format: [80, 297], orientation: 'portrait' });
+  const pdf = new jsPDF({ unit: 'mm', format: [58, 297], orientation: 'portrait' });
   const bodyEl = doc.body;
   await pdf.html(bodyEl, {
     callback: () => {},
     x: 2,
     y: 2,
-    width: 76,
-    windowWidth: 280,
+    width: 54,
+    windowWidth: 240,
     autoPaging: 'text',
   });
   const base64 = pdf.output('datauristring');
@@ -262,34 +302,33 @@ export function buildTicketText(data: TicketData): string {
   const lines: string[] = [];
   lines.push(`*${data.storeName}*`);
   branchAddress(data.branch).forEach((line) => lines.push(line));
-  if (data.branch.phone) lines.push(`Tel: ${data.branch.phone}`);
-  lines.push('--------------------------------');
+  if (data.branch?.phone) lines.push(`Tel: ${data.branch.phone}`);
+  lines.push('==============================');
   lines.push(`Folio: ${data.folio}`);
   lines.push(`Fecha: ${data.createdAt}`);
   lines.push(`Vendedor: ${data.sellerName}`);
   lines.push(`Cliente: ${data.customerName}`);
-  lines.push('--------------------------------');
+  lines.push('==============================');
   data.items.forEach((item) => {
-    lines.push(`${item.quantity} x ${item.sku ?? ''} ${item.product_name}`);
-    lines.push(`${money(item.unit_price, data.currencySymbol)} = ${money(item.line_total, data.currencySymbol)}`);
+    lines.push(item.product_name.toUpperCase());
+    lines.push(`${item.quantity} x ${moneyClean(item.unit_price, data.currencySymbol)} = ${moneyClean(item.line_total, data.currencySymbol)}`);
+    lines.push('----------------------------------------------');
   });
-  lines.push('--------------------------------');
-  lines.push(`Subtotal: ${money(data.subtotal, data.currencySymbol)}`);
-  if (data.discount > 0) lines.push(`Descuento: -${money(data.discount, data.currencySymbol)}`);
-  lines.push(`IVA: ${money(data.tax, data.currencySymbol)}`);
-  lines.push(`*Total: ${money(data.total, data.currencySymbol)}*`);
-  const paymentLabel = data.paymentMethod.replace('_', ' ').replace(/^./, (l) => l.toUpperCase());
-  lines.push(`${paymentLabel}: ${money(data.amountReceived || data.total, data.currencySymbol)}`);
-  if (data.change > 0) lines.push(`Cambio: ${money(data.change, data.currencySymbol)}`);
+  if (data.discount > 0) lines.push(`DESCUENTO: -${moneyClean(data.discount, data.currencySymbol)}`);
+  lines.push(`*TOTAL, A PAGAR: ${moneyClean(data.total, data.currencySymbol)}*`);
+  const paymentLabel = data.paymentMethod.replace(/_/g, ' ').toUpperCase();
+  lines.push(paymentLabel);
+  lines.push(`PAGO CON: ${moneyClean(data.amountReceived || data.total, data.currencySymbol)}`);
+  lines.push(`CAMBIO: ${moneyClean(data.change, data.currencySymbol)}`);
   if (data.wallet) {
-    if (data.wallet.redeemed > 0) lines.push(`Pago monedero: -${money(data.wallet.redeemed, data.currencySymbol)}`);
-    if (data.wallet.change_saved > 0) lines.push(`Cambio a monedero: ${money(data.wallet.change_saved, data.currencySymbol)}`);
-    lines.push(`Puntos ganados: ${data.wallet.points_earned.toFixed(2)} pts`);
-    lines.push(`Saldo monedero: ${money(data.wallet.balance, data.currencySymbol)}`);
+    if (data.wallet.redeemed > 0) lines.push(`PAGO MONEDERO: -${moneyClean(data.wallet.redeemed, data.currencySymbol)}`);
+    if (data.wallet.change_saved > 0) lines.push(`CAMBIO A MONEDERO: ${moneyClean(data.wallet.change_saved, data.currencySymbol)}`);
+    lines.push(`PUNTOS GANADOS: ${data.wallet.points_earned.toFixed(2)} pts`);
+    lines.push(`SALDO MONEDERO: ${moneyClean(data.wallet.balance, data.currencySymbol)}`);
   }
-  lines.push('--------------------------------');
-  lines.push('Precios incluyen impuestos');
-  lines.push('Gracias por su compra');
+  lines.push('==============================');
+  lines.push(`LE ATENDIO: ${data.sellerName.toUpperCase()}`);
+  lines.push('GRACIAS POR SU COMPRA');
   return lines.join('\n');
 }
 
@@ -319,33 +358,44 @@ export interface CashTicketData {
 
 function buildCashTicketDocument(data: CashTicketData): string {
   const width = '58mm';
-  const fontSize = '12px';
-  const h1Size = '14px';
-  const smallSize = '10px';
   const addressHtml = branchAddress(data.branch).map((line) => `<div>${escapeHtml(line)}</div>`).join('');
   const logoSource = data.branch?.logo_url || data.logoUrl;
-  const logoHtml = logoSource ? `<img class="logo" src="${escapeHtml(logoSource)}" alt="Logotipo" />` : '';
+  const logoHtml = logoSource ? `<img class="logo" src="${escapeHtml(logoSource)}" alt="Logotipo" />` : `<div class="center header-logo">Logotipo</div>`;
   const rowsHtml = data.rows.map((r) => `<div class="row"><span>${escapeHtml(r.label)}</span><span>${escapeHtml(r.value)}</span></div>`).join('');
-  const sectionsHtml = (data.sections ?? []).map((s) => `<div class="divider"></div><div class="center small">${escapeHtml(s.heading)}</div>${s.rows.map((r) => `<div class="row"><span>${escapeHtml(r.label)}</span><span>${escapeHtml(r.value)}</span></div>`).join('')}`).join('');
-  const resultHtml = data.resultLabel && data.resultValue
-    ? `<div class="divider"></div><div class="row"><b>${escapeHtml(data.resultLabel)}</b><b>${escapeHtml(data.resultValue)}</b></div>`
+  const sectionsHtml = (data.sections ?? [])
+    .map(
+      (s) =>
+        `<div class="sep-dash">----------------------------------------------</div><div class="center small">${escapeHtml(s.heading)}</div>${s.rows
+          .map((r) => `<div class="row"><span>${escapeHtml(r.label)}</span><span>${escapeHtml(r.value)}</span></div>`)
+          .join('')}`
+    )
+    .join('');
+  const resultHtml =
+    data.resultLabel && data.resultValue
+      ? `<div class="sep-double">==============================</div><div class="row total-main"><span>${escapeHtml(data.resultLabel)}</span><span>${escapeHtml(data.resultValue)}</span></div>`
+      : '';
+  const signatureHtml = data.signatureLine
+    ? `<div class="sep-dash">----------------------------------------------</div><div style="margin-top:6mm;text-align:center;"><div style="border-top:1px solid #000;width:70%;margin:0 auto;"></div><div class="small" style="margin-top:1mm;">Firma del cajero</div></div>`
     : '';
-  const signatureHtml = data.signatureLine ? `<div class="divider"></div><div style="margin-top:8mm;text-align:center;"><div style="border-top:1px solid #000;width:70%;margin:0 auto;"></div><div class="small" style="margin-top:1mm;">Firma del cajero</div></div>` : '';
-  const body = `<header>${logoHtml}<h1>${escapeHtml(data.storeName)}</h1>${addressHtml}</header><div class="divider"></div><div class="center small">${escapeHtml(data.title)}</div><div class="divider"></div>${rowsHtml}${sectionsHtml}${resultHtml}${signatureHtml}<div class="center small" style="margin-top:2mm;">Gracias por su preferencia</div><div class="ticket-spacer"><div>&nbsp;</div><div>&nbsp;</div><div>&nbsp;</div><div>&nbsp;</div><div>&nbsp;</div></div><div class="center small">.</div>`;
+  const body = `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}</div></header><div class="sep-double">==============================</div><div class="center small">${escapeHtml(data.title)}</div><div class="sep-double">==============================</div>${rowsHtml}${sectionsHtml}${resultHtml}${signatureHtml}<div class="thanks-footer">GRACIAS POR SU PREFERENCIA</div><div class="ticket-cut-space"></div>`;
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(data.title)} ${escapeHtml(data.folio)}</title><style>
-    @page { size: ${width} auto; margin: 0; }
-    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; color: #000 !important; background: #fff !important; border-color: #000 !important; opacity: 1 !important; page-break-inside: avoid; }
+    @page { size: ${width} auto; margin: 0mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; page-break-inside: avoid; }
     html, body { width: ${width}; margin: 0; padding: 0; background: #fff; color: #000; }
-    body { padding: 4mm; color: #000; font-family: 'Courier New', monospace; font-size: ${fontSize}; font-weight: bold; line-height: 1.4; -webkit-font-smoothing: none; }
-    header { text-align: center; }
-    .logo { display: block; max-width: 70%; max-height: 26mm; margin: 0 auto 1mm; object-fit: contain; }
-    h1 { font-size: ${h1Size}; margin: 0 0 1mm; text-transform: uppercase; }
+    body { width: 48mm; margin: 0 auto; padding: 1.5mm 0 2mm 0; font-family: Arial, Helvetica, sans-serif; font-size: 9.5px; line-height: 1.16; color: #000; -webkit-font-smoothing: none; }
+    header { text-align: center; color: #000; }
+    .header-logo { font-size: 9.5px; font-weight: 500; margin-bottom: 0.5mm; }
+    .logo { display: block; max-width: 70%; max-height: 18mm; margin: 0 auto 0.8mm; object-fit: contain; }
+    .store-title { font-size: 10.5px; font-weight: 800; text-transform: uppercase; line-height: 1.15; margin-bottom: 0.5mm; }
+    .store-sub { font-size: 9px; font-weight: 500; line-height: 1.15; }
+    .sep-double { font-family: 'Courier New', Courier, monospace; font-size: 8.5px; font-weight: 700; letter-spacing: -0.6px; white-space: nowrap; overflow: hidden; margin: 1mm 0; }
+    .sep-dash { font-family: 'Courier New', Courier, monospace; font-size: 8px; font-weight: 600; letter-spacing: -0.5px; white-space: nowrap; overflow: hidden; margin: 0.6mm 0; }
+    .row { display: flex; justify-content: space-between; gap: 3px; font-size: 9px; font-weight: 700; margin: 0.4mm 0; }
+    .total-main { font-size: 11px; font-weight: 800; }
     .center { text-align: center; }
-    .divider { border-top: 1px dashed #000; margin: 2mm 0; }
-    .row { display: flex; justify-content: space-between; gap: 4px; }
-    .small { font-size: ${smallSize}; }
-    .ticket-spacer { line-height: 1.4; }
-    b, strong { font-weight: bold; }
+    .small { font-size: 8.5px; font-weight: 700; }
+    .thanks-footer { margin-top: 1.5mm; font-size: 10px; font-weight: 800; text-align: center; text-transform: uppercase; }
+    .ticket-cut-space { height: 5mm; }
     @media print { html, body { width: ${width}; margin: 0; } button, .no-print { display: none !important; } }
   </style></head><body>${body}<script>(function(){function p(){try{window.print()}catch(e){}}if(document.readyState==='complete'){setTimeout(p,150)}else{window.addEventListener('load',function(){setTimeout(p,150)})}})();<\/script></body></html>`;
 }
