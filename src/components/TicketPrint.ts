@@ -95,7 +95,8 @@ const qrMatrix = (text: string): boolean[][] => {
 
 const folioQrSvg = (folio: string): string => {
   const cleanFolio = (folio || '').trim() || 'SIN-FOLIO';
-  const matrix = qrMatrix(cleanFolio);
+  const qrPayload = cleanFolio.replace(/-/g, "'");
+  const matrix = qrMatrix(qrPayload);
   const count = matrix.length;
   const quiet = 2;
   const totalModules = count + quiet * 2;
@@ -210,7 +211,7 @@ function buildTicketBody(data: TicketData): string {
   const walletHtml = buildWalletHtml(data);
   const discountHtml = data.discount > 0 ? `<div class="row"><span>DESCUENTO:</span><span>-${moneyClean(data.discount, data.currencySymbol)}</span></div>` : '';
 
-  return `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}${data.branch?.phone ? `<div>${escapeHtml(data.branch.phone)}</div>` : ''}</div></header><div class="sep-line">${SEP_LINE}</div><div class="cols-title">DESCRIPCION</div><div class="cols-header"><span class="c-clave">CLAVE</span><span class="c-cant">CANT</span><span class="c-precio">PREC</span><span class="c-importe">IMP</span></div><div class="sep-line">${SEP_LINE}</div>${itemsHtml}<div class="totals-section">${discountHtml}<div class="total-main"><span>TOTAL, A PAGAR:</span><span>${moneyClean(data.total, data.currencySymbol)}</span></div><div class="payment-method">${escapeHtml(paymentLabel)}</div><div class="payment-line"><span>PAGO CON:</span><span>${moneyClean(data.amountReceived || data.total, data.currencySymbol)}</span></div><div class="payment-line"><span>CAMBIO:</span><span>${moneyClean(data.change, data.currencySymbol)}</span></div></div>${walletHtml}${paymentDetailsHtml}<div class="sep-line">${SEP_LINE}</div><div class="meta-section"><div>${escapeHtml(data.createdAt)}</div><div>F: ${escapeHtml(data.folio)}</div><div>CAJA: ${escapeHtml(registerLabel)}</div><div>Cliente: ${escapeHtml(data.customerName)}</div><div class="attendant">LE ATENDIO: ${escapeHtml(data.sellerName)}</div></div>${folioQrSvg(data.folio)}<div class="thanks-footer">GRACIAS POR SU COMPRA</div><div class="ticket-cut-space"></div>`;
+  return `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}${data.branch?.phone ? `<div>${escapeHtml(data.branch.phone)}</div>` : ''}</div></header><div class="sep-line">${SEP_LINE}</div><div class="cols-title">DESCRIPCION</div><div class="cols-header"><span class="c-clave">CLAVE</span><span class="c-cant">CANT</span><span class="c-precio">PREC</span><span class="c-importe">IMP</span></div><div class="sep-line">${SEP_LINE}</div>${itemsHtml}<div class="totals-section">${discountHtml}<div class="total-main"><span>TOTAL, A PAGAR:</span><span>${moneyClean(data.total, data.currencySymbol)}</span></div><div class="payment-method">${escapeHtml(paymentLabel)}</div><div class="payment-line"><span>PAGO CON:</span><span>${moneyClean(data.amountReceived || data.total, data.currencySymbol)}</span></div><div class="payment-line"><span>CAMBIO:</span><span>${moneyClean(data.change, data.currencySymbol)}</span></div></div>${walletHtml}${paymentDetailsHtml}<div class="sep-line">${SEP_LINE}</div><div class="meta-section"><div>${escapeHtml(data.createdAt)}</div><div>F: ${escapeHtml(data.folio)}</div><div>CAJA: ${escapeHtml(registerLabel)}</div><div>Cliente: ${escapeHtml(data.customerName)}</div><div class="attendant">LE ATENDIO: ${escapeHtml(data.sellerName)}</div></div>${folioQrSvg(data.folio)}<div class="thanks-footer">GRACIAS POR SU COMPRA</div><div class="thanks-space-line">&nbsp;</div><div class="ticket-cut-space"></div>`;
 }
 
 function buildTicketDocument(data: TicketData): string {
@@ -249,6 +250,7 @@ function buildTicketDocument(data: TicketData): string {
     .qr-code { display: block; width: 22mm; height: 22mm; max-width: 100%; margin: 0 auto; }
     .qr-folio-label { margin-top: 0.4mm; font: bold 6.5px 'Courier New', monospace; color: #000; text-align: center; word-break: break-all; }
     .thanks-footer { margin-top: 1.5mm; font-size: 10px; font-weight: 800; text-align: center; text-transform: uppercase; }
+    .thanks-space-line { font-size: 9.5px; line-height: 1.16; }
     .ticket-cut-space { height: 5mm; }
     @media print {
       html, body { width: 100%; max-width: ${width}; margin: 0; }
