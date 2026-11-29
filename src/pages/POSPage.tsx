@@ -626,7 +626,7 @@ export default function POSPage() {
       setLastSale(ticketData);
       void printTicket({
         ...ticketData,
-        footerText: `${ticketData.footerText ? `${ticketData.footerText}\n\n` : ''}GRACIAS POR SU COMPRA\n\n\n`,
+        footerText: `${ticketData.footerText ? `${ticketData.footerText}\n\n` : ''}GRACIAS POR SU COMPRA\n\n.`,
       });
       setQrUrl('');
       generateQrDataUrl(buildTicketText(ticketData)).then((url) => setQrUrl(url));
@@ -935,7 +935,7 @@ export default function POSPage() {
     // Dispara la impresión de inmediato al confirmar y mantiene abierta la pestaña de Venta completada
     void printTicket({
       ...ticketData,
-      footerText: `${ticketData.footerText ? `${ticketData.footerText}\n\n` : ''}GRACIAS POR SU COMPRA\n\n\n`,
+      footerText: `${ticketData.footerText ? `${ticketData.footerText}\n\n` : ''}GRACIAS POR SU COMPRA\n\n.`,
     });
     setLastSale(ticketData);
     setSaleStartedAt(null);
