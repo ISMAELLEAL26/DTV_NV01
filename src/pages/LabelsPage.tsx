@@ -12,7 +12,7 @@ import BarcodeScanner from '@/components/BarcodeScanner';
 import LabelDesignerModal from '@/components/LabelDesignerModal';
 import { printLabels, getProductCode, type LabelData } from '@/lib/labelPrint';
 import { LABEL_PRINTER_STORAGE_KEY, defaultLabelTemplates, loadLabelTemplates, saveLabelTemplates, type LabelTemplate } from '@/lib/labelTemplates';
-import { Camera, FileSpreadsheet, Image as ImageIcon, PackageSearch, Plus, Printer, RefreshCw, Save, ScanLine, Trash2, X } from 'lucide-react';
+import { Camera, FileSpreadsheet, Image as ImageIcon, PackageSearch, Plus, Printer, Receipt, RefreshCw, Save, ScanLine, Trash2, X } from 'lucide-react';
 
 interface QueueItem {
   product: Product;
@@ -49,6 +49,83 @@ interface SavedBatchItem {
 }
 
 const fieldClass = 'rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-sm text-slate-700 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/10';
+
+const DEFAULT_ROLL_LOGO_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 115" width="360" height="115">
+  <circle cx="58" cy="56" r="44" fill="#E8D8A6"/>
+  <path d="M58 14 C69 27, 72 45, 62 63 C51 47, 49 28, 58 14 Z" fill="#A6822A"/>
+  <path d="M22 33 C36 39, 43 52, 39 67 C25 60, 19 47, 22 33 Z" fill="#6B1435"/>
+  <ellipse cx="33" cy="65" rx="13" ry="8" transform="rotate(18 33 65)" fill="#1E1E1E"/>
+  <circle cx="77" cy="49" r="10" fill="#8C1D40"/>
+  <circle cx="88" cy="62" r="9" fill="#8C1D40"/>
+  <path d="M16 68 C42 66, 68 78, 96 92 C72 106, 36 104, 16 68 Z" fill="#134E3A"/>
+  <path d="M44 96 C66 82, 86 78, 102 82 C90 100, 66 105, 44 96 Z" fill="#1B6B50"/>
+  <text x="215" y="45" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="25" fill="#A6822A">Tienda</text>
+  <text x="225" y="88" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="44" fill="#6B1435">Bienestar</text>
+</svg>
+`)}`;
+
+function escapeRollHtml(value: string): string {
+  return value.replace(/[&<>'"]/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    "'": '&#39;',
+    '"': '&quot;',
+  }[ch] ?? ch));
+}
+
+function formatRollPrice(value: number): string {
+  const num = Number(value) || 0;
+  return Number.isInteger(num) ? `$${num}` : `$${num.toFixed(2)}`;
+}
+
+function buildRollLabelsHtml(params: {
+  storeHeader: string;
+  logoSrc: string;
+  entries: Array<{ name: string; price: number; code: string; quantity: number }>;
+}): string {
+  const blocks: string[] = [];
+  for (const entry of params.entries) {
+    const copies = Math.max(1, Math.round(Number(entry.quantity) || 1));
+    for (let i = 0; i < copies; i++) {
+      blocks.push(`
+        <div class="roll-label">
+          <img class="roll-logo" src="${escapeRollHtml(params.logoSrc)}" alt="Logo" />
+          <div class="roll-store">${escapeRollHtml(params.storeHeader)}</div>
+          <div class="roll-eq">================================</div>
+          <div class="roll-product">${escapeRollHtml(entry.name.toUpperCase())}</div>
+          <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
+          <div class="roll-code">${escapeRollHtml(entry.code)}</div>
+        </div>
+        <div class="roll-cut">--------------------------------</div>
+      `);
+    }
+  }
+
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas en Rollo</title><style>
+    @page { size: 46mm auto; margin: 0mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    html, body { width: 100%; max-width: 46mm; margin: 0; padding: 0; background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; }
+    body { padding: 1.5mm 2mm 4mm 1mm; }
+    .roll-label { text-align: center; page-break-inside: avoid; }
+    .roll-logo { display: block; max-width: 36mm; max-height: 14mm; width: auto; height: auto; margin: 0 auto 1.5mm; object-fit: contain; }
+    .roll-store { font-size: 9px; font-weight: 800; text-transform: uppercase; line-height: 1.2; margin-bottom: 1mm; }
+    .roll-eq { font-family: 'Courier New', Courier, monospace; font-size: 7.5px; letter-spacing: -0.3px; white-space: nowrap; overflow: hidden; margin-bottom: 1.5mm; }
+    .roll-product { font-size: 10.5px; font-weight: 800; text-transform: uppercase; line-height: 1.2; margin-bottom: 2.5mm; word-break: break-word; }
+    .roll-price { font-size: 28px; font-weight: 900; line-height: 1.05; margin: 1.5mm 0 2.5mm; letter-spacing: -0.5px; }
+    .roll-code { font-family: 'Courier New', Courier, monospace; font-size: 10px; font-weight: 800; letter-spacing: 0.4px; margin-top: 1mm; word-break: break-all; }
+    .roll-cut { font-family: 'Courier New', Courier, monospace; font-size: 8px; text-align: center; margin: 3mm 0 3.5mm; white-space: nowrap; overflow: hidden; page-break-inside: avoid; }
+    @media print { html, body { width: 100%; max-width: 46mm; margin: 0; } }
+  </style></head><body>${blocks.join('')}<script>
+    (function () {
+      function goPrint() { try { window.print(); } catch (e) {} }
+      if (document.readyState === 'complete') { setTimeout(goPrint, 200); }
+      else { window.addEventListener('load', function () { setTimeout(goPrint, 200); }); }
+    })();
+  <\/script></body></html>`;
+}
+
 
 async function loadAllActiveProducts(): Promise<Product[]> {
   const allProducts: Product[] = [];
@@ -151,6 +228,8 @@ function LabelsPageContent() {
   const [loadingBatch, setLoadingBatch] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [printingRoll, setPrintingRoll] = useState(false);
+  const [rollHeader, setRollHeader] = useState(() => currentBranch?.name?.trim() || 'OMETEPEC-TIENDA BIENESTAR 280');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const productInputRef = useRef<HTMLInputElement>(null);
@@ -244,6 +323,11 @@ function LabelsPageContent() {
   }, []);
 
   useEffect(() => { void refreshPrinters(); }, [refreshPrinters]);
+  useEffect(() => {
+    if (currentBranch?.name?.trim()) {
+      setRollHeader((prev) => (prev === 'OMETEPEC-TIENDA BIENESTAR 280' ? currentBranch.name!.trim() : prev));
+    }
+  }, [currentBranch?.name]);
 
   const handlePrinterChange = (value: string) => {
     setPrinterName(value);
@@ -443,6 +527,68 @@ function LabelsPageContent() {
     }
   };
 
+  const handlePrintRoll = async () => {
+    setError(null);
+    setMessage(null);
+    if (queue.length === 0) {
+      setError('La cola está vacía. Agrega productos o carga un lote guardado.');
+      return;
+    }
+    setPrintingRoll(true);
+    try {
+      const logoSrc = (() => {
+        try {
+          return window.localStorage.getItem('pos_label_logo_data_url') || DEFAULT_ROLL_LOGO_SVG;
+        } catch {
+          return DEFAULT_ROLL_LOGO_SVG;
+        }
+      })();
+      const headerText = (rollHeader.trim() || currentBranch?.name?.trim() || 'OMETEPEC-TIENDA BIENESTAR 280').toUpperCase();
+      const html = buildRollLabelsHtml({
+        storeHeader: headerText,
+        logoSrc,
+        entries: queue.map((item) => ({
+          name: item.product.name,
+          price: Number(item.product.sale_price ?? 0),
+          code: getProductCode(item.product),
+          quantity: item.quantity,
+        })),
+      });
+
+      const electronAPI = (window as unknown as {
+        electronAPI?: { printTicket?: (html: string, options?: { printerName?: string }) => Promise<void> };
+      }).electronAPI;
+
+      if (electronAPI?.printTicket) {
+        let savedTicketPrinter = '';
+        try {
+          savedTicketPrinter = window.localStorage.getItem('pos_printer_name') ?? '';
+        } catch {
+          savedTicketPrinter = '';
+        }
+        await electronAPI.printTicket(html, savedTicketPrinter ? { printerName: savedTicketPrinter } : undefined);
+      } else {
+        const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const win = window.open(url, '_blank', 'noopener,noreferrer,width=420,height=680');
+        if (win) {
+          win.focus();
+          win.addEventListener('load', () => URL.revokeObjectURL(url));
+          window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+        } else {
+          URL.revokeObjectURL(url);
+        }
+      }
+
+      await markBatchPrintedIfSelected();
+      setMessage(`${totalLabels} etiqueta(s) enviadas en formato de rollo de ticket.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudieron imprimir las etiquetas en rollo de ticket.');
+    } finally {
+      setPrintingRoll(false);
+    }
+  };
+
   const handleExportExcel = async () => {
     setError(null);
     setMessage(null);
@@ -602,6 +748,25 @@ function LabelsPageContent() {
             <p className="mt-2 text-[11px] leading-4 text-slate-500">Esta selección solo se usa para etiquetas. No cambia la impresora de tickets ni la predeterminada de Windows.</p>{printerError && <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{printerError}</div>}
           </Card>
 
+          <Card className="p-4">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="text-sm font-bold text-slate-800">Respaldo en impresora de ticket (rollo)</div>
+              <Receipt size={16} className="text-emerald-600" />
+            </div>
+            <p className="mb-2.5 text-xs text-slate-500">
+              Segunda opción cuando falle la impresora de etiquetas: imprime cada copia en el rollo de ticket con encabezado, nombre, precio grande y código.
+            </p>
+            <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              Encabezado del rollo
+            </label>
+            <input
+              className={`${fieldClass} w-full`}
+              value={rollHeader}
+              onChange={(event) => setRollHeader(event.target.value)}
+              placeholder="Ej. OMETEPEC-TIENDA BIENESTAR 280"
+            />
+          </Card>
+
           {error && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}{message && <div className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{message}</div>}
 
           <div className="space-y-2">
@@ -609,7 +774,11 @@ function LabelsPageContent() {
               <Printer size={16} />
               {printing ? 'Imprimiendo...' : `Imprimir ${totalLabels} etiqueta(s)`}
             </Button>
-            <Button className="w-full" variant="secondary" onClick={() => void handleExportExcel()} disabled={printing || exporting || queue.length === 0}>
+            <Button className="w-full" variant="secondary" onClick={() => void handlePrintRoll()} disabled={printing || exporting || printingRoll || queue.length === 0}>
+              <Receipt size={16} />
+              {printingRoll ? 'Imprimiendo rollo...' : `Imprimir en rollo de ticket (${totalLabels})`}
+            </Button>
+            <Button className="w-full" variant="secondary" onClick={() => void handleExportExcel()} disabled={printing || exporting || printingRoll || queue.length === 0}>
               <FileSpreadsheet size={16} />
               {exporting ? 'Descargando plantilla...' : 'Descargar plantilla'}
             </Button>
