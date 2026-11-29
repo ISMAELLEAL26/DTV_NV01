@@ -85,16 +85,18 @@ function buildRollLabelsHtml(params: {
   logoSrc: string;
   entries: Array<{ name: string; price: number; code: string; quantity: number }>;
 }): string {
-  const blocks: string[] = [];
+  const rows: string[] = [];
   for (const entry of params.entries) {
     const copies = Math.max(1, Math.round(Number(entry.quantity) || 1));
     for (let i = 0; i < copies; i++) {
-      blocks.push(`
-        <div class="roll-box">
-          <div class="roll-product">${escapeRollHtml(entry.name.toUpperCase())}</div>
-          <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
-          <div class="roll-code">${escapeRollHtml(entry.code)}</div>
-        </div>
+      rows.push(`
+        <tr>
+          <td class="roll-cell">
+            <div class="roll-product">${escapeRollHtml(entry.name.toUpperCase())}</div>
+            <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
+            <div class="roll-code">${escapeRollHtml(entry.code)}</div>
+          </td>
+        </tr>
       `);
     }
   }
@@ -104,33 +106,42 @@ function buildRollLabelsHtml(params: {
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     html, body { width: 100%; max-width: 46mm; margin: 0; padding: 0; background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; }
     body { padding: 1.5mm 2mm 2.5mm 1mm; }
-    .roll-box {
+    .roll-table {
       width: 100%;
+      border-collapse: collapse;
       border: 1.5px solid #000;
-      padding: 1.8mm 1.5mm;
-      margin-bottom: 2.2mm;
-      text-align: center;
+    }
+    .roll-table tr {
       page-break-inside: avoid;
+    }
+    .roll-cell {
+      width: 100%;
+      height: 23mm;
+      min-height: 23mm;
+      border: 1.5px solid #000;
+      padding: 1.5mm 1.5mm;
+      text-align: center;
+      vertical-align: middle;
     }
     .roll-product {
       font-size: 8.5px;
       font-weight: 800;
       text-transform: uppercase;
-      line-height: 1.15;
-      max-height: calc(8.5px * 1.15 * 2 + 0.5px);
+      line-height: 1.12;
+      max-height: calc(8.5px * 1.12 * 2 + 0.5px);
       overflow: hidden;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
-      margin-bottom: 1.2mm;
+      margin-bottom: 1mm;
       text-align: center;
     }
     .roll-price {
-      font-size: 32px;
+      font-size: 40px;
       font-weight: 900;
-      line-height: 1;
-      margin: 0.8mm 0 1.2mm;
-      letter-spacing: -1px;
+      line-height: 0.98;
+      margin: 0.5mm 0 1mm;
+      letter-spacing: -1.2px;
       white-space: nowrap;
       text-align: center;
     }
@@ -139,14 +150,14 @@ function buildRollLabelsHtml(params: {
       font-size: 8px;
       font-weight: 700;
       letter-spacing: 0.4px;
-      line-height: 1.15;
+      line-height: 1.1;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
       text-align: center;
     }
     @media print { html, body { width: 100%; max-width: 46mm; margin: 0; } }
-  </style></head><body>${blocks.join('')}<script>
+  </style></head><body><table class="roll-table" cellspacing="0" cellpadding="0"><tbody>${rows.join('')}</tbody></table><script>
     (function () {
       function goPrint() { try { window.print(); } catch (e) {} }
       if (document.readyState === 'complete') { setTimeout(goPrint, 200); }
