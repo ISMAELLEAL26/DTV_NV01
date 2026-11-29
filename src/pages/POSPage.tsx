@@ -20,7 +20,7 @@ import {
   Plus, Minus, Trash2, ShoppingCart, X, Image as ImageIcon,
   CreditCard, Banknote, ArrowLeftRight, Ticket, WalletCards, FileCheck2,
   UserPlus, CheckCircle2, AlertTriangle, ScanLine, Building2, Upload, Landmark,
-  Lock, MessageCircle, Mail, Send,
+  Lock, MessageCircle, Mail,
 } from 'lucide-react';
 
 interface CartItem extends SaleItem {
@@ -830,6 +830,12 @@ export default function POSPage() {
       return;
     }
     const folio = generateFolio('V');
+    const finalReceived = paymentMethod === 'mixto'
+      ? mixedAllocated
+      : paymentMethod === 'monedero_electronico'
+      ? walletRedeemValue
+      : received;
+
     const { data: saleData, error: saleErr } = await supabase
       .from('sales')
       .insert({
@@ -844,7 +850,7 @@ export default function POSPage() {
         total,
         payment_method: paymentMethod,
         payment_details: paymentDetails,
-        amount_received: paymentMethod === 'mixto' ? mixedAllocated : (paymentMethod === 'monedero_electronico' ? walletRedeemValue : received),
+        amount_received: finalReceived,
         change,
         status: 'completada',
         started_at: saleStartedAt ? new Date(saleStartedAt).toISOString() : new Date().toISOString(),
@@ -894,7 +900,37 @@ export default function POSPage() {
         .eq('branch_id', currentBranch.id);
     }
 
-    const ticketData: TicketData = { branch: currentBranch, logoUrl: PROGRAM_LOGO, ticketWidth, storeName: currentBranch.name, folio, createdAt: new Date().toLocaleString('es-MX'), customerName: selectedCustomer?.name ?? 'Público en General', items: cart.map((item) => ({ product_name: item.product_name, sku: item.sku, barcode: item.barcode, quantity: item.quantity, unit_price: item.unit_price, line_total: item.line_total })), subtotal, tax, discount: discountVal, total, paymentMethod, amountReceived: paymentMethod === 'mixto' ? mixedAllocated : paymentMethod === 'monedero_electronico' ? walletRedeemValue : received, change, currencySymbol, sellerName: profile?.full_name ?? 'Vendedor', paymentDetails, wallet: walletResult };
+    const ticketData: TicketData = {
+      branch: currentBranch,
+      logoUrl: PROGRAM_LOGO,
+      ticketWidth,
+      storeName: currentBranch.name,
+      folio,
+      createdAt: new Date().toLocaleString('es-MX'),
+      customerName: selectedCustomer?.name ?? 'Público en General',
+      items: cart.map((item) => ({
+        product_name: item.product_name,
+        sku: item.sku,
+        barcode: item.barcode,
+        quantity: item.quantity,
+        unit_price: item.unit_price,
+        line_total: item.line_total,
+      })),
+      subtotal,
+      tax,
+      discount: discountVal,
+      total,
+      paymentMethod,
+      amountReceived: finalReceived,
+      change,
+      currencySymbol,
+      sellerName: profile?.full_name ?? 'Vendedor',
+      paymentDetails,
+      wallet: walletResult,
+    };
+
+    // Dispara la impresión de inmediato al confirmar y mantiene abierta la pestaña de Venta completada
+    void printTicket(ticketData);
     setLastSale(ticketData);
     setSaleStartedAt(null);
     setSaleElapsed(0);
@@ -1625,11 +1661,19 @@ export default function POSPage() {
           <CheckCircle2 size={56} className="mb-3 text-emerald-500" />
           <div className="text-sm text-slate-500">Folio</div>
           <div className="text-xl font-bold text-slate-800">{lastSale?.folio}</div>
-          <div className="mt-4 w-full space-y-2 rounded-lg bg-slate-50 p-4 text-sm">
-            <div className="flex justify-between"><span className="text-slate-600">Total</span><span className="font-bold">{formatCurrency(lastSale?.total ?? 0, currencySymbol)}</span></div>
-            {lastSale && lastSale.change > 0 && (
-              <div className="flex justify-between"><span className="text-slate-600">Cambio</span><span className="font-bold text-emerald-600">{formatCurrency(lastSale.change, currencySymbol)}</span></div>
-            )}
+          <div className="mt-4 w-full space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <div className="flex items-center justify-between text-lg">
+              <span className="font-semibold text-slate-700">Total</span>
+              <span className="text-xl font-extrabold text-slate-900">{formatCurrency(lastSale?.total ?? 0, currencySymbol)}</span>
+            </div>
+            <div className="flex items-center justify-between text-lg">
+              <span className="font-semibold text-slate-700">Pagado</span>
+              <span className="text-xl font-extrabold text-blue-700">{formatCurrency(lastSale?.amountReceived ?? 0, currencySymbol)}</span>
+            </div>
+            <div className="flex items-center justify-between border-t border-slate-200 pt-2 text-xl">
+              <span className="font-bold text-slate-800">Cambio</span>
+              <span className="text-2xl font-extrabold text-emerald-600">{formatCurrency(lastSale?.change ?? 0, currencySymbol)}</span>
+            </div>
           </div>
           {lastSale?.paymentDetails && lastSale.paymentMethod === 'tarjeta' && (
             <div className="mt-3 w-full space-y-1.5 rounded-lg border border-blue-100 bg-blue-50/60 p-4 text-left text-sm">
