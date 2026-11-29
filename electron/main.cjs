@@ -106,10 +106,13 @@ function registerIpcHandlers() {
 
 async function printHiddenHtml(html, options, waitForImages) {
   const printWindow = new BrowserWindow({
+    width: 220,
+    height: 600,
     show: false,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      paintWhenInitiallyHidden: true,
     },
   });
   const printableHtml = preparePrintableHtml(html, Boolean(waitForImages));
@@ -132,11 +135,18 @@ async function printHiddenHtml(html, options, waitForImages) {
 
     await Promise.race([
       printWindow.webContents.executeJavaScript(
-        `Promise.all(Array.from(document.images).map((image) => image.complete ? Promise.resolve() : new Promise((resolve) => { image.addEventListener('load', resolve, { once: true }); image.addEventListener('error', resolve, { once: true }); })))`
+        `new Promise((resolve) => {
+          const imgs = Array.from(document.images);
+          const waitImgs = Promise.all(imgs.map((img) => img.complete ? Promise.resolve() : new Promise((r) => {
+            img.addEventListener('load', r, { once: true });
+            img.addEventListener('error', r, { once: true });
+          })));
+          waitImgs.then(() => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        })`
       ),
-      new Promise((resolve) => setTimeout(resolve, waitForImages ? 800 : 400)),
+      new Promise((resolve) => setTimeout(resolve, 900)),
     ]);
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await new Promise((resolve) => setTimeout(resolve, 300));
 
     await new Promise((resolve, reject) => {
       let settled = false;
@@ -203,6 +213,8 @@ async function printHiddenHtml(html, options, waitForImages) {
         done(err instanceof Error ? err : new Error('Error al invocar la impresión.'));
       }
     });
+
+    await new Promise((resolve) => setTimeout(resolve, 250));
   } finally {
     if (!printWindow.isDestroyed()) printWindow.close();
     try { fs.unlinkSync(tempFile); } catch {}
