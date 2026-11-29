@@ -249,9 +249,9 @@ function buildTicketDocument(data: TicketData): string {
     .qr-block { margin: 1.8mm auto 0.5mm; text-align: center; page-break-inside: avoid; }
     .qr-code { display: block; width: 22mm; height: 22mm; max-width: 100%; margin: 0 auto; }
     .qr-folio-label { margin-top: 0.4mm; font: bold 6.5px 'Courier New', monospace; color: #000; text-align: center; word-break: break-all; }
-    .thanks-footer { margin-top: 1.5mm; font-size: 10px; font-weight: 800; text-align: center; text-transform: uppercase; }
-    .thanks-space-line { font-size: 9.5px; line-height: 1.16; }
-    .ticket-cut-space { height: 5mm; }
+    .thanks-footer { margin-top: 2.2mm; margin-bottom: 1mm; font-size: 9.5px; font-weight: 800; text-align: center; text-transform: uppercase; letter-spacing: 0.2px; }
+    .thanks-space-line { font-size: 9.5px; line-height: 1.4; }
+    .ticket-cut-space { height: 10mm; }
     @media print {
       html, body { width: 100%; max-width: ${width}; margin: 0; }
       .no-print, button { display: none !important; }
@@ -443,8 +443,8 @@ function buildCashTicketDocument(data: CashTicketData): string {
     .total-main { font-size: 11px; font-weight: 800; }
     .center { text-align: center; }
     .small { font-size: 8.5px; font-weight: 700; }
-    .thanks-footer { margin-top: 1.5mm; font-size: 10px; font-weight: 800; text-align: center; text-transform: uppercase; }
-    .ticket-cut-space { height: 5mm; }
+    .thanks-footer { margin-top: 2.2mm; margin-bottom: 1mm; font-size: 9.5px; font-weight: 800; text-align: center; text-transform: uppercase; letter-spacing: 0.2px; }
+    .ticket-cut-space { height: 10mm; }
     @media print { html, body { width: 100%; max-width: ${width}; margin: 0; } button, .no-print { display: none !important; } }
   </style></head><body>${body}<script>(function(){function p(){try{window.print()}catch(e){}}if(document.readyState==='complete'){setTimeout(p,150)}else{window.addEventListener('load',function(){setTimeout(p,150)})}})();<\/script></body></html>`;
 }
