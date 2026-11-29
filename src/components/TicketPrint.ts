@@ -211,7 +211,7 @@ function buildTicketBody(data: TicketData): string {
   const walletHtml = buildWalletHtml(data);
   const discountHtml = data.discount > 0 ? `<div class="row"><span>DESCUENTO:</span><span>-${moneyClean(data.discount, data.currencySymbol)}</span></div>` : '';
 
-  return `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}${data.branch?.phone ? `<div>${escapeHtml(data.branch.phone)}</div>` : ''}</div></header><div class="sep-line">${SEP_LINE}</div><div class="cols-title">DESCRIPCION</div><div class="cols-header"><span class="c-clave">CLAVE</span><span class="c-cant">CANT</span><span class="c-precio">PREC</span><span class="c-importe">IMP</span></div><div class="sep-line">${SEP_LINE}</div>${itemsHtml}<div class="totals-section">${discountHtml}<div class="total-main"><span>TOTAL, A PAGAR:</span><span>${moneyClean(data.total, data.currencySymbol)}</span></div><div class="payment-method">${escapeHtml(paymentLabel)}</div><div class="payment-line"><span>PAGO CON:</span><span>${moneyClean(data.amountReceived || data.total, data.currencySymbol)}</span></div><div class="payment-line"><span>CAMBIO:</span><span>${moneyClean(data.change, data.currencySymbol)}</span></div></div>${walletHtml}${paymentDetailsHtml}<div class="sep-line">${SEP_LINE}</div><div class="meta-section"><div>${escapeHtml(data.createdAt)}</div><div>F: ${escapeHtml(data.folio)}</div><div>CAJA: ${escapeHtml(registerLabel)}</div><div>Cliente: ${escapeHtml(data.customerName)}</div><div class="attendant">LE ATENDIO: ${escapeHtml(data.sellerName)}</div></div>${folioQrSvg(data.folio)}<div class="thanks-footer">GRACIAS POR SU COMPRA</div><div class="thanks-space-line">&nbsp;</div><div class="ticket-cut-space"></div>`;
+  return `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}${data.branch?.phone ? `<div>${escapeHtml(data.branch.phone)}</div>` : ''}</div></header><div class="sep-line">${SEP_LINE}</div><div class="cols-title">DESCRIPCION</div><div class="cols-header"><span class="c-clave">CLAVE</span><span class="c-cant">CANT</span><span class="c-precio">PREC</span><span class="c-importe">IMP</span></div><div class="sep-line">${SEP_LINE}</div>${itemsHtml}<div class="totals-section">${discountHtml}<div class="total-main"><span>TOTAL, A PAGAR:</span><span>${moneyClean(data.total, data.currencySymbol)}</span></div><div class="payment-method">${escapeHtml(paymentLabel)}</div><div class="payment-line"><span>PAGO CON:</span><span>${moneyClean(data.amountReceived || data.total, data.currencySymbol)}</span></div><div class="payment-line"><span>CAMBIO:</span><span>${moneyClean(data.change, data.currencySymbol)}</span></div></div>${walletHtml}${paymentDetailsHtml}<div class="sep-line">${SEP_LINE}</div><div class="meta-section"><div>${escapeHtml(data.createdAt)}</div><div>F: ${escapeHtml(data.folio)}</div><div>CAJA: ${escapeHtml(registerLabel)}</div><div>Cliente: ${escapeHtml(data.customerName)}</div><div class="attendant">LE ATENDIO: ${escapeHtml(data.sellerName)}</div></div>${folioQrSvg(data.folio)}<div class="thanks-footer">GRACIAS POR SU COMPRA</div><div class="thanks-space-line">&nbsp;</div><div class="thanks-dot-line">.-.</div><div class="ticket-cut-space"></div>`;
 }
 
 function buildTicketDocument(data: TicketData): string {
@@ -251,6 +251,7 @@ function buildTicketDocument(data: TicketData): string {
     .qr-folio-label { margin-top: 0.4mm; font: bold 6.5px 'Courier New', monospace; color: #000; text-align: center; word-break: break-all; }
     .thanks-footer { margin-top: 2.2mm; margin-bottom: 1mm; font-size: 9.5px; font-weight: 800; text-align: center; text-transform: uppercase; letter-spacing: 0.2px; }
     .thanks-space-line { font-size: 9.5px; line-height: 1.4; }
+    .thanks-dot-line { font-size: 9.5px; font-weight: 700; text-align: center; line-height: 1.3; margin-bottom: 0.8mm; }
     .ticket-cut-space { height: 10mm; }
     @media print {
       html, body { width: 100%; max-width: ${width}; margin: 0; }
@@ -379,6 +380,8 @@ export function buildTicketText(data: TicketData): string {
   lines.push(SEP_LINE);
   lines.push(`LE ATENDIO: ${data.sellerName.toUpperCase()}`);
   lines.push('GRACIAS POR SU COMPRA');
+  lines.push('');
+  lines.push('.-.');
   return lines.join('\n');
 }
 
