@@ -258,31 +258,3 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
-```[cite: 14]
-
-### Pasos exactos para aplicarlo
-
-<Steps>
-  <Step subtitle="1 min" title="Reemplazar todo en electron/main.cjs">
-    Abre tu archivo `electron/main.cjs`, presiona **Ctrl + A**, presiona **Suprimir** o **Retroceso** y pega solo lo que está dentro del recuadro gris de código.
-    *Verification:* La primera línea empieza con `const { app, BrowserWindow, ipcMain, Menu } = require('electron');` y la última termina con `});`.
-  </Step>
-  <Step subtitle="1 min" title="Guardar el archivo">
-    Presiona **Ctrl + S** para guardar `electron/main.cjs`.
-    *Verification:* El punto o marca de archivo sin guardar en tu editor desaparece.
-  </Step>
-  <Step subtitle="2 min" title="Generar de nuevo el instalador de Windows">
-    Ejecuta el comando que usas para compilar/crear el instalador de Windows (por ejemplo, `npm run dist` o `npm run build:win`).
-    *Verification:* El proceso termina sin mensajes de error y se actualiza `POS Desktop Setup 1.0.1.exe` dentro de `Instalador-POS-Windows`[cite: 15].
-  </Step>
-  <Step subtitle="1 min" title="Instalar y probar un ticket">
-    Ejecuta el nuevo `POS Desktop Setup 1.0.1.exe`, abre el sistema y haz una venta de prueba para imprimir un ticket[cite: 15].
-    *Verification:* La aplicación abre sin ventanas de error y el ticket sale rápido y con el mismo diseño que en la página web[cite: 13, 14].
-  </Step>
-</Steps>
-
-<ElicitationsGroup message="Si al hacer estos pasos necesitas ayuda:">
-  <Elicitation label="No sé dónde correr el comando" query="¿Dónde y cómo corro el comando para volver a crear el instalador de Windows?"/>
-  <Elicitation label="Me sigue saliendo error" query="Ya pegué el código limpio y guardé, pero me sigue marcando error al compilar o abrir."/>
-  <Elicitation label="Ya quedó bien" query="Ya seguí los pasos y la app de Windows ya abrió e imprime bien."/>
-</ElicitationsGroup>
