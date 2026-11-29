@@ -624,7 +624,10 @@ export default function POSPage() {
     if (success) {
       const ticketData: TicketData = { branch: currentBranch, logoUrl: PROGRAM_LOGO, ticketWidth, storeName: currentBranch.name, folio, createdAt: new Date().toLocaleString('es-MX'), customerName: selectedCustomer?.name ?? 'Público en General', items: [{ product_name: `Recarga ${pendingRecharge.company}`, sku: pendingRecharge.phone, barcode: null, quantity: 1, unit_price: amount, line_total: amount }], subtotal: amount, tax: 0, discount: 0, total: amount, paymentMethod, amountReceived: received, change, currencySymbol, sellerName: profile?.full_name ?? 'Vendedor', paymentDetails };
       setLastSale(ticketData);
-      void printTicket(ticketData);
+      void printTicket({
+        ...ticketData,
+        footerText: `${ticketData.footerText ? `${ticketData.footerText}\n\n` : ''}GRACIAS POR SU COMPRA\n\n\n`,
+      });
       setQrUrl('');
       generateQrDataUrl(buildTicketText(ticketData)).then((url) => setQrUrl(url));
     }
@@ -930,7 +933,10 @@ export default function POSPage() {
     };
 
     // Dispara la impresión de inmediato al confirmar y mantiene abierta la pestaña de Venta completada
-    void printTicket(ticketData);
+    void printTicket({
+      ...ticketData,
+      footerText: `${ticketData.footerText ? `${ticketData.footerText}\n\n` : ''}GRACIAS POR SU COMPRA\n\n\n`,
+    });
     setLastSale(ticketData);
     setSaleStartedAt(null);
     setSaleElapsed(0);
