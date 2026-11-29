@@ -90,21 +90,11 @@ function buildRollLabelsHtml(params: {
     const copies = Math.max(1, Math.round(Number(entry.quantity) || 1));
     for (let i = 0; i < copies; i++) {
       blocks.push(`
-        <table class="roll-table" cellspacing="0" cellpadding="0">
-          <tbody>
-            <tr>
-              <td class="roll-cell">
-                <img class="roll-logo" src="${escapeRollHtml(params.logoSrc)}" alt="Logo" />
-                <div class="roll-store">${escapeRollHtml(params.storeHeader)}</div>
-                <div class="roll-eq">================================</div>
-                <div class="roll-product">${escapeRollHtml(entry.name.toUpperCase())}</div>
-                <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
-                <div class="roll-code">${escapeRollHtml(entry.code)}</div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <div class="roll-cut">--------------------------------</div>
+        <div class="roll-box">
+          <div class="roll-product">${escapeRollHtml(entry.name.toUpperCase())}</div>
+          <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
+          <div class="roll-code">${escapeRollHtml(entry.code)}</div>
+        </div>
       `);
     }
   }
@@ -113,16 +103,48 @@ function buildRollLabelsHtml(params: {
     @page { size: 46mm auto; margin: 0mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     html, body { width: 100%; max-width: 46mm; margin: 0; padding: 0; background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; }
-    body { padding: 1.5mm 2mm 3mm 1mm; }
-    .roll-table { width: 100%; border-collapse: collapse; page-break-inside: avoid; }
-    .roll-cell { min-height: 20mm; height: 20mm; text-align: center; vertical-align: middle; padding: 1mm 0.5mm; }
-    .roll-logo { display: block; max-width: 34mm; max-height: 11mm; width: auto; height: auto; margin: 0 auto 1mm; object-fit: contain; }
-    .roll-store { font-size: 8.5px; font-weight: 800; text-transform: uppercase; line-height: 1.15; margin-bottom: 0.8mm; }
-    .roll-eq { font-family: 'Courier New', Courier, monospace; font-size: 7.5px; letter-spacing: -0.3px; white-space: nowrap; overflow: hidden; margin-bottom: 1.2mm; }
-    .roll-product { font-size: 16.5px; font-weight: 900; text-transform: uppercase; line-height: 1.08; margin: 1mm 0 1.5mm; word-break: break-word; }
-    .roll-price { font-size: 20px; font-weight: 900; line-height: 1.05; margin: 0.8mm 0 1mm; letter-spacing: -0.4px; }
-    .roll-code { font-family: 'Courier New', Courier, monospace; font-size: 9.5px; font-weight: 800; letter-spacing: 0.3px; margin-top: 0.6mm; word-break: break-all; }
-    .roll-cut { font-family: 'Courier New', Courier, monospace; font-size: 8px; text-align: center; margin: 2mm 0 2.5mm; white-space: nowrap; overflow: hidden; page-break-inside: avoid; }
+    body { padding: 1.5mm 2mm 2.5mm 1mm; }
+    .roll-box {
+      width: 100%;
+      border: 1.5px solid #000;
+      padding: 1.8mm 1.5mm;
+      margin-bottom: 2.2mm;
+      text-align: center;
+      page-break-inside: avoid;
+    }
+    .roll-product {
+      font-size: 8.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      line-height: 1.15;
+      max-height: calc(8.5px * 1.15 * 2 + 0.5px);
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      margin-bottom: 1.2mm;
+      text-align: center;
+    }
+    .roll-price {
+      font-size: 32px;
+      font-weight: 900;
+      line-height: 1;
+      margin: 0.8mm 0 1.2mm;
+      letter-spacing: -1px;
+      white-space: nowrap;
+      text-align: center;
+    }
+    .roll-code {
+      font-family: 'Courier New', Courier, monospace;
+      font-size: 8px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      line-height: 1.15;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: center;
+    }
     @media print { html, body { width: 100%; max-width: 46mm; margin: 0; } }
   </style></head><body>${blocks.join('')}<script>
     (function () {
