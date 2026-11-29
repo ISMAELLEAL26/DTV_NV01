@@ -36,49 +36,6 @@ function getAssetPath(fileName) {
   return path.join(appRoot, 'dist', fileName);
 }
 
-function formatTicketTextFor58mm(html) {
-  let formatted = html;
-
-  // Quitar etiqueta "Venta:" y dejar fecha y hora en un solo renglón
-  formatted = formatted.replace(/\bVenta\s*:\s*/gi, '');
-  formatted = formatted.replace(
-    /(\d{1,2}\/\d{1,2}\/\d{4}),\s*(\d{1,2}:\d{2}:\d{2})\s*(a\.?\s*m\.?|p\.?\s*m\.?|AM|PM)/gi,
-    (_match, fecha, hora, meridiano) => {
-      const [hh, mm, ss] = hora.split(':');
-      const hh2 = String(hh).padStart(2, '0');
-      const merClean = meridiano.replace(/[^apmap]/gi, '').toUpperCase();
-      return `<span class="no-wrap-line">${fecha}, ${hh2}:${mm}:${ss}${merClean}</span>`;
-    }
-  );
-
-  // Abreviar "Vendedor:" -> "UPV:" y "Folio:" -> "F:"
-  formatted = formatted.replace(/\bVendedor\s*:/gi, 'UPV:');
-  formatted = formatted.replace(/\bFolio\s*:/gi, 'F:');
-
-  // Abreviar encabezados PRECIO -> PREC e IMPORTE/IMPO -> IMP
-  formatted = formatted.replace(/\bPRECIO\b/gi, 'PREC');
-  formatted = formatted.replace(/\bIMPORTE\b/gi, 'IMP');
-  formatted = formatted.replace(/\bIMPO\b/gi, 'IMP');
-
-  // Quitar decimales ".00" en importes monetarios (ej. $1000.00 -> $1000)
-  formatted = formatted.replace(/\$\s*(\d+)\.00\b/g, '$$$1');
-
-  // Quitar "0", "0 mo" o "IO" suelto en renglones/celdas tras IMP
-  formatted = formatted.replace(/IMP\s*<([a-z0-9]+)([^>]*)>\s*IO\s*<\/\1>/gi, 'IMP');
-  formatted = formatted.replace(/(IMP[\s\S]{0,160}?)<([a-z0-9]+)([^>]*)>\s*(?:0(?:\s*mo)?|IO)\s*<\/\2>/gi, '$1');
-  formatted = formatted.replace(
-    /<(div|p|span|td|th|tr|li|strong|b|small|font)([^>]*)>\s*(?:0(?:\s*mo)?|IO)\s*<\/\1>/gi,
-    ''
-  );
-
-  // Eliminar caracteres invisibles/espacios en blanco sueltos que crean renglones vacíos
-  formatted = formatted.replace(/&nbsp;|&#160;|\u00a0|\u200b/gi, ' ');
-  formatted = formatted.replace(/<(div|p|span|td|th|tr|li)([^>]*)>[\s\r\n]*<\/\1>/gi, '');
-  formatted = formatted.replace(/(?:<br\s*\/?>[\s\r\n]*){2,}/gi, '<br>');
-
-  return formatted;
-}
-
 function prepareLabelStripHtml(html) {
   const labelStyle = `<style>
     @page { margin: 0; size: 55mm auto; }
@@ -115,57 +72,8 @@ function preparePrintableHtml(html, isLabel) {
   const withoutScripts = html.replace(/<script[\s\S]*?<\/script>/gi, '');
   if (isLabel) return prepareLabelStripHtml(withoutScripts);
 
-  const formattedHtml = formatTicketTextFor58mm(withoutScripts);
-
-  const ticketResetStyle = `<style>
-    @page { margin: 0; size: 58mm auto; }
-    html, body {
-      margin: 0 !important;
-      padding: 0 2mm 0 2.5mm !important;
-      width: 100% !important;
-      max-width: 54mm !important;
-      box-sizing: border-box !important;
-      background: #ffffff !important;
-      color: #000000 !important;
-      overflow-x: hidden !important;
-      line-height: 1.12 !important;
-    }
-    *, *::before, *::after {
-      box-sizing: border-box !important;
-      max-width: 100% !important;
-      margin-top: 0 !important;
-      margin-bottom: 0 !important;
-      word-break: break-word !important;
-    }
-    hr {
-      border: 0 !important;
-      border-top: 1px dashed #000000 !important;
-      height: 0 !important;
-      margin: 2px 0 !important;
-      padding: 0 !important;
-    }
-    table {
-      width: 100% !important;
-      table-layout: fixed !important;
-      border-collapse: collapse !important;
-    }
-    th, td, tr {
-      padding-top: 0 !important;
-      padding-bottom: 0 !important;
-      margin-top: 0 !important;
-      margin-bottom: 0 !important;
-    }
-    .no-wrap-line {
-      white-space: nowrap !important;
-      display: inline-block !important;
-      font-size: 0.9em !important;
-    }
-  </style>`;
-
-  if (/<\/head>/i.test(formattedHtml)) {
-    return formattedHtml.replace(/<\/head>/i, `${ticketResetStyle}</head>`);
-  }
-  return `${ticketResetStyle}${formattedHtml}`;
+  // Mantener el HTML y CSS del ticket tal como viene de la versión web (46mm)
+  return withoutScripts;
 }
 
 function registerIpcHandlers() {
@@ -212,7 +120,7 @@ async function printHiddenHtml(html, options, waitForImages) {
 
   try {
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Tiempo de espera agotado al cargar el documento de impresión.')), 5000);
+      const timer = setTimeout(() => reject(new Error('Tiempo de espera agotado al cargar el documento de impresión.')), 4000);
       printWindow.webContents.once('did-finish-load', () => {
         clearTimeout(timer);
         resolve();
@@ -224,15 +132,13 @@ async function printHiddenHtml(html, options, waitForImages) {
       printWindow.loadFile(tempFile);
     });
 
-    if (waitForImages) {
-      await Promise.race([
-        printWindow.webContents.executeJavaScript(
-          `Promise.all(Array.from(document.images).map((image) => image.complete ? Promise.resolve() : new Promise((resolve) => { image.addEventListener('load', resolve, { once: true }); image.addEventListener('error', resolve, { once: true }); })))`
-        ),
-        new Promise((resolve) => setTimeout(resolve, 1000)),
-      ]);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await Promise.race([
+      printWindow.webContents.executeJavaScript(
+        `Promise.all(Array.from(document.images).map((image) => image.complete ? Promise.resolve() : new Promise((resolve) => { image.addEventListener('load', resolve, { once: true }); image.addEventListener('error', resolve, { once: true }); })))`
+      ),
+      new Promise((resolve) => setTimeout(resolve, waitForImages ? 800 : 400)),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 40));
 
     await new Promise((resolve, reject) => {
       let settled = false;
@@ -245,7 +151,7 @@ async function printHiddenHtml(html, options, waitForImages) {
       };
       const printTimer = setTimeout(() => {
         done(new Error('La impresora no confirmó la impresión a tiempo. Revisa su estado o cola.'));
-      }, 8000);
+      }, 6000);
 
       const widthMm = Number(options?.width);
       const heightMm = Number(options?.height);
@@ -262,6 +168,7 @@ async function printHiddenHtml(html, options, waitForImages) {
       const printOptions = {
         silent: true,
         printBackground: true,
+        margins: { marginType: 'none' },
         scaleFactor: 100,
         ...(waitForImages && hasCustomLabelSize
           ? {
@@ -279,8 +186,8 @@ async function printHiddenHtml(html, options, waitForImages) {
             }
           : {
               pageSize: {
-                width: 58000,
-                height: 60000,
+                width: 46000,
+                height: 297000,
               },
             }),
       };
@@ -353,3 +260,27 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
+```[cite: 14]
+
+### Pasos rápidos para probarlo
+
+<Steps>
+  <Step subtitle="1 min" title="Borrar y pegar en tu archivo main de Electron">
+    Selecciona todo en tu archivo `main.js` (o el archivo principal de Electron), bórralo y pega el bloque de arriba.
+    *Verification:* El archivo guarda sin errores de sintaxis y contiene `pageSize: { width: 46000, height: 297000 }`.
+  </Step>
+  <Step subtitle="2 min" title="Compilar y abrir la versión de Windows">
+    Genera tu compilación o instalador de Windows y abre la aplicación.
+    *Verification:* La app de Windows arranca con normalidad y carga la interfaz del punto de venta.
+  </Step>
+  <Step subtitle="1 min" title="Imprimir un ticket de prueba">
+    Realiza una venta de prueba desde la versión de Windows y revisa la salida.
+    *Verification:* El ticket sale rápido y coincide con el de la página web en logotipo, QR, `GRACIAS POR SU COMPRA` y margen final.
+  </Step>
+</Steps>
+
+<ElicitationsGroup message="Si al probar este código notas algo en Windows:">
+  <Elicitation label="Aún sale diferente" query="Ya pegué ese código en Electron, pero el ticket sigue viéndose distinto a la página web."/>
+  <Elicitation label="Sigue tardando" query="Ya pegué ese código en Electron, pero aún tarda en salir el ticket."/>
+  <Elicitation label="Ya quedó igual" query="Ya probé ese código en Electron y el ticket ya sale igual y rápido que en la web."/>
+</ElicitationsGroup>
