@@ -935,7 +935,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     try {
       const costNum = Math.max(0, Number(npCost) || 0);
       const saleNum = Math.max(0, Number(npSalePrice) || 0);
-      const payload = {
+      const basePayload: Record<string, unknown> = {
         name: npName.trim(),
         sku: npSku.trim() || null,
         barcode: npBarcode1.trim() || null,
@@ -956,12 +956,41 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         earn_points: npEarnPoints,
         active: true,
       };
-      const { data, error: createErr } = await supabase.from('products').insert(payload).select('*').maybeSingle();
-      if (createErr || !data) {
-        console.error('full product create failed', createErr);
-        setError('No se pudo guardar el nuevo producto.');
+
+      // Intento progresivo por si alguna columna opcional (ej. barcode_2, prices_shared, earn_points) no existe en el esquema
+      let createdData: Product | null = null;
+      let lastErr: { message?: string; details?: string; hint?: string } | null = null;
+      const candidatePayloads: Array<Record<string, unknown>> = [
+        basePayload,
+        Object.fromEntries(Object.entries(basePayload).filter(([k]) => k !== 'prices_shared')),
+        Object.fromEntries(Object.entries(basePayload).filter(([k]) => !['prices_shared', 'barcode_2', 'earn_points'].includes(k))),
+        {
+          name: npName.trim(),
+          barcode: npBarcode1.trim() || null,
+          sku: npSku.trim() || null,
+          cost_price: costNum,
+          sale_price: saleNum,
+          active: true,
+        },
+      ];
+
+      for (const candidate of candidatePayloads) {
+        const res = await supabase.from('products').insert(candidate).select('*').maybeSingle();
+        if (!res.error && res.data) {
+          createdData = res.data as Product;
+          lastErr = null;
+          break;
+        }
+        lastErr = res.error;
+      }
+
+      if (!createdData) {
+        console.error('full product create failed', lastErr);
+        const reason = lastErr?.message ? ` (${lastErr.message})` : '';
+        setError(`No se pudo guardar el nuevo producto${reason}.`);
         return;
       }
+      const data = createdData;
       const created = data as Product;
       if (currentBranch && (Number(npStockQty) > 0 || Number(npMinStock) > 0)) {
         await supabase.from('product_stock').insert({
