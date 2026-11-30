@@ -174,6 +174,59 @@ function clearNewProductDraft() {
   } catch { /* ignore */ }
 }
 
+const PRODUCT_IMAGE_CACHE_KEY = 'pdv_product_images_cache_v1';
+
+function readCachedProductImages(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(PRODUCT_IMAGE_CACHE_KEY) || sessionStorage.getItem(PRODUCT_IMAGE_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function cacheProductImage(keys: Array<string | null | undefined>, url: string | null | undefined) {
+  if (!url || !url.trim()) return;
+  const cleanUrl = url.trim();
+  const validKeys = keys.map((k) => (k ?? '').trim().toLowerCase()).filter(Boolean);
+  if (validKeys.length === 0) return;
+  try {
+    const map = readCachedProductImages();
+    for (const k of validKeys) {
+      map[k] = cleanUrl;
+    }
+    const serialized = JSON.stringify(map);
+    localStorage.setItem(PRODUCT_IMAGE_CACHE_KEY, serialized);
+    sessionStorage.setItem(PRODUCT_IMAGE_CACHE_KEY, serialized);
+  } catch { /* ignore quota errors */ }
+}
+
+function resolveCachedProductImage(
+  product?: Partial<Product> | null,
+  extraKeys: Array<string | null | undefined> = [],
+  directUrl?: string | null,
+): string | null {
+  if (directUrl && directUrl.trim()) return directUrl.trim();
+  if (product?.image_url && product.image_url.trim()) return product.image_url.trim();
+  const map = readCachedProductImages();
+  const lookupKeys = [
+    product?.id,
+    product?.barcode,
+    product?.barcode_2,
+    product?.sku,
+    product?.name,
+    ...extraKeys,
+  ]
+    .map((k) => (k ?? '').trim().toLowerCase())
+    .filter(Boolean);
+  for (const key of lookupKeys) {
+    if (map[key]) return map[key];
+  }
+  return null;
+}
+
 const DRAFT_KEY = 'purchase_draft_v2';
 const PRICE_CHANGE_DRAFT_KEY = 'purchase_price_change_draft_v1';
 
@@ -519,7 +572,11 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     setPurchases((purchaseRows as Purchase[]) ?? []);
     setOrders((orderRows as SupplierOrder[]) ?? []);
     setSuppliers((supplierRows as Supplier[]) ?? []);
-    setProducts(allProducts);
+    const hydratedProducts = allProducts.map((p) => {
+      const img = resolveCachedProductImage(p);
+      return img && img !== p.image_url ? { ...p, image_url: img } : p;
+    });
+    setProducts(hydratedProducts);
     setBranchPriceRows(await fetchAllBranchPrices());
     setLoading(false);
   }, [currentBranch]);
@@ -740,7 +797,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         product_id: value,
         product_code: product?.barcode || product?.sku || product?.barcode_2 || '',
         product_name: product?.name ?? '',
-        image_url: product?.image_url ?? null,
+        image_url: resolveCachedProductImage(product, [line.product_code]),
         price_input: String(product ? branchCost(product) : 0),
         box_price: String((product ? branchCost(product) : 0) * Number(line.pieces_per_box || 1)),
         tax_type: product?.tax_rate === 16 && product.ieps_rate === 8 ? 'iva_16_ieps_8' : product?.tax_rate === 16 ? 'iva_16' : product?.ieps_rate === 8 ? 'ieps_8' : 'sin_impuesto',
@@ -805,7 +862,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         product_id: product.id,
         product_code: product.barcode || product.sku || product.barcode_2 || '',
         product_name: product.name,
-        image_url: product.image_url ?? null,
+        image_url: resolveCachedProductImage(product, [line.product_code]),
         price_input: String(cost),
         box_price: String((cost * piecesPerBox).toFixed(2)),
         tax_type: product.tax_rate === 16 && product.ieps_rate === 8 ? 'iva_16_ieps_8' : product.tax_rate === 16 ? 'iva_16' : product.ieps_rate === 8 ? 'ieps_8' : 'sin_impuesto',
@@ -961,8 +1018,57 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     reader.readAsDataURL(file);
   };
 
+  const compressImageToDataUrl = async (file: File): Promise<string> => {
+    return await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const raw = String(reader.result ?? '');
+        if (!raw.startsWith('data:image/')) {
+          resolve(raw);
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const maxDim = 640;
+            let w = img.width || 300;
+            let h = img.height || 300;
+            if (w > maxDim || h > maxDim) {
+              if (w >= h) {
+                h = Math.round((h * maxDim) / w);
+                w = maxDim;
+              } else {
+                w = Math.round((w * maxDim) / h);
+                h = maxDim;
+              }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(raw);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, w, h);
+            const compressed = canvas.toDataURL('image/jpeg', 0.82);
+            resolve(compressed || raw);
+          } catch {
+            resolve(raw);
+          }
+        };
+        img.onerror = () => resolve(raw);
+        img.src = raw;
+      };
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+  };
+
   const resolveProductImageUrl = async (productName: string): Promise<string | null> => {
+    let preparedDataUrl = npImageUrl.trim();
     if (npPhotoFile) {
+      preparedDataUrl = await compressImageToDataUrl(npPhotoFile);
       try {
         const ext = (npPhotoFile.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
         const safeSlug = productName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'producto';
@@ -972,15 +1078,22 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           const up = await supabase.storage.from(bucket).upload(path, npPhotoFile, { upsert: true });
           if (!up.error) {
             const pub = supabase.storage.from(bucket).getPublicUrl(path);
-            if (pub?.data?.publicUrl) return pub.data.publicUrl;
+            if (pub?.data?.publicUrl) {
+              cacheProductImage([productName, npBarcode1, npBarcode2, npSku], pub.data.publicUrl);
+              return pub.data.publicUrl;
+            }
           }
         }
       } catch (e) {
         console.warn('Storage upload fallback to data/url:', e);
       }
     }
-    const clean = npImageUrl.trim();
-    return clean ? clean : null;
+    const clean = (preparedDataUrl || npImageUrl).trim();
+    if (clean) {
+      cacheProductImage([productName, npBarcode1, npBarcode2, npSku], clean);
+      return clean;
+    }
+    return null;
   };
 
   const computedMarginPct = useMemo(() => {
@@ -1053,10 +1166,15 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         setError(`No se pudo guardar el nuevo producto${reason}.`);
         return;
       }
+      const resolvedImg = (createdData as Product).image_url || finalImageUrl || null;
       const created: Product = {
         ...(createdData as Product),
-        image_url: (createdData as Product).image_url || finalImageUrl || null,
+        image_url: resolvedImg,
       };
+      cacheProductImage(
+        [created.id, created.barcode, created.barcode_2, created.sku, created.name, npBarcode1, npBarcode2, npSku],
+        resolvedImg,
+      );
       if (currentBranch && (Number(npStockQty) > 0 || Number(npMinStock) > 0)) {
         await supabase.from('product_stock').insert({
           product_id: created.id,
@@ -1867,7 +1985,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                       <tr key={idx} className="hover:bg-slate-50">
                         <td className="px-4 py-3">
                           {prodMatch?.image_url ? (
-                            <img src={prodMatch.image_url} alt={it.product_name} className="h-10 w-10 rounded-lg border border-slate-200 object-cover" />
+                            <img src={resolveCachedProductImage(prodMatch, [prodMatch?.sku, prodMatch?.barcode, it.product_name], prodMatch?.image_url) || ''} alt={it.product_name} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="h-10 w-10 rounded-lg border border-slate-200 object-cover" />
                           ) : (
                             <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
                               <ImageIcon size={16} />
@@ -2156,7 +2274,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                       >
                         <div className="flex items-center gap-3">
                           {p.image_url ? (
-                            <img src={p.image_url} alt={p.name} className="h-10 w-10 rounded-lg border border-slate-200 object-cover" />
+                            <img src={resolveCachedProductImage(p, [p.barcode, p.sku, p.name], p.image_url) || ''} alt={p.name} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="h-10 w-10 rounded-lg border border-slate-200 object-cover" />
                           ) : (
                             <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
                               <ImageIcon size={16} />
@@ -2220,8 +2338,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             <div className="flex items-center gap-3">
               {activeLine.image_url ? (
                 <img
-                  src={activeLine.image_url}
+                  src={resolveCachedProductImage(products.find((p) => p.id === activeLine.product_id), [activeLine.product_code, activeLine.product_name], activeLine.image_url) || ''}
                   alt={activeLine.product_name || 'Producto'}
+                  onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
                   className="h-14 w-14 shrink-0 rounded-xl border-2 border-orange-300 bg-white object-cover shadow-2xs"
                 />
               ) : (
@@ -2427,7 +2546,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   >
                     <td className="px-3 py-1.5">
                       {line.image_url ? (
-                        <img src={line.image_url} alt={line.product_name || 'Prod'} className="h-7 w-7 rounded border border-slate-200 object-cover" />
+                        <img src={resolveCachedProductImage(prodObj, [line.product_code, line.product_name], line.image_url) || ''} alt={line.product_name || 'Prod'} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="h-7 w-7 rounded border border-slate-200 object-cover" />
                       ) : (
                         <div className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-slate-100 text-slate-400">
                           <ImageIcon size={13} />
@@ -2810,7 +2929,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
               </h4>
               <div className="flex flex-wrap items-center gap-3">
                 {npImageUrl ? (
-                  <img src={npImageUrl} alt="Vista previa" className="h-14 w-14 rounded-lg border border-slate-200 object-cover" />
+                  <img src={npImageUrl} alt="Vista previa" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="h-14 w-14 rounded-lg border border-slate-200 object-cover" />
                 ) : (
                   <div className="flex h-14 w-14 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
                     <ImageIcon size={20} />
