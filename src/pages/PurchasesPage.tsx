@@ -175,16 +175,22 @@ function clearNewProductDraft() {
 }
 
 const PRODUCT_IMAGE_CACHE_KEY = 'pdv_product_images_cache_v1';
+const memoryProductImageCache: Record<string, string> = {};
 
 function readCachedProductImages(): Record<string, string> {
+  let storageMap: Record<string, string> = {};
   try {
-    const raw = localStorage.getItem(PRODUCT_IMAGE_CACHE_KEY) || sessionStorage.getItem(PRODUCT_IMAGE_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+    const raw = sessionStorage.getItem(PRODUCT_IMAGE_CACHE_KEY) || localStorage.getItem(PRODUCT_IMAGE_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        storageMap = parsed as Record<string, string>;
+      }
+    }
   } catch {
-    return {};
+    storageMap = {};
   }
+  return { ...storageMap, ...memoryProductImageCache };
 }
 
 function cacheProductImage(keys: Array<string | null | undefined>, url: string | null | undefined) {
@@ -192,15 +198,31 @@ function cacheProductImage(keys: Array<string | null | undefined>, url: string |
   const cleanUrl = url.trim();
   const validKeys = keys.map((k) => (k ?? '').trim().toLowerCase()).filter(Boolean);
   if (validKeys.length === 0) return;
+
+  for (const k of validKeys) {
+    memoryProductImageCache[k] = cleanUrl;
+  }
+
   try {
-    const map = readCachedProductImages();
+    const current = readCachedProductImages();
     for (const k of validKeys) {
-      map[k] = cleanUrl;
+      current[k] = cleanUrl;
     }
-    const serialized = JSON.stringify(map);
-    localStorage.setItem(PRODUCT_IMAGE_CACHE_KEY, serialized);
-    sessionStorage.setItem(PRODUCT_IMAGE_CACHE_KEY, serialized);
-  } catch { /* ignore quota errors */ }
+    const serialized = JSON.stringify(current);
+    try {
+      sessionStorage.setItem(PRODUCT_IMAGE_CACHE_KEY, serialized);
+    } catch { /* sessionStorage full */ }
+    try {
+      localStorage.setItem(PRODUCT_IMAGE_CACHE_KEY, serialized);
+    } catch {
+      // Si localStorage está lleno, conservar las últimas entradas clave para no perder el producto actual
+      const compact: Record<string, string> = {};
+      for (const k of validKeys) compact[k] = cleanUrl;
+      try {
+        localStorage.setItem(PRODUCT_IMAGE_CACHE_KEY, JSON.stringify(compact));
+      } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
 }
 
 function resolveCachedProductImage(
@@ -1030,7 +1052,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         const img = new Image();
         img.onload = () => {
           try {
-            const maxDim = 640;
+            const maxDim = 480;
             let w = img.width || 300;
             let h = img.height || 300;
             if (w > maxDim || h > maxDim) {
@@ -1051,7 +1073,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
               return;
             }
             ctx.drawImage(img, 0, 0, w, h);
-            const compressed = canvas.toDataURL('image/jpeg', 0.82);
+            const compressed = canvas.toDataURL('image/jpeg', 0.72);
             resolve(compressed || raw);
           } catch {
             resolve(raw);
@@ -1166,7 +1188,16 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         setError(`No se pudo guardar el nuevo producto${reason}.`);
         return;
       }
-      const resolvedImg = (createdData as Product).image_url || finalImageUrl || null;
+      let resolvedImg = (createdData as Product).image_url || finalImageUrl || null;
+      if (finalImageUrl && !(createdData as Product).image_url && (createdData as Product).id) {
+        const { error: imgUpdErr } = await supabase
+          .from('products')
+          .update({ image_url: finalImageUrl })
+          .eq('id', (createdData as Product).id);
+        if (!imgUpdErr) {
+          resolvedImg = finalImageUrl;
+        }
+      }
       const created: Product = {
         ...(createdData as Product),
         image_url: resolvedImg,
