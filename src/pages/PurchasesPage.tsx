@@ -75,11 +75,23 @@ interface PriceChangeEntry {
   oldCost: number;
   newCost: number;
   diff: number;
+  newSalePrice: string;
+  newPrice2: string;
+  newPrice3: string;
 }
 
 const DRAFT_KEY = 'purchase_draft_v2';
 
-interface DraftState { tab: Tab; supplierId: string; lineItems: LineItem[]; }
+interface DraftState {
+  tab: Tab;
+  supplierId: string;
+  lineItems: LineItem[];
+  purchaseFolio?: string;
+  purchaseDate?: string;
+  paymentMethod?: string;
+  cashBoxId?: string;
+  cashExit?: boolean;
+}
 interface CashBoxOption { id: string; name: string; registerId: string | null; }
 interface PurchaseReceipt {
   folio: string;
@@ -95,11 +107,12 @@ interface PurchaseReceipt {
   createdAt: string;
   userName: string;
   validationCode: string;
+  pendingPriceChanges?: PriceChangeEntry[];
 }
 
 function loadDraft(): DraftState | null {
   try {
-    const raw = sessionStorage.getItem(DRAFT_KEY);
+    const raw = sessionStorage.getItem(DRAFT_KEY) || localStorage.getItem(DRAFT_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as DraftState;
     if (!parsed.lineItems || parsed.lineItems.length === 0) return null;
@@ -108,11 +121,18 @@ function loadDraft(): DraftState | null {
 }
 
 function saveDraft(state: DraftState) {
-  try { sessionStorage.setItem(DRAFT_KEY, JSON.stringify(state)); } catch { /* ignore */ }
+  try {
+    const serialized = JSON.stringify(state);
+    sessionStorage.setItem(DRAFT_KEY, serialized);
+    localStorage.setItem(DRAFT_KEY, serialized);
+  } catch { /* ignore */ }
 }
 
 function clearDraft() {
-  try { sessionStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
+  try {
+    sessionStorage.removeItem(DRAFT_KEY);
+    localStorage.removeItem(DRAFT_KEY);
+  } catch { /* ignore */ }
 }
 
 function priceComparisonLabel(original: number | null, newCost: number): { label: string; color: string; icon: React.ReactNode } {
@@ -223,6 +243,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [scannerLineIndex, setScannerLineIndex] = useState<number | null>(null);
   const [priceChanges, setPriceChanges] = useState<PriceChangeEntry[]>([]);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [confirmingPriceChanges, setConfirmingPriceChanges] = useState(false);
   const [activeLineIndex, setActiveLineIndex] = useState(0);
   const [purchaseFolio, setPurchaseFolio] = useState('');
   const [purchaseDate, setPurchaseDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -234,8 +255,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [emailSending, setEmailSending] = useState(false);
   const [emailMessage, setEmailMessage] = useState<string | null>(null);
   const [captureQuery, setCaptureQuery] = useState('');
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerSearch, setPickerSearch] = useState('');
+  const [liveDropdownOpen, setLiveDropdownOpen] = useState(false);
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [supplierSearch, setSupplierSearch] = useState('');
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
@@ -288,9 +308,37 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
   useEffect(() => {
     if (open && lineItems.length > 0) {
-      saveDraft({ tab, supplierId, lineItems });
+      saveDraft({
+        tab,
+        supplierId,
+        lineItems,
+        purchaseFolio,
+        purchaseDate,
+        paymentMethod,
+        cashBoxId,
+        cashExit,
+      });
     }
-  }, [tab, supplierId, lineItems, open]);
+  }, [tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, open]);
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      if (open && lineItems.length > 0) {
+        saveDraft({
+          tab,
+          supplierId,
+          lineItems,
+          purchaseFolio,
+          purchaseDate,
+          paymentMethod,
+          cashBoxId,
+          cashExit,
+        });
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, open]);
 
   const filteredPurchases = useMemo(() => searchAndRank(search, purchases, (item) => [item.folio ?? '', item.supplier?.name ?? '']), [purchases, search]);
   const filteredOrders = useMemo(() => searchAndRank(search, orders, (item) => [item.folio ?? '', item.supplier?.name ?? '']), [orders, search]);
@@ -299,10 +347,10 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     () => searchAndRank(supplierSearch, suppliers, (s) => [s.commercial_name ?? '', s.name ?? '', s.rfc ?? '']),
     [suppliers, supplierSearch],
   );
-  const filteredPickerProducts = useMemo(
-    () => searchAndRank(pickerSearch, products, (p) => [p.name ?? '', p.barcode ?? '', p.barcode_2 ?? '', p.sku ?? '']).slice(0, 40),
-    [products, pickerSearch],
-  );
+  const liveSearchProducts = useMemo(() => {
+    if (!captureQuery.trim()) return [];
+    return searchAndRank(captureQuery, products, (p) => [p.name ?? '', p.barcode ?? '', p.barcode_2 ?? '', p.sku ?? '']).slice(0, 15);
+  }, [products, captureQuery]);
 
   const totals = lineItems.reduce((summary, line) => {
     const value = calculateLine(line);
@@ -334,7 +382,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     setActiveLineIndex(0); setPurchaseFolio(generateFolio(type === 'purchases' ? 'C' : 'P'));
     setPurchaseDate(new Date().toISOString().slice(0, 10));
     setPaymentMethod('efectivo'); setCashExit(type === 'purchases'); setCashBoxId('');
-    setCaptureQuery(''); setShowCheckoutStep(false);
+    setCaptureQuery(''); setLiveDropdownOpen(false); setShowCheckoutStep(false);
     setEmailMessage(null); clearDraft(); setHasDraft(false);
     setOpen(true);
     if (type === 'purchases' && currentBranch) void loadCashBoxes(currentBranch.id);
@@ -344,10 +392,19 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const restoreDraft = () => {
     const draft = loadDraft();
     if (!draft) return;
-    setTab(draft.tab); setSupplierId(draft.supplierId); setLineItems(draft.lineItems); setError(null);
+    setTab(draft.tab);
+    setSupplierId(draft.supplierId);
+    setLineItems(draft.lineItems);
+    if (draft.purchaseFolio) setPurchaseFolio(draft.purchaseFolio);
+    if (draft.purchaseDate) setPurchaseDate(draft.purchaseDate);
+    if (draft.paymentMethod) setPaymentMethod(draft.paymentMethod);
+    if (draft.cashBoxId) setCashBoxId(draft.cashBoxId);
+    if (typeof draft.cashExit === 'boolean') setCashExit(draft.cashExit);
+    setError(null);
     setHasDraft(false); setShowCheckoutStep(false);
     setOpen(true);
     if (draft.tab === 'purchases' && currentBranch) void loadCashBoxes(currentBranch.id);
+    window.setTimeout(() => captureSearchRef.current?.focus(), 30);
   };
 
   const discardDraft = () => {
@@ -355,24 +412,67 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   };
 
   const closeModal = () => {
+    if (lineItems.some((l) => Boolean(l.product_id)) || supplierId) {
+      saveDraft({
+        tab,
+        supplierId,
+        lineItems,
+        purchaseFolio,
+        purchaseDate,
+        paymentMethod,
+        cashBoxId,
+        cashExit,
+      });
+      setHasDraft(true);
+    }
     setOpen(false);
     setShowCheckoutStep(false);
+    setLiveDropdownOpen(false);
   };
 
-  const addLine = () => {
-    setLineItems((previous) => [...previous, blankLine()]);
-    setActiveLineIndex(lineItems.length);
+  const resetScannerForNextProduct = (nextIndex?: number) => {
+    setCaptureQuery('');
+    setLiveDropdownOpen(false);
+    if (typeof nextIndex === 'number') setActiveLineIndex(nextIndex);
+    window.setTimeout(() => {
+      captureSearchRef.current?.focus();
+      captureSearchRef.current?.select();
+    }, 25);
   };
+
+  const addNextProductSlot = () => {
+    const current = lineItems[activeLineIndex];
+    if (current && !current.product_id) {
+      resetScannerForNextProduct(activeLineIndex);
+      return;
+    }
+    const emptyIdx = lineItems.findIndex((l) => !l.product_id);
+    if (emptyIdx >= 0) {
+      resetScannerForNextProduct(emptyIdx);
+      return;
+    }
+    const nextIdx = lineItems.length;
+    setLineItems((prev) => [...prev, blankLine()]);
+    resetScannerForNextProduct(nextIdx);
+  };
+
   const addAndNext = (index: number) => {
     const line = lineItems[index];
-    if (!line.product_id || calculateLine(line).pieces <= 0) {
-      setError('Selecciona un producto y captura una cantidad válida antes de continuar.');
+    if (!line || !line.product_id || calculateLine(line).pieces <= 0) {
+      setError('Selecciona o escanea un producto y captura una cantidad válida antes de pasar al siguiente producto.');
       return;
     }
     setError(null);
-    if (index === lineItems.length - 1) setLineItems((previous) => [...previous, blankLine()]);
-    setActiveLineIndex(index + 1);
+    const emptyIdx = lineItems.findIndex((l) => !l.product_id);
+    if (emptyIdx >= 0) {
+      resetScannerForNextProduct(emptyIdx);
+      return;
+    }
+    const nextIdx = lineItems.length;
+    setLineItems((previous) => [...previous, blankLine()]);
+    resetScannerForNextProduct(nextIdx);
   };
+
   const removeLine = (index: number) => {
     setLineItems((previous) => {
       const next = previous.filter((_, current) => current !== index);
@@ -380,6 +480,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     });
     setActiveLineIndex((current) => Math.max(0, Math.min(current, lineItems.length - 2)));
   };
+
   const updateLine = (index: number, key: keyof LineItem, value: string | boolean) => setLineItems((previous) => previous.map((line, current) => {
     if (current !== index) return line;
     if (key === 'product_id' && typeof value === 'string') {
@@ -443,6 +544,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       };
     }));
     setActiveLineIndex(lineIndex);
+    setCaptureQuery('');
+    setLiveDropdownOpen(false);
     window.setTimeout(() => lineInputRefs.current[lineIndex]?.focus(), 20);
   };
 
@@ -485,8 +588,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const raw = captureQuery.trim();
     const targetIdx = lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex;
     if (!raw) {
-      setPickerSearch('');
-      setPickerOpen(true);
+      setLiveDropdownOpen(true);
       return;
     }
     const exactProduct = await findProductByCode(raw);
@@ -495,11 +597,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         setLineItems((prev) => [...prev, blankLine()]);
       }
       applyProductToLine(exactProduct, Math.min(targetIdx, lineItems.length));
-      setCaptureQuery('');
       return;
     }
-    setPickerSearch(raw);
-    setPickerOpen(true);
+    setLiveDropdownOpen(true);
   };
 
   const openQuickCreate = (initialCode: string) => {
@@ -516,7 +616,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     if (!quickName.trim()) return;
     setQuickSaving(true);
     try {
-      const rate = taxRate(quickTax);
       const hasIva = quickTax === 'iva_16' || quickTax === 'iva_16_ieps_8';
       const hasIeps = quickTax === 'ieps_8' || quickTax === 'iva_16_ieps_8';
       const payload = {
@@ -545,9 +644,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       }
       applyProductToLine(created, Math.min(targetIdx, lineItems.length));
       setQuickCreateOpen(false);
-      setPickerOpen(false);
-      setCaptureQuery('');
-      void rate;
+      setLiveDropdownOpen(false);
     } finally {
       setQuickSaving(false);
     }
@@ -609,8 +706,20 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           const { data: branchRow } = await supabase.from('product_branch_prices').select('*').eq('product_id', productId).eq('branch_id', currentBranch.id).maybeSingle();
           const current = effectivePrices(product, (branchRow as ProductBranchPrice | null) ?? undefined);
           const oldCost = current.cost_price;
+          const marginRatio = oldCost > 0 && current.sale_price > 0 ? current.sale_price / oldCost : 1;
+          const suggestedSalePrice = oldCost > 0 && Math.abs(oldCost - newCost) > 0.001
+            ? Math.ceil(newCost * marginRatio)
+            : current.sale_price;
           if (Math.abs(oldCost - newCost) > 0.001) {
-            changes.push({ product: { ...product, ...current }, oldCost, newCost, diff: newCost - oldCost });
+            changes.push({
+              product: { ...product, ...current },
+              oldCost,
+              newCost,
+              diff: newCost - oldCost,
+              newSalePrice: String(suggestedSalePrice),
+              newPrice2: String(current.price_2 ?? 0),
+              newPrice3: String(current.price_3 ?? 0),
+            });
           }
           const saved = await saveProductPrices(product, currentBranch.id, { ...current, cost_price: newCost });
           if (!saved) console.error('Failed to update cost_price', productId);
@@ -631,7 +740,23 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       const userName = profile?.full_name || user.email || 'Usuario';
       const userContact = [profile?.position, profile?.email || user.email].filter(Boolean).join(' · ');
       const pdf = await createPurchasePdf({ branchName: currentBranch.name, supplierName, folio, userName, userContact, lines: itemPayload as PurchasePdfLine[], subtotal: totals.before, tax: totals.tax, total: totals.after, payment, cashBox: selectedCashBox?.name ?? '', createdAt });
-      setPurchaseReceipt({ folio, pdfUrl: pdf.url, pdfBase64: pdf.pdfBase64, report: pdf.report, supplierName, branchName: currentBranch.name, payment, cashBox: selectedCashBox?.name ?? '', total: totals.after, cashExit: Boolean(cashExit && selectedCashBox?.registerId), createdAt, userName, validationCode: pdf.validationCode });
+      const receiptData: PurchaseReceipt = {
+        folio,
+        pdfUrl: pdf.url,
+        pdfBase64: pdf.pdfBase64,
+        report: pdf.report,
+        supplierName,
+        branchName: currentBranch.name,
+        payment,
+        cashBox: selectedCashBox?.name ?? '',
+        total: totals.after,
+        cashExit: Boolean(cashExit && selectedCashBox?.registerId),
+        createdAt,
+        userName,
+        validationCode: pdf.validationCode,
+        pendingPriceChanges: changes,
+      };
+      setPurchaseReceipt(receiptData);
       setSaving(false); setOpen(false); setShowCheckoutStep(false); clearDraft(); setHasDraft(false); await load();
 
       if (changes.length > 0) {
@@ -646,6 +771,29 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       setSaving(false); setOpen(false); setShowCheckoutStep(false); clearDraft(); setHasDraft(false); await load();
     }
     sendBusinessEmail('PURCHASE_ORDER', { folio, branchName: currentBranch.name, supplierName: selectedSupplier?.name ?? '—', total: formatCurrency(totals.after), report: `${tab === 'purchases' ? 'Compra' : 'Pedido'} ${folio} a ${selectedSupplier?.name ?? '—'} por ${formatCurrency(totals.after)}` }).catch(() => {});
+  };
+
+  const handleConfirmPriceChanges = async () => {
+    if (!currentBranch) return;
+    setConfirmingPriceChanges(true);
+    try {
+      for (const ch of priceChanges) {
+        const parsedSale = Math.max(0, Number(ch.newSalePrice) || 0);
+        const parsedP2 = Math.max(0, Number(ch.newPrice2) || 0);
+        const parsedP3 = Math.max(0, Number(ch.newPrice3) || 0);
+        await saveProductPrices(ch.product, currentBranch.id, {
+          cost_price: ch.newCost,
+          sale_price: parsedSale,
+          price_2: parsedP2,
+          price_3: parsedP3,
+        });
+      }
+      setPurchaseReceipt((prev) => prev ? { ...prev, pendingPriceChanges: [] } : prev);
+      setReviewOpen(false);
+      await load();
+    } finally {
+      setConfirmingPriceChanges(false);
+    }
   };
 
   const sendReceiptEmail = async () => {
@@ -712,8 +860,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
     return (
       <div className="flex min-h-[calc(100vh-4rem)] flex-col bg-slate-100">
-        {/* Encabezado superior estilo SICARX */}
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#164a9e] px-4 py-2.5 text-white">
+        {/* Encabezado superior (sin azul: tono esmeralda/pizarra sobrio) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 px-4 py-2.5 text-white">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -725,7 +873,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             <span className="text-sm font-bold tracking-wide">
               {tab === 'purchases' ? 'Compras' : 'Pedido a Proveedor'}
             </span>
-            <span className="rounded bg-white/15 px-2 py-0.5 text-[11px] font-semibold uppercase">
+            <span className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold uppercase">
               SERIE: DEFAULT
             </span>
           </div>
@@ -737,37 +885,44 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             <button
               type="button"
               onClick={() => { setSupplierSearch(''); setSupplierModalOpen(true); }}
-              className="inline-flex items-center gap-1.5 rounded border border-red-300 bg-white px-3 py-1 text-xs font-bold text-red-600 hover:bg-red-50"
+              className="inline-flex items-center gap-1.5 rounded border border-amber-300 bg-white px-3 py-1 text-xs font-bold text-slate-800 hover:bg-amber-50"
             >
-              <Truck size={14} />
+              <Truck size={14} className="text-orange-600" />
               {selectedSupplier ? (selectedSupplier.commercial_name || selectedSupplier.name) : 'Proveedor'}
             </button>
           </div>
         </div>
 
-        {/* Barra de captura: Buscar/Escanear, Folio, Fecha */}
-        <div className="grid gap-2 border-b border-slate-200 bg-white px-4 py-3 md:grid-cols-12">
-          <div className="md:col-span-6">
-            <div className="flex items-center rounded-lg border-2 border-[#164a9e] bg-white px-2.5 py-1.5">
-              <SearchIcon size={16} className="mr-2 shrink-0 text-[#164a9e]" />
+        {/* Barra de captura: Búsqueda automática al escribir + Escáner + Nuevo producto + Folio + Fecha */}
+        <div className="grid gap-2 border-b-2 border-orange-400 bg-amber-50/70 px-4 py-3 md:grid-cols-12">
+          <div className="relative md:col-span-6">
+            <div className="flex items-center rounded-lg border-2 border-emerald-700 bg-white px-2.5 py-1.5 shadow-xs">
+              <SearchIcon size={16} className="mr-2 shrink-0 text-emerald-700" />
               <input
                 ref={captureSearchRef}
                 type="text"
                 value={captureQuery}
-                onChange={(e) => setCaptureQuery(e.target.value)}
+                onFocus={() => { if (captureQuery.trim()) setLiveDropdownOpen(true); }}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCaptureQuery(val);
+                  setLiveDropdownOpen(Boolean(val.trim()));
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
                     void handleCaptureSearchSubmit();
+                  } else if (e.key === 'Escape') {
+                    setLiveDropdownOpen(false);
                   }
                 }}
-                placeholder="Buscar o escanear código / producto (Enter)..."
+                placeholder="Escribe para buscar al instante o escanea código (Enter)..."
                 className="w-full bg-transparent text-sm text-slate-800 outline-none"
               />
               {captureQuery && (
                 <button
                   type="button"
-                  onClick={() => setCaptureQuery('')}
+                  onClick={() => { setCaptureQuery(''); setLiveDropdownOpen(false); }}
                   className="mr-1.5 text-slate-400 hover:text-slate-600"
                   title="Limpiar"
                 >
@@ -785,16 +940,70 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
               <button
                 type="button"
                 onClick={() => openScannerForLine(activeLineIndex)}
-                className="ml-1.5 inline-flex items-center gap-1 rounded bg-[#164a9e] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#123d82]"
+                className="ml-1.5 inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800"
                 title="Escanear código"
               >
                 <ScanLine size={14} /> Escanear
               </button>
+              <button
+                type="button"
+                onClick={() => openQuickCreate(captureQuery)}
+                className="ml-1.5 inline-flex items-center gap-1 rounded bg-orange-500 px-2.5 py-1 text-xs font-semibold text-white hover:bg-orange-600"
+                title="Nuevo producto"
+              >
+                <Plus size={14} /> Nuevo producto
+              </button>
             </div>
+
+            {/* Resultados automáticos al escribir (sin lista desplegable de selección manual) */}
+            {liveDropdownOpen && captureQuery.trim() && (
+              <div className="absolute left-0 right-0 z-30 mt-1 max-h-72 overflow-y-auto rounded-xl border border-slate-300 bg-white shadow-xl">
+                {liveSearchProducts.length === 0 ? (
+                  <div className="flex items-center justify-between gap-2 px-4 py-3 text-sm">
+                    <span className="text-slate-600">Sin coincidencias para &ldquo;{captureQuery}&rdquo;</span>
+                    <button
+                      type="button"
+                      onClick={() => openQuickCreate(captureQuery)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-600"
+                    >
+                      <Plus size={14} /> Nuevo producto
+                    </button>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {liveSearchProducts.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          const targetIdx = lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex;
+                          if (targetIdx === lineItems.length && lineItems.some((l) => l.product_id)) {
+                            setLineItems((prev) => [...prev, blankLine()]);
+                          }
+                          applyProductToLine(p, Math.min(targetIdx, lineItems.length));
+                        }}
+                        className="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm hover:bg-amber-50"
+                      >
+                        <div>
+                          <div className="font-semibold text-slate-900">{p.name}</div>
+                          <div className="text-xs text-slate-500">
+                            {p.barcode || p.sku || 'Sin código'} · Venta: {formatCurrency(p.sale_price ?? 0)}
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className="font-bold text-emerald-700">{formatCurrency(branchCost(p))}</div>
+                          <div className="text-[11px] text-slate-500">Costo actual</div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="md:col-span-3">
-            <div className="flex items-center rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5">
+            <div className="flex items-center rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
               <Hash size={14} className="mr-1.5 shrink-0 text-slate-500" />
               <span className="mr-1.5 text-xs font-semibold text-slate-500">Folio</span>
               <input
@@ -807,7 +1016,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </div>
 
           <div className="md:col-span-3">
-            <div className="flex items-center rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5">
+            <div className="flex items-center rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
               <Calendar size={14} className="mr-1.5 shrink-0 text-slate-500" />
               <span className="mr-1.5 text-xs font-semibold text-slate-500">Fecha</span>
               <input
@@ -826,42 +1035,44 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </div>
         )}
 
-        {/* Panel de captura del producto seleccionado / escaneado */}
-        <div className="mx-4 mt-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+        {/* Submódulo superior de captura / resultado de escaneo (diferenciado en tono cálido y separado por franja naranja) */}
+        <div className="mx-4 mt-3 rounded-xl border-2 border-orange-300 bg-amber-50/50 p-3.5 shadow-xs">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b-2 border-orange-300 pb-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded bg-[#164a9e]/10 px-2 py-0.5 text-xs font-bold text-[#164a9e]">
-                Renglón #{activeLineIndex + 1}
+              <span className="rounded bg-orange-500 px-2.5 py-0.5 text-xs font-bold text-white">
+                Captura #{activeLineIndex + 1}
               </span>
-              <div className="min-w-[240px]">
-                <Select
-                  value={activeLine.product_id}
-                  onChange={(e) => updateLine(activeLineIndex, 'product_id', e.target.value)}
-                >
-                  <option value="">Selecciona o escanea un producto...</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>{p.name}</option>
-                  ))}
-                </Select>
-              </div>
-              <span className={`inline-flex items-center gap-1 text-xs font-semibold ${activeCmp.color}`}>
-                {activeCmp.icon} {activeCmp.label}
+              <span className="text-sm font-bold text-slate-900">
+                {activeLine.product_name || 'Escanea o escribe un producto arriba'}
               </span>
+              {activeLine.product_id && (
+                <span className={`inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-xs font-semibold shadow-2xs ${activeCmp.color}`}>
+                  {activeCmp.icon} {activeCmp.label}
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="secondary" onClick={addLine}>
-                <Plus size={14} /> Nuevo renglón
-              </Button>
-              <Button type="button" variant="secondary" onClick={() => addAndNext(activeLineIndex)}>
-                <ArrowRight size={14} /> Agregar y siguiente
-              </Button>
+              <button
+                type="button"
+                onClick={addNextProductSlot}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-orange-600"
+              >
+                <Plus size={14} /> Agregar otro producto
+              </button>
+              <button
+                type="button"
+                onClick={() => addAndNext(activeLineIndex)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-orange-700"
+              >
+                <ArrowRight size={14} /> Siguiente producto
+              </button>
             </div>
           </div>
 
           <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
             <div>
-              <span className="mb-1 block text-[11px] font-semibold text-slate-500">Unidad compra</span>
+              <span className="mb-1 block text-[11px] font-semibold text-slate-600">Unidad compra</span>
               <Select
                 value={activeLine.purchase_unit}
                 onChange={(e) => updateLine(activeLineIndex, 'purchase_unit', e.target.value)}
@@ -873,7 +1084,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             </div>
 
             <div>
-              <span className="mb-1 block text-[11px] font-semibold text-slate-500">Impuesto</span>
+              <span className="mb-1 block text-[11px] font-semibold text-slate-600">Impuesto</span>
               <Select
                 value={activeLine.tax_type}
                 onChange={(e) => updateLine(activeLineIndex, 'tax_type', e.target.value)}
@@ -888,7 +1099,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             {activeLine.purchase_unit === 'caja' ? (
               <>
                 <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-500">Cajas</span>
+                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">Cajas</span>
                   <Input
                     type="number"
                     min="0"
@@ -897,7 +1108,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   />
                 </div>
                 <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-500">Piezas / caja</span>
+                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">Piezas / caja</span>
                   <Input
                     type="number"
                     min="1"
@@ -906,7 +1117,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   />
                 </div>
                 <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-500">Precio por caja</span>
+                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">Precio por caja</span>
                   <Input
                     type="number"
                     step="0.01"
@@ -919,7 +1130,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             ) : (
               <>
                 <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-500">Cantidad</span>
+                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">Cantidad</span>
                   <Input
                     ref={(el) => { lineInputRefs.current[activeLineIndex] = el; }}
                     type="number"
@@ -927,10 +1138,16 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                     min="0"
                     value={activeLine.piece_quantity}
                     onChange={(e) => updateLine(activeLineIndex, 'piece_quantity', e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addAndNext(activeLineIndex);
+                      }
+                    }}
                   />
                 </div>
                 <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-500">Costo unitario</span>
+                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">Costo unitario</span>
                   <Input
                     type="number"
                     step="0.01"
@@ -940,8 +1157,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   />
                 </div>
                 <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-500">Costo s/impuesto</span>
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700">
+                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">Costo s/impuesto</span>
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700">
                     {formatCurrency(activeCalc.before)}
                   </div>
                 </div>
@@ -949,18 +1166,29 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             )}
 
             <div>
-              <span className="mb-1 block text-[11px] font-semibold text-slate-500">
+              <span className="mb-1 block text-[11px] font-semibold text-slate-600">
                 Importe ({activeCalc.pieces} pzas)
               </span>
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800">
+              <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800">
                 {formatCurrency(activeCalc.afterTotal)}
               </div>
             </div>
           </div>
         </div>
 
-        {/* Tabla principal de partidas a pantalla completa (estilo SICARX) */}
-        <div className="mx-4 my-3 flex-1 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        {/* Franja divisoria clara entre captura y lista */}
+        <div className="mx-4 mt-3 flex items-center gap-3">
+          <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
+            Lista de productos en compra
+          </span>
+          <div className="h-0.5 flex-1 bg-orange-400" />
+          <span className="text-xs font-semibold text-slate-500">
+            {totalPartidas} partida(s)
+          </span>
+        </div>
+
+        {/* Tabla principal de partidas a pantalla completa */}
+        <div className="mx-4 mb-3 mt-2 flex-1 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
@@ -987,7 +1215,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                     <tr
                       key={idx}
                       onClick={() => setActiveLineIndex(idx)}
-                      className={`cursor-pointer transition-colors ${isSelectedRow ? 'bg-blue-50/60' : 'hover:bg-slate-50'}`}
+                      className={`cursor-pointer transition-colors ${isSelectedRow ? 'bg-amber-50/80' : 'hover:bg-slate-50'}`}
                     >
                       <td className="px-4 py-2.5 font-semibold text-slate-800">
                         {calc.pieces.toFixed(4)}
@@ -996,7 +1224,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                         {unitFactorLabel}
                       </td>
                       <td className="px-4 py-2.5 font-medium text-slate-900">
-                        {line.product_name || <span className="italic text-slate-400">Sin producto seleccionado</span>}
+                        {line.product_name || <span className="italic text-slate-400">Listo para escanear o escribir...</span>}
                       </td>
                       <td className="px-4 py-2.5 text-right text-slate-700">
                         {formatCurrency(calc.before)}
@@ -1024,7 +1252,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
         {/* Paso de cobro / caja al presionar SIGUIENTE en compras */}
         {showCheckoutStep && tab === 'purchases' && (
-          <div className="mx-4 mb-3 grid gap-3 rounded-xl border border-slate-300 bg-white p-3.5 shadow-sm sm:grid-cols-3">
+          <div className="mx-4 mb-3 grid gap-3 rounded-xl border border-slate-300 bg-white p-3.5 shadow-xs sm:grid-cols-3">
             <Select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
               <option value="efectivo">Efectivo</option>
               <option value="transferencia">Transferencia</option>
@@ -1042,10 +1270,10 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </div>
         )}
 
-        {/* Barra inferior fija estilo SICARX */}
+        {/* Barra inferior fija */}
         <div className="sticky bottom-0 z-10 border-t border-slate-200 bg-white px-4 py-2.5">
           <div className="mb-2 flex items-center justify-between text-xs font-bold">
-            <span className="text-[#164a9e]">MANTENER MARGEN DE UTILIDAD</span>
+            <span className="text-emerald-700">MANTENER MARGEN DE UTILIDAD</span>
             <span className="text-slate-700">
               Subtotal {formatCurrency(totals.before)} · Impuestos {formatCurrency(totals.tax)}
             </span>
@@ -1078,7 +1306,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                     }
                   }}
                   disabled={saving}
-                  className="w-full rounded-lg bg-[#164a9e] px-5 py-2.5 text-sm font-bold tracking-wide text-white hover:bg-[#123d82] disabled:opacity-50 sm:w-auto sm:min-w-[320px]"
+                  className="w-full rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-bold tracking-wide text-white hover:bg-emerald-700 disabled:opacity-50 sm:w-auto sm:min-w-[320px]"
                 >
                   {saving ? 'GUARDANDO...' : `SIGUIENTE (${totalPartidas}) ${formatCurrency(totals.after)} MXN`}
                 </button>
@@ -1107,67 +1335,10 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                       setSupplierId(s.id);
                       setSupplierModalOpen(false);
                     }}
-                    className={`flex w-full items-center justify-between px-3 py-2.5 text-left text-sm hover:bg-blue-50 ${supplierId === s.id ? 'bg-blue-50 font-semibold text-[#164a9e]' : 'text-slate-800'}`}
+                    className={`flex w-full items-center justify-between px-3 py-2.5 text-left text-sm hover:bg-amber-50 ${supplierId === s.id ? 'bg-amber-50 font-semibold text-emerald-800' : 'text-slate-800'}`}
                   >
                     <span>{s.commercial_name || s.name}</span>
                     <span className="text-xs text-slate-400">Seleccionar</span>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-        </Modal>
-
-        {/* Buscador de productos con botón + para alta rápida */}
-        <Modal open={pickerOpen} onClose={() => setPickerOpen(false)} title="Buscador de productos">
-          <div className="space-y-3">
-            <div className="flex gap-2">
-              <Input
-                value={pickerSearch}
-                onChange={(e) => setPickerSearch(e.target.value)}
-                placeholder="Buscar por nombre, código de barras o SKU..."
-              />
-              <Button
-                type="button"
-                onClick={() => openQuickCreate(pickerSearch || captureQuery)}
-                title="Nuevo producto"
-              >
-                <Plus size={16} />
-              </Button>
-            </div>
-
-            <div className="max-h-80 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
-              {filteredPickerProducts.length === 0 ? (
-                <div className="space-y-2 p-6 text-center">
-                  <div className="text-sm font-medium text-slate-600">No se encontraron coincidencias</div>
-                  <Button type="button" onClick={() => openQuickCreate(pickerSearch || captureQuery)}>
-                    <Plus size={15} /> Crear producto nuevo
-                  </Button>
-                </div>
-              ) : (
-                filteredPickerProducts.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => {
-                      const targetIdx = lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex;
-                      if (targetIdx === lineItems.length && lineItems.some((l) => l.product_id)) {
-                        setLineItems((prev) => [...prev, blankLine()]);
-                      }
-                      applyProductToLine(p, Math.min(targetIdx, lineItems.length));
-                      setPickerOpen(false);
-                      setCaptureQuery('');
-                    }}
-                    className="flex w-full items-center justify-between px-3 py-2.5 text-left text-sm hover:bg-blue-50"
-                  >
-                    <div>
-                      <div className="font-semibold text-slate-800">{p.name}</div>
-                      <div className="text-xs text-slate-500">{p.barcode || p.sku || 'Sin código'}</div>
-                    </div>
-                    <div className="text-right">
-                      <div className="font-bold text-slate-900">{formatCurrency(branchCost(p))}</div>
-                      <div className="text-[11px] text-slate-500">Costo actual</div>
-                    </div>
                   </button>
                 ))
               )}
@@ -1398,16 +1569,62 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
       <Modal open={reviewOpen} onClose={() => setReviewOpen(false)} title="Cambios detectados en costo de compra">
         <div className="space-y-3 text-sm">
-          {priceChanges.map((ch) => (
-            <div key={ch.product.id} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2">
-              <span className="font-medium text-slate-800">{ch.product.name}</span>
-              <span className="text-xs text-slate-600">
-                {formatCurrency(ch.oldCost)} → <strong>{formatCurrency(ch.newCost)}</strong>
-              </span>
+          {priceChanges.map((ch, idx) => (
+            <div key={ch.product.id} className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">{ch.product.name}</span>
+                <span className={`text-xs font-bold ${ch.diff > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                  {ch.diff > 0 ? 'Precio más alto' : 'Precio más bajo'}: {formatCurrency(ch.oldCost)} → {formatCurrency(ch.newCost)}
+                </span>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <div>
+                  <span className="mb-1 block text-[11px] font-semibold text-slate-500">Precio venta</span>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    value={ch.newSalePrice}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPriceChanges((prev) => prev.map((item, i) => i === idx ? { ...item, newSalePrice: val } : item));
+                    }}
+                  />
+                </div>
+                <div>
+                  <span className="mb-1 block text-[11px] font-semibold text-slate-500">Precio 2</span>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    value={ch.newPrice2}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPriceChanges((prev) => prev.map((item, i) => i === idx ? { ...item, newPrice2: val } : item));
+                    }}
+                  />
+                </div>
+                <div>
+                  <span className="mb-1 block text-[11px] font-semibold text-slate-500">Precio 3</span>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    value={ch.newPrice3}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPriceChanges((prev) => prev.map((item, i) => i === idx ? { ...item, newPrice3: val } : item));
+                    }}
+                  />
+                </div>
+              </div>
             </div>
           ))}
-          <div className="flex justify-end">
-            <Button onClick={() => setReviewOpen(false)}>Listo</Button>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setReviewOpen(false)}>
+              Dejar pendiente
+            </Button>
+            <Button type="button" onClick={() => void handleConfirmPriceChanges()} disabled={confirmingPriceChanges}>
+              {confirmingPriceChanges && <Loader2 size={14} className="animate-spin" />}
+              Confirmar cambios de precio
+            </Button>
           </div>
         </div>
       </Modal>
@@ -1423,6 +1640,18 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             </div>
             {emailMessage && <div className="rounded-lg bg-slate-100 px-3 py-2 text-xs text-slate-700">{emailMessage}</div>}
             <div className="flex flex-wrap gap-2">
+              {Boolean(purchaseReceipt.pendingPriceChanges && purchaseReceipt.pendingPriceChanges.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPriceChanges(purchaseReceipt.pendingPriceChanges ?? []);
+                    setReviewOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-orange-500 px-3 py-2 text-xs font-bold text-white hover:bg-orange-600"
+                >
+                  Confirmar cambios de precio ({purchaseReceipt.pendingPriceChanges?.length})
+                </button>
+              )}
               <a
                 href={purchaseReceipt.pdfUrl}
                 download={`Compra_${purchaseReceipt.folio}.pdf`}
