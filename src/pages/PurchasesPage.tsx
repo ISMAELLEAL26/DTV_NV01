@@ -457,6 +457,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [npDraftAvailable, setNpDraftAvailable] = useState<boolean>(false);
 
   const [showCheckoutStep, setShowCheckoutStep] = useState(false);
+  const [highlightedLineIndex, setHighlightedLineIndex] = useState<number | null>(null);
+  const quantityInputRef = useRef<HTMLInputElement | null>(null);
   const lineInputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const captureSearchRef = useRef<HTMLInputElement | null>(null);
 
@@ -771,6 +773,28 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     return { ...line, [key]: value };
   }));
 
+  const triggerProductHighlightAndFocusQty = (lineIndex: number, isBoxUnit = false) => {
+    setHighlightedLineIndex(lineIndex);
+    window.setTimeout(() => {
+      if (isBoxUnit) {
+        const boxEl = document.getElementById('purchase-box-count-input') as HTMLInputElement | null;
+        if (boxEl) {
+          boxEl.focus();
+          boxEl.select();
+          return;
+        }
+      }
+      const qtyEl = quantityInputRef.current || lineInputRefs.current[lineIndex];
+      if (qtyEl) {
+        qtyEl.focus();
+        qtyEl.select();
+      }
+    }, 35);
+    window.setTimeout(() => {
+      setHighlightedLineIndex((prev) => (prev === lineIndex ? null : prev));
+    }, 2400);
+  };
+
   const applyProductToLine = (product: Product, lineIndex: number) => {
     setLineItems((prev) => prev.map((line, i) => {
       if (i !== lineIndex) return line;
@@ -793,7 +817,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     setActiveLineIndex(lineIndex);
     setCaptureQuery('');
     setLiveDropdownOpen(false);
-    window.setTimeout(() => lineInputRefs.current[lineIndex]?.focus(), 20);
+    triggerProductHighlightAndFocusQty(lineIndex, product.unit === 'caja');
   };
 
   const openScannerForLine = (lineIndex: number) => {
@@ -824,9 +848,17 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   };
 
   const handleScan = async (code: string) => {
-    if (!code.trim() || scannerLineIndex === null) return;
+    if (!code.trim()) return;
+    const targetIdx = scannerLineIndex !== null
+      ? scannerLineIndex
+      : (lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex);
     const product = await findProductByCode(code);
-    if (product) applyProductToLine(product, scannerLineIndex);
+    if (product) {
+      if (targetIdx === lineItems.length && lineItems.some((l) => l.product_id)) {
+        setLineItems((prev) => [...prev, blankLine()]);
+      }
+      applyProductToLine(product, Math.min(targetIdx, lineItems.length));
+    }
     setScannerOpen(false);
     setScannerLineIndex(null);
   };
@@ -2170,7 +2202,13 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   <span className="rounded bg-orange-500 px-2.5 py-0.5 text-xs font-bold text-white">
                     Captura #{activeLineIndex + 1}
                   </span>
-                  <span className="text-base font-bold text-slate-900">
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-base font-extrabold transition-all ${
+                      highlightedLineIndex === activeLineIndex && activeLine.product_id
+                        ? 'animate-pulse bg-amber-300 text-slate-950 ring-2 ring-amber-500 shadow-xs'
+                        : 'text-slate-900'
+                    }`}
+                  >
                     {activeLine.product_name || 'Escanea o escribe un producto arriba'}
                   </span>
                   {activeLine.product_id && (
@@ -2225,10 +2263,17 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                 <div>
                   <span className="mb-1 block text-xs font-semibold text-slate-700">Cajas</span>
                   <Input
+                    id="purchase-box-count-input"
                     type="number"
                     min="0"
                     value={activeLine.box_count}
                     onChange={(e) => updateLine(activeLineIndex, 'box_count', e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        advanceToNextLineAfterSave(activeLineIndex);
+                      }
+                    }}
                   />
                 </div>
                 <div>
@@ -2256,7 +2301,10 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                 <div>
                   <span className="mb-1 block text-xs font-semibold text-slate-700">Cantidad</span>
                   <Input
-                    ref={(el) => { lineInputRefs.current[activeLineIndex] = el; }}
+                    ref={(el) => {
+                      lineInputRefs.current[activeLineIndex] = el;
+                      quantityInputRef.current = el;
+                    }}
                     type="number"
                     step="0.01"
                     min="0"
@@ -2357,7 +2405,19 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                       {unitFactorLabel}
                     </td>
                     <td className="px-3 py-1.5 font-medium text-slate-900">
-                      {line.product_name || <span className="italic text-slate-400">Listo para escanear o escribir...</span>}
+                      {line.product_name ? (
+                        <span
+                          className={`inline-block rounded px-1.5 py-0.5 transition-all ${
+                            highlightedLineIndex === idx
+                              ? 'animate-pulse bg-amber-300 font-extrabold text-slate-950 ring-1 ring-amber-500'
+                              : ''
+                          }`}
+                        >
+                          {line.product_name}
+                        </span>
+                      ) : (
+                        <span className="italic text-slate-400">Listo para escanear o escribir...</span>
+                      )}
                     </td>
                     <td className="px-3 py-1.5 text-right text-slate-700">
                       {formatCurrency(calc.before)}
