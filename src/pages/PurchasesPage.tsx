@@ -1078,31 +1078,61 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const totalVal = Number(viewItem.total) || lines.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
     const subVal = lines.reduce((s, l) => s + l.line_subtotal_before_tax, 0);
     const taxVal = lines.reduce((s, l) => s + l.tax_amount, 0);
-    const supplierLabel = viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'Proveedor';
+    const totalArticles = lines.reduce((s, l) => s + Number(l.quantity || 0), 0);
+    const supplierLabel = (viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'PROVEEDOR').toUpperCase();
     const createdLabel = formatDateTime(viewItem.created_at);
-    const userLabel = profile?.full_name || user?.email || 'Usuario';
+    const userLabel = (profile?.full_name || user?.email || 'USUARIO').toUpperCase();
     const matchedBox = cashBoxes.find((b) => b.id === cashBoxId);
-    const originBoxLabel = matchedBox?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : 'CAJA PRINCIPAL');
+    const originBoxLabel = (matchedBox?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : 'CAJA 1')).toUpperCase();
+    const paymentLabel = (paymentMethod || 'efectivo').toUpperCase();
+    const sep = '--------------------------------';
+
+    const formattedItemRows = lines.flatMap((l) => {
+      const prodMatch = l.product_id ? products.find((p) => p.id === l.product_id) : undefined;
+      const eff = prodMatch ? effectivePrices(prodMatch, branchRowByProduct.get(prodMatch.id)) : undefined;
+      const diffCost = eff ? l.unit_cost_after_tax - eff.cost_price : 0;
+      const statusTxt = !eff
+        ? 'NUEVO'
+        : Math.abs(diffCost) < 0.001
+          ? 'IGUAL'
+          : diffCost > 0
+            ? `MAS CARO +${formatCurrency(diffCost)}`
+            : `MAS BARATO ${formatCurrency(diffCost)}`;
+      const keyCode = prodMatch?.sku || prodMatch?.barcode || '-';
+
+      return [
+        { label: l.product_name.toUpperCase(), value: '' },
+        {
+          label: `${keyCode}   ${l.quantity}   ${formatCurrency(l.unit_cost_after_tax)}`,
+          value: formatCurrency(l.line_subtotal_after_tax),
+        },
+        { label: `ESTADO: ${statusTxt}`, value: '' },
+        { label: sep, value: '' },
+      ];
+    });
 
     const rows = [
-      { label: 'SUCURSAL:', value: currentBranch.name },
-      { label: 'FOLIO:', value: viewItem.folio },
-      { label: 'FECHA:', value: createdLabel },
-      { label: 'REALIZÓ:', value: userLabel },
-      { label: 'PROVEEDOR:', value: supplierLabel },
-      { label: 'MÉTODO PAGO:', value: (paymentMethod || 'efectivo').toUpperCase() },
-      { label: 'ORIGEN / CAJA:', value: originBoxLabel },
-      ...(isDeletionReceipt ? [{ label: 'MOTIVO BAJA:', value: reasonText || 'No especificado' }] : []),
-      ...lines.map((l) => ({
-        label: `${l.product_name} (${l.quantity}x @ ${formatCurrency(l.unit_cost_after_tax)})`,
-        value: formatCurrency(l.line_subtotal_after_tax),
-      })),
+      { label: sep, value: '' },
+      { label: 'DESCRIPCION', value: '' },
+      { label: 'CLAVE   CANT   PREC', value: 'IMP' },
+      { label: sep, value: '' },
+      ...formattedItemRows,
+      { label: 'ARTICULOS RECIBIDOS:', value: String(totalArticles) },
       { label: 'SUBTOTAL:', value: formatCurrency(subVal) },
       { label: 'IMPUESTOS:', value: formatCurrency(taxVal) },
       {
         label: isDeletionReceipt ? 'MONTO AJUSTADO:' : 'TOTAL PAGADO:',
         value: formatCurrency(totalVal),
       },
+      { label: `METODO: ${paymentLabel}`, value: originBoxLabel },
+      ...(isDeletionReceipt ? [{ label: 'MOTIVO BAJA:', value: reasonText || 'No especificado' }] : []),
+      { label: sep, value: '' },
+      { label: createdLabel, value: '' },
+      { label: `F: ${viewItem.folio}`, value: '' },
+      { label: `CAJA: ${originBoxLabel}`, value: '' },
+      { label: `SUCURSAL: ${currentBranch.name.toUpperCase()}`, value: '' },
+      { label: `PROVEEDOR: ${supplierLabel}`, value: '' },
+      { label: `REALIZO: ${userLabel}`, value: '' },
     ];
 
     void printCashTicket({
@@ -1198,7 +1228,12 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const totalVal = Number(viewItem.total) || lines.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
     const subVal = lines.reduce((s, l) => s + l.line_subtotal_before_tax, 0);
     const taxVal = lines.reduce((s, l) => s + l.tax_amount, 0);
+    const totalArticlesReceived = lines.reduce((s, l) => s + Number(l.quantity || 0), 0);
     const supplierLabel = viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'Proveedor';
+    const buyerLabel = profile?.full_name || user?.email || 'Usuario';
+    const matchedBox = cashBoxes.find((b) => b.id === cashBoxId);
+    const boxLabel = matchedBox?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : 'CAJA 1');
+    const paymentLabel = (paymentMethod || 'efectivo').toUpperCase();
 
     return (
       <div className="space-y-4 p-6">
@@ -1208,14 +1243,14 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
               <ArrowLeft size={16} /> Volver a compras
             </Button>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-bold text-slate-900">
                   {viewType === 'purchases' ? 'Detalle de Compra' : 'Detalle de Pedido'} · {viewItem.folio}
                 </h2>
                 <Badge>{viewItem.status || (viewType === 'purchases' ? 'recibida' : 'pendiente')}</Badge>
               </div>
               <p className="text-xs text-slate-500">
-                Proveedor: <strong>{supplierLabel}</strong> · Fecha: {formatDateTime(viewItem.created_at)}
+                Proveedor: <strong>{supplierLabel}</strong> · Sucursal: <strong>{currentBranch?.name || 'Sucursal'}</strong> · Realizó: <strong>{buyerLabel}</strong> · Fecha: {formatDateTime(viewItem.created_at)}
               </p>
             </div>
           </div>
@@ -1252,29 +1287,36 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </div>
         )}
 
-        <div className="grid gap-4 md:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <span className="text-xs text-slate-500">Folio</span>
-            <div className="mt-1 text-base font-bold text-slate-900">{viewItem.folio}</div>
+            <span className="text-xs text-slate-500">Sucursal</span>
+            <div className="mt-1 text-sm font-bold text-slate-900">{currentBranch?.name || 'Sucursal'}</div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <span className="text-xs text-slate-500">Subtotal</span>
-            <div className="mt-1 text-base font-bold text-slate-800">{formatCurrency(subVal)}</div>
+            <span className="text-xs text-slate-500">Realizó la compra</span>
+            <div className="mt-1 text-sm font-bold text-slate-900">{buyerLabel}</div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <span className="text-xs text-slate-500">Impuestos</span>
-            <div className="mt-1 text-base font-bold text-slate-800">{formatCurrency(taxVal)}</div>
+            <span className="text-xs text-slate-500">Caja / Método de pago</span>
+            <div className="mt-1 text-sm font-bold text-slate-900">{boxLabel} · {paymentLabel}</div>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <span className="text-xs text-slate-500">Total artículos recibidos</span>
+            <div className="mt-1 text-base font-extrabold text-slate-900">{totalArticlesReceived}</div>
           </div>
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
-            <span className="text-xs font-semibold text-emerald-700">Total de la compra</span>
+            <span className="text-xs font-semibold text-emerald-700">Total pagado</span>
             <div className="mt-1 text-lg font-extrabold text-emerald-800">{formatCurrency(totalVal)}</div>
+            <div className="mt-0.5 text-[11px] text-slate-600">
+              Sub: {formatCurrency(subVal)} · Imp: {formatCurrency(taxVal)}
+            </div>
           </div>
         </div>
 
         <Card>
           <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
             <h3 className="flex items-center gap-2 text-sm font-bold text-slate-800">
-              <FileText size={16} className="text-emerald-700" /> Productos comprados ({lines.length})
+              <FileText size={16} className="text-emerald-700" /> Productos comprados ({lines.length}) · Artículos recibidos: {totalArticlesReceived}
             </h3>
           </div>
           {viewLoading ? (
@@ -1284,7 +1326,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
                   <tr>
+                    <th className="px-4 py-3">Foto</th>
                     <th className="px-4 py-3">Producto</th>
+                    <th className="px-4 py-3">Comparativa / Cambio</th>
                     <th className="px-4 py-3">Presentación</th>
                     <th className="px-4 py-3 text-right">Cantidad</th>
                     <th className="px-4 py-3 text-right">Costo unitario</th>
@@ -1293,18 +1337,67 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {lines.map((it, idx) => (
-                    <tr key={idx} className="hover:bg-slate-50">
-                      <td className="px-4 py-3 font-semibold text-slate-900">{it.product_name}</td>
-                      <td className="px-4 py-3 text-slate-600">
-                        {it.purchase_unit === 'caja' ? `${it.box_count} caja(s) x ${it.pieces_per_box}` : it.purchase_unit}
-                      </td>
-                      <td className="px-4 py-3 text-right font-medium text-slate-800">{it.quantity}</td>
-                      <td className="px-4 py-3 text-right text-slate-700">{formatCurrency(it.unit_cost_after_tax)}</td>
-                      <td className="px-4 py-3 text-xs text-slate-600">{taxLabel(it.tax_type)}</td>
-                      <td className="px-4 py-3 text-right font-bold text-slate-900">{formatCurrency(it.line_subtotal_after_tax)}</td>
-                    </tr>
-                  ))}
+                  {lines.map((it, idx) => {
+                    const prodMatch = it.product_id ? products.find((p) => p.id === it.product_id) : undefined;
+                    const eff = prodMatch ? effectivePrices(prodMatch, branchRowByProduct.get(prodMatch.id)) : undefined;
+                    const diffCost = eff ? it.unit_cost_after_tax - eff.cost_price : 0;
+                    const priceStatusText = !eff
+                      ? 'Sin historial'
+                      : Math.abs(diffCost) < 0.001
+                        ? 'Igual'
+                        : diffCost > 0
+                          ? `Más caro (+${formatCurrency(diffCost)})`
+                          : `Más barato (${formatCurrency(diffCost)})`;
+                    const priceBadgeClass = !eff
+                      ? 'bg-slate-100 text-slate-600'
+                      : Math.abs(diffCost) < 0.001
+                        ? 'bg-slate-100 text-slate-700'
+                        : diffCost > 0
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-emerald-100 text-emerald-700';
+                    const salePriceChanged = Boolean(eff && Math.abs((eff.sale_price || 0) - (prodMatch?.sale_price || 0)) > 0.001);
+
+                    return (
+                      <tr key={idx} className="hover:bg-slate-50">
+                        <td className="px-4 py-3">
+                          {prodMatch?.image_url ? (
+                            <img src={prodMatch.image_url} alt={it.product_name} className="h-10 w-10 rounded-lg border border-slate-200 object-cover" />
+                          ) : (
+                            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
+                              <ImageIcon size={16} />
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-slate-900">
+                          <div>{it.product_name}</div>
+                          {prodMatch?.sku || prodMatch?.barcode ? (
+                            <div className="text-xs font-normal text-slate-500">
+                              Clave: {prodMatch.sku || prodMatch.barcode}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-3 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className={`rounded-full px-2 py-0.5 font-bold ${priceBadgeClass}`}>
+                              {priceStatusText}
+                            </span>
+                            {salePriceChanged && (
+                              <span className="rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-800">
+                                Cambio precio venta: {formatCurrency(eff?.sale_price || 0)}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-slate-600">
+                          {it.purchase_unit === 'caja' ? `${it.box_count} caja(s) x ${it.pieces_per_box}` : it.purchase_unit}
+                        </td>
+                        <td className="px-4 py-3 text-right font-medium text-slate-800">{it.quantity}</td>
+                        <td className="px-4 py-3 text-right text-slate-700">{formatCurrency(it.unit_cost_after_tax)}</td>
+                        <td className="px-4 py-3 text-xs text-slate-600">{taxLabel(it.tax_type)}</td>
+                        <td className="px-4 py-3 text-right font-bold text-slate-900">{formatCurrency(it.line_subtotal_after_tax)}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
