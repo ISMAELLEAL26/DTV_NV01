@@ -380,6 +380,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [npBarcode2, setNpBarcode2] = useState('');
   const [npDepartment, setNpDepartment] = useState('');
   const [npCategory, setNpCategory] = useState('');
+  const [extraCategories, setExtraCategories] = useState<string[]>([]);
+  const [extraDepartments, setExtraDepartments] = useState<string[]>([]);
   const [npSupplierId, setNpSupplierId] = useState('');
   const [npUnit, setNpUnit] = useState('pieza');
   const [npTrackInventory, setNpTrackInventory] = useState(true);
@@ -409,16 +411,16 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const branchCost = (product: Product): number => effectivePrices(product, branchRowByProduct.get(product.id)).cost_price;
 
   const departments = useMemo(() => {
-    const set = new Set<string>();
-    for (const p of products) if (p.department) set.add(p.department);
-    return Array.from(set).sort();
-  }, [products]);
+    const set = new Set<string>(extraDepartments);
+    for (const p of products) if (p.department && p.department.trim()) set.add(p.department.trim());
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [products, extraDepartments]);
 
   const categories = useMemo(() => {
-    const set = new Set<string>();
-    for (const p of products) if (p.category) set.add(p.category);
-    return Array.from(set).sort();
-  }, [products]);
+    const set = new Set<string>(extraCategories);
+    for (const p of products) if (p.category && p.category.trim()) set.add(p.category.trim());
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [products, extraCategories]);
 
   const load = useCallback(async () => {
     if (!currentBranch) return;
@@ -430,11 +432,30 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       allProducts.push(...((data as Product[]) ?? []));
       if ((data ?? []).length < 1000) break;
     }
-    const [{ data: purchaseRows }, { data: orderRows }, { data: supplierRows }] = await Promise.all([
+    const [{ data: purchaseRows }, { data: orderRows }, { data: supplierRows }, catRes, deptRes] = await Promise.all([
       supabase.from('purchases').select('*, supplier:suppliers(*)').eq('branch_id', currentBranch.id).order('created_at', { ascending: false }).limit(100),
       supabase.from('supplier_orders').select('*, supplier:suppliers(*)').eq('branch_id', currentBranch.id).order('created_at', { ascending: false }).limit(100),
       supabase.from('suppliers').select('*').order('name'),
+      supabase.from('categories').select('*').limit(500),
+      supabase.from('departments').select('*').limit(500),
     ]);
+
+    const loadedCats: string[] = [];
+    if (!catRes.error && Array.isArray(catRes.data)) {
+      for (const row of catRes.data as Array<Record<string, unknown>>) {
+        const val = String(row.name ?? row.title ?? row.category ?? '').trim();
+        if (val) loadedCats.push(val);
+      }
+    }
+    const loadedDepts: string[] = [];
+    if (!deptRes.error && Array.isArray(deptRes.data)) {
+      for (const row of deptRes.data as Array<Record<string, unknown>>) {
+        const val = String(row.name ?? row.title ?? row.department ?? '').trim();
+        if (val) loadedDepts.push(val);
+      }
+    }
+    setExtraCategories(loadedCats);
+    setExtraDepartments(loadedDepts);
     setPurchases((purchaseRows as Purchase[]) ?? []);
     setOrders((orderRows as SupplierOrder[]) ?? []);
     setSuppliers((supplierRows as Supplier[]) ?? []);
@@ -2356,10 +2377,27 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   </Select>
                 </Field>
                 <Field label="Categoría">
-                  <Select value={npCategory} onChange={(e) => setNpCategory(e.target.value)}>
-                    <option value="">Sin categoría</option>
-                    {categories.map((c) => <option key={c} value={c}>{c}</option>)}
-                  </Select>
+                  <div className="flex items-center gap-1.5">
+                    <Select value={npCategory} onChange={(e) => setNpCategory(e.target.value)} className="flex-1">
+                      <option value="">Sin categoría</option>
+                      {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+                    </Select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const typed = window.prompt('Escribe el nombre de la nueva categoría:');
+                        if (typed && typed.trim()) {
+                          const cleanCat = typed.trim();
+                          setExtraCategories((prev) => (prev.includes(cleanCat) ? prev : [...prev, cleanCat]));
+                          setNpCategory(cleanCat);
+                        }
+                      }}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-50"
+                      title="Agregar categoría"
+                    >
+                      +
+                    </button>
+                  </div>
                 </Field>
                 <Field label="Proveedor">
                   <Select value={npSupplierId} onChange={(e) => setNpSupplierId(e.target.value)}>
