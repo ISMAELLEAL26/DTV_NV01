@@ -20,7 +20,7 @@ import {
   Eye, Plus, Trash2, ScanLine,
   Search as SearchIcon, X, ArrowDown, ArrowUp, Minus, Tags,
   Download, Mail, Loader2, CheckCircle2, Printer, Truck, Calendar, Hash, CornerDownLeft, Image as ImageIcon,
-  ArrowLeft, AlertTriangle, FileText,
+  ArrowLeft, AlertTriangle, FileText, ChevronUp, ChevronDown,
 } from 'lucide-react';
 import { sendBusinessEmail } from '@/services/emailService';
 import { fetchCashReportRecipient } from '@/lib/cashReportEmail';
@@ -538,6 +538,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const qtyFocusRef = useRef<HTMLInputElement | null>(null);
   const lineInputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const captureSearchRef = useRef<HTMLInputElement | null>(null);
+  const purchaseListScrollRef = useRef<HTMLDivElement | null>(null);
+  const leftCaptureScrollRef = useRef<HTMLDivElement | null>(null);
 
   const branchRowByProduct = useMemo(() => {
     const map = new Map<string, ProductBranchPrice>();
@@ -2190,9 +2192,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const selectedBoxObj = cashBoxes.find((b) => b.id === cashBoxId);
 
     return (
-      <div className="flex min-h-[calc(100vh-4rem)] flex-col bg-slate-100">
+      <div className="flex h-[calc(100vh-4rem)] flex-col overflow-hidden bg-slate-100">
         {/* Encabezado superior */}
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 px-4 py-2.5 text-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 px-4 py-2 text-white">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -2224,501 +2226,541 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </div>
         </div>
 
-        {/* Barra de captura */}
-        <div className="grid gap-2 border-b-2 border-orange-400 bg-amber-50/70 px-4 py-2.5 md:grid-cols-12">
-          <div className="relative md:col-span-6">
-            <div className="flex items-center rounded-lg border-2 border-emerald-700 bg-white px-2.5 py-1.5 shadow-xs">
-              <SearchIcon size={16} className="mr-2 shrink-0 text-emerald-700" />
-              <input
-                ref={captureSearchRef}
-                type="text"
-                value={captureQuery}
-                onFocus={() => { if (captureQuery.trim()) setLiveDropdownOpen(true); }}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setCaptureQuery(val);
-                  setLiveDropdownOpen(Boolean(val.trim()));
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleCaptureSearchSubmit();
-                  } else if (e.key === 'Escape') {
-                    setLiveDropdownOpen(false);
-                  }
-                }}
-                placeholder="Escribe para buscar al instante o escanea código (Enter)..."
-                className="w-full bg-transparent text-sm text-slate-800 outline-none"
-              />
-              {captureQuery && (
-                <button
-                  type="button"
-                  onClick={() => { setCaptureQuery(''); setLiveDropdownOpen(false); }}
-                  className="mr-1.5 text-slate-400 hover:text-slate-600"
-                  title="Limpiar"
-                >
-                  <X size={14} />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleCaptureSearchSubmit()}
-                className="rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200"
-                title="Buscar"
-              >
-                <CornerDownLeft size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => openScannerForLine(activeLineIndex)}
-                className="ml-1.5 inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800"
-                title="Escanear código"
-              >
-                <ScanLine size={14} /> Escanear
-              </button>
-              <button
-                type="button"
-                onClick={() => openFullNewProductModal(captureQuery)}
-                className="ml-1.5 inline-flex items-center gap-1 rounded bg-orange-500 px-2.5 py-1 text-xs font-semibold text-white hover:bg-orange-600"
-                title="Nuevo producto"
-              >
-                <Plus size={14} /> Nuevo producto
-              </button>
-            </div>
+        {/* Vista dividida en 2 mitades (estilo POS): Izquierda captura/escaneo, Derecha lista de compra */}
+        <div className="grid min-h-0 flex-1 gap-3 overflow-hidden p-3 lg:grid-cols-12">
+          {/* MITAD IZQUIERDA (50%): Búsqueda, escaneo y formulario de captura */}
+          <div
+            ref={leftCaptureScrollRef}
+            className="flex min-h-0 flex-col justify-between overflow-y-auto rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs lg:col-span-6"
+          >
+            <div className="space-y-3">
+              {/* Folio y Fecha */}
+              <div className="grid grid-cols-2 gap-2">
+                <div className="flex items-center rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5">
+                  <Hash size={14} className="mr-1.5 shrink-0 text-slate-500" />
+                  <span className="mr-1.5 text-xs font-semibold text-slate-500">Folio</span>
+                  <input
+                    type="text"
+                    value={purchaseFolio}
+                    onChange={(e) => setPurchaseFolio(e.target.value)}
+                    className="w-full bg-transparent text-xs font-bold text-slate-800 outline-none"
+                  />
+                </div>
+                <div className="flex items-center rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5">
+                  <Calendar size={14} className="mr-1.5 shrink-0 text-slate-500" />
+                  <span className="mr-1.5 text-xs font-semibold text-slate-500">Fecha</span>
+                  <input
+                    type="date"
+                    value={purchaseDate}
+                    onChange={(e) => setPurchaseDate(e.target.value)}
+                    className="w-full bg-transparent text-xs font-medium text-slate-800 outline-none"
+                  />
+                </div>
+              </div>
 
-            {liveDropdownOpen && captureQuery.trim() && (
-              <div className="absolute left-0 right-0 z-30 mt-1 max-h-72 overflow-y-auto rounded-xl border border-slate-300 bg-white shadow-xl">
-                {liveSearchProducts.length === 0 ? (
-                  <div className="flex items-center justify-between gap-2 px-4 py-3 text-sm">
-                    <span className="text-slate-600">Sin coincidencias para &ldquo;{captureQuery}&rdquo;</span>
+              {/* Buscador / Escáner */}
+              <div className="relative">
+                <div className="flex flex-wrap items-center gap-1.5 rounded-xl border-2 border-emerald-700 bg-white px-2.5 py-2 shadow-2xs">
+                  <SearchIcon size={16} className="shrink-0 text-emerald-700" />
+                  <input
+                    ref={captureSearchRef}
+                    type="text"
+                    value={captureQuery}
+                    onFocus={() => { if (captureQuery.trim()) setLiveDropdownOpen(true); }}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCaptureQuery(val);
+                      setLiveDropdownOpen(Boolean(val.trim()));
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleCaptureSearchSubmit();
+                      } else if (e.key === 'Escape') {
+                        setLiveDropdownOpen(false);
+                      }
+                    }}
+                    placeholder="Escanea un código o busca un producto..."
+                    className="min-w-[160px] flex-1 bg-transparent text-sm text-slate-800 outline-none"
+                  />
+                  {captureQuery && (
                     <button
                       type="button"
-                      onClick={() => openFullNewProductModal(captureQuery)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-600"
+                      onClick={() => { setCaptureQuery(''); setLiveDropdownOpen(false); }}
+                      className="text-slate-400 hover:text-slate-600"
+                      title="Limpiar"
                     >
-                      <Plus size={14} /> Nuevo producto
+                      <X size={14} />
                     </button>
-                  </div>
-                ) : (
-                  <div className="divide-y divide-slate-100">
-                    {liveSearchProducts.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => {
-                          applyProductToLine(p, -1);
-                        }}
-                        className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm hover:bg-amber-50"
-                      >
-                        <div className="flex items-center gap-3">
-                          {p.image_url ? (
-                            <img src={resolveCachedProductImage(p, [p.barcode, p.sku, p.name], p.image_url) || ''} alt={p.name} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="h-10 w-10 rounded-lg border border-slate-200 object-cover" />
-                          ) : (
-                            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
-                              <ImageIcon size={16} />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleCaptureSearchSubmit()}
+                    className="rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+                    title="Buscar"
+                  >
+                    <CornerDownLeft size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openScannerForLine(activeLineIndex)}
+                    className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800"
+                    title="Escanear código"
+                  >
+                    <ScanLine size={14} /> Escanear
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openFullNewProductModal(captureQuery)}
+                    className="inline-flex items-center gap-1 rounded bg-orange-500 px-2.5 py-1 text-xs font-semibold text-white hover:bg-orange-600"
+                    title="Nuevo producto"
+                  >
+                    <Plus size={14} /> Nuevo
+                  </button>
+                </div>
+
+                {liveDropdownOpen && captureQuery.trim() && (
+                  <div className="absolute left-0 right-0 z-30 mt-1 max-h-72 overflow-y-auto rounded-xl border border-slate-300 bg-white shadow-xl">
+                    {liveSearchProducts.length === 0 ? (
+                      <div className="flex items-center justify-between gap-2 px-4 py-3 text-sm">
+                        <span className="text-slate-600">Sin coincidencias para &ldquo;{captureQuery}&rdquo;</span>
+                        <button
+                          type="button"
+                          onClick={() => openFullNewProductModal(captureQuery)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-600"
+                        >
+                          <Plus size={14} /> Nuevo producto
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100">
+                        {liveSearchProducts.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => {
+                              applyProductToLine(p, -1);
+                            }}
+                            className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm hover:bg-amber-50"
+                          >
+                            <div className="flex items-center gap-3">
+                              {p.image_url ? (
+                                <img src={resolveCachedProductImage(p, [p.barcode, p.sku, p.name], p.image_url) || ''} alt={p.name} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="h-9 w-9 rounded-lg border border-slate-200 object-cover" />
+                              ) : (
+                                <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
+                                  <ImageIcon size={15} />
+                                </div>
+                              )}
+                              <div>
+                                <div className="font-semibold text-slate-900">{p.name}</div>
+                                <div className="text-xs text-slate-500">
+                                  {p.barcode || p.sku || 'Sin código'} · Venta: {formatCurrency(p.sale_price ?? 0)}
+                                </div>
+                              </div>
                             </div>
-                          )}
-                          <div>
-                            <div className="font-semibold text-slate-900">{p.name}</div>
-                            <div className="text-xs text-slate-500">
-                              {p.barcode || p.sku || 'Sin código'} · Venta: {formatCurrency(p.sale_price ?? 0)}
+                            <div className="text-right">
+                              <div className="font-bold text-emerald-700">{formatCurrency(branchCost(p))}</div>
+                              <div className="text-[11px] text-slate-500">Costo actual</div>
                             </div>
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <div className="font-bold text-emerald-700">{formatCurrency(branchCost(p))}</div>
-                          <div className="text-[11px] text-slate-500">Costo actual</div>
-                        </div>
-                      </button>
-                    ))}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
-            )}
-          </div>
 
-          <div className="md:col-span-3">
-            <div className="flex items-center rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
-              <Hash size={14} className="mr-1.5 shrink-0 text-slate-500" />
-              <span className="mr-1.5 text-xs font-semibold text-slate-500">Folio</span>
-              <input
-                type="text"
-                value={purchaseFolio}
-                onChange={(e) => setPurchaseFolio(e.target.value)}
-                className="w-full bg-transparent text-sm font-medium text-slate-800 outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="md:col-span-3">
-            <div className="flex items-center rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
-              <Calendar size={14} className="mr-1.5 shrink-0 text-slate-500" />
-              <span className="mr-1.5 text-xs font-semibold text-slate-500">Fecha</span>
-              <input
-                type="date"
-                value={purchaseDate}
-                onChange={(e) => setPurchaseDate(e.target.value)}
-                className="w-full bg-transparent text-sm text-slate-800 outline-none"
-              />
-            </div>
-          </div>
-        </div>
-
-        {error && (
-          <div className="mx-4 mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-            {error}
-          </div>
-        )}
-
-        {/* Submódulo superior de captura */}
-        <div className="mx-4 mt-3 rounded-xl border-2 border-orange-300 bg-amber-50/60 p-4 shadow-xs">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-3 border-b-2 border-orange-400 pb-3">
-            <div className="flex items-center gap-3">
-              {activeLine.image_url ? (
-                <img
-                  src={resolveCachedProductImage(products.find((p) => p.id === activeLine.product_id), [activeLine.product_code, activeLine.product_name], activeLine.image_url) || ''}
-                  alt={activeLine.product_name || 'Producto'}
-                  onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
-                  className="h-14 w-14 shrink-0 rounded-xl border-2 border-orange-300 bg-white object-cover shadow-2xs"
-                />
-              ) : (
-                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border-2 border-dashed border-orange-300 bg-white text-orange-400">
-                  <ImageIcon size={22} />
+              {error && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                  {error}
                 </div>
               )}
 
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded bg-orange-500 px-2.5 py-0.5 text-xs font-bold text-white">
-                    Captura #{activeLineIndex + 1}
-                  </span>
-                  <span
-                    className={`rounded-md px-2 py-0.5 text-base font-extrabold transition-all ${
-                      activeLine.product_id
-                        ? 'animate-pulse bg-amber-300 text-slate-950 ring-2 ring-amber-500 shadow-xs'
-                        : 'text-slate-900'
-                    }`}
-                  >
-                    {activeLine.product_name || 'Escanea o escribe un producto arriba'}
-                  </span>
-                  {activeLine.product_id && (
-                    <span className={`inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-xs font-semibold shadow-2xs ${activeCmp.color}`}>
-                      {activeCmp.icon} {activeCmp.label}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Captura cantidad, unidad o costo; presiona Enter en cantidad para pasar al siguiente renglón.
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => advanceToNextLineAfterSave(activeLineIndex)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-orange-500 px-3.5 py-2 text-xs font-bold text-white shadow-2xs hover:bg-orange-600"
-            >
-              <CheckCircle2 size={15} /> Guardar partida y continuar
-            </button>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
-            <div>
-              <span className="mb-1 block text-xs font-semibold text-slate-700">Unidad compra</span>
-              <Select
-                value={activeLine.purchase_unit}
-                onChange={(e) => updateLine(activeLineIndex, 'purchase_unit', e.target.value)}
-              >
-                <option value="pieza">Pieza</option>
-                <option value="caja">Caja</option>
-                <option value="granel">Granel</option>
-              </Select>
-            </div>
-
-            <div>
-              <span className="mb-1 block text-xs font-semibold text-slate-700">Impuesto</span>
-              <Select
-                value={activeLine.tax_type}
-                onChange={(e) => updateLine(activeLineIndex, 'tax_type', e.target.value)}
-              >
-                <option value="sin_impuesto">Sin impuesto</option>
-                <option value="iva_16">IVA 16%</option>
-                <option value="ieps_8">IEPS 8%</option>
-                <option value="iva_16_ieps_8">IVA 16% + IEPS 8%</option>
-              </Select>
-            </div>
-
-            {activeLine.purchase_unit === 'caja' ? (
-              <>
-                <div>
-                  <span className="mb-1 block text-xs font-semibold text-slate-700">Cajas</span>
-                  <Input
-                    id="purchase-box-count-input"
-                    type="number"
-                    min="0"
-                    value={activeLine.box_count}
-                    onChange={(e) => updateLine(activeLineIndex, 'box_count', e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        advanceToNextLineAfterSave(activeLineIndex);
-                      }
-                    }}
-                  />
-                </div>
-                <div>
-                  <span className="mb-1 block text-xs font-semibold text-slate-700">Piezas / caja</span>
-                  <Input
-                    type="number"
-                    min="1"
-                    value={activeLine.pieces_per_box}
-                    onChange={(e) => updateLine(activeLineIndex, 'pieces_per_box', e.target.value)}
-                  />
-                </div>
-                <div>
-                  <span className="mb-1 block text-xs font-semibold text-slate-700">Precio por caja</span>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={activeLine.box_price}
-                    onChange={(e) => updateLine(activeLineIndex, 'box_price', e.target.value)}
-                  />
-                </div>
-              </>
-            ) : (
-              <>
-                <div>
-                  <span className="mb-1 block text-xs font-semibold text-slate-700">Cantidad</span>
-                  <Input
-                    ref={(el) => {
-                      lineInputRefs.current[activeLineIndex] = el;
-                      quantityInputRef.current = el;
-                      qtyFocusRef.current = el;
-                    }}
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={activeLine.piece_quantity}
-                    onChange={(e) => updateLine(activeLineIndex, 'piece_quantity', e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        advanceToNextLineAfterSave(activeLineIndex);
-                      }
-                    }}
-                  />
-                </div>
-                <div>
-                  <span className="mb-1 block text-xs font-semibold text-slate-700">Costo unitario</span>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={activeLine.price_input}
-                    onChange={(e) => updateLine(activeLineIndex, 'price_input', e.target.value)}
-                  />
-                </div>
-                <div>
-                  <span className="mb-1 block text-xs font-semibold text-slate-700">Costo s/impuesto</span>
-                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700">
-                    {formatCurrency(activeCalc.before)}
-                  </div>
-                </div>
-              </>
-            )}
-
-            <div>
-              <span className="mb-1 block text-xs font-semibold text-slate-700">
-                Importe ({activeCalc.pieces} pzas)
-              </span>
-              <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800">
-                {formatCurrency(activeCalc.afterTotal)}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Franja divisoria */}
-        <div className="mx-4 mt-3 flex flex-wrap items-center gap-3">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
-            Partidas capturadas
-          </span>
-          <div className="h-0.5 flex-1 bg-orange-400" />
-          <span className="text-[11px] italic text-slate-500">
-            Ordenado del último escaneado/agregado hacia arriba · último arriba
-          </span>
-          <span className="text-xs font-semibold text-slate-500">
-            {totalPartidas} partida(s)
-          </span>
-        </div>
-
-        {/* Tabla de partidas */}
-        <div className="mx-4 mb-3 mt-2 max-h-44 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xs">
-          <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-              <tr>
-                <th className="px-3 py-2">Foto</th>
-                <th className="px-3 py-2">Código</th>
-                <th className="px-3 py-2">Cantidad</th>
-                <th className="px-3 py-2">U. Compra / Factor</th>
-                <th className="px-3 py-2">Producto</th>
-                <th className="px-3 py-2 text-right">Costo s/Imp.</th>
-                <th className="px-3 py-2 text-right">Importe Total</th>
-                <th className="px-3 py-2 text-right">Acción</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {lineItems.map((line, idx) => {
-                const calc = calculateLine(line);
-                const isSelectedRow = activeLineIndex === idx;
-                const unitFactorLabel = line.purchase_unit === 'caja'
-                  ? `CAJA (${line.pieces_per_box})`
-                  : line.purchase_unit === 'granel'
-                    ? 'KILO / GRANEL'
-                    : 'PZA';
-                const prodObj = line.product_id ? products.find((p) => p.id === line.product_id) : undefined;
-                const displayCode = line.product_code || prodObj?.barcode || prodObj?.sku || prodObj?.barcode_2 || '-';
-
-                return (
-                  <tr
-                    key={idx}
-                    onClick={() => setActiveLineIndex(idx)}
-                    className={`cursor-pointer transition-colors ${isSelectedRow ? 'bg-amber-50/80' : 'hover:bg-slate-50'}`}
-                  >
-                    <td className="px-3 py-1.5">
-                      {line.image_url ? (
-                        <img src={resolveCachedProductImage(prodObj, [line.product_code, line.product_name], line.image_url) || ''} alt={line.product_name || 'Prod'} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="h-7 w-7 rounded border border-slate-200 object-cover" />
-                      ) : (
-                        <div className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-slate-100 text-slate-400">
-                          <ImageIcon size={13} />
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-3 py-1.5 font-mono text-[11px] font-bold text-slate-700">
-                      {line.product_id ? displayCode : <span className="text-slate-400">-</span>}
-                    </td>
-                    <td className="px-3 py-1.5 font-semibold text-slate-800">
-                      {calc.pieces.toFixed(4)}
-                    </td>
-                    <td className="px-3 py-1.5 font-medium text-slate-600">
-                      {unitFactorLabel}
-                    </td>
-                    <td className="px-3 py-1.5 font-medium text-slate-900">
-                      {line.product_name ? (
-                        <span
-                          className={`inline-block rounded px-1.5 py-0.5 transition-all ${
-                            highlightedLineIndex === idx || (activeLineIndex === idx && line.product_id)
-                              ? 'animate-pulse bg-amber-300 font-extrabold text-slate-950 ring-1 ring-amber-500'
-                              : ''
-                          }`}
-                        >
-                          {line.product_name}
+              {/* Tarjeta de producto en captura */}
+              <div className="rounded-xl border-2 border-orange-300 bg-amber-50/60 p-3.5">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-orange-300 pb-2.5">
+                  <div className="flex items-center gap-2.5">
+                    {activeLine.image_url ? (
+                      <img
+                        src={resolveCachedProductImage(products.find((p) => p.id === activeLine.product_id), [activeLine.product_code, activeLine.product_name], activeLine.image_url) || ''}
+                        alt={activeLine.product_name || 'Producto'}
+                        onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
+                        className="h-12 w-12 shrink-0 rounded-xl border border-orange-300 bg-white object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-dashed border-orange-300 bg-white text-orange-400">
+                        <ImageIcon size={20} />
+                      </div>
+                    )}
+                    <div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded bg-orange-500 px-2 py-0.5 text-[11px] font-bold text-white">
+                          Captura #{activeLineIndex + 1}
                         </span>
-                      ) : (
-                        <span className="italic text-slate-400">Listo para escanear o escribir...</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-1.5 text-right text-slate-700">
-                      {formatCurrency(calc.before)}
-                    </td>
-                    <td className="px-3 py-1.5 text-right font-bold text-slate-900">
-                      {formatCurrency(calc.afterTotal)}
-                    </td>
-                    <td className="px-3 py-1.5 text-right" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        onClick={() => removeLine(idx)}
-                        className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                        title="Quitar renglón"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                        {activeLine.product_id && (
+                          <span className={`inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold ${activeCmp.color}`}>
+                            {activeCmp.icon} {activeCmp.label}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 text-sm font-extrabold text-slate-900">
+                        {activeLine.product_name || 'Escanea o escribe un producto arriba'}
+                      </div>
+                    </div>
+                  </div>
 
-        {/* Paso de cobro / caja */}
-        {showCheckoutStep && tab === 'purchases' && (
-          <div className="mx-4 mb-3 space-y-2 rounded-xl border border-slate-300 bg-white p-3.5 shadow-xs">
-            <div className="grid gap-3 sm:grid-cols-3">
-              <Select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
-                <option value="efectivo">Efectivo</option>
-                <option value="transferencia">Transferencia</option>
-                <option value="tarjeta">Tarjeta</option>
-                <option value="credito">Crédito</option>
-              </Select>
-              <Select value={cashBoxId} onChange={(e) => setCashBoxId(e.target.value)}>
-                <option value="">Caja de salida...</option>
-                {cashBoxes.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name} {b.registerId ? '(Turno abierto)' : '(Sin turno abierto)'}
-                  </option>
-                ))}
-              </Select>
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                <input type="checkbox" checked={cashExit} onChange={(e) => setCashExit(e.target.checked)} />
-                Registrar salida de caja
-              </label>
-            </div>
-            {cashExit && selectedBoxObj && !selectedBoxObj.registerId && (
-              <p className="text-xs font-medium text-amber-700">
-                La caja &ldquo;{selectedBoxObj.name}&rdquo; está activa pero no reporta un turno abierto en este momento. La compra podrá guardarse y se omitirá el movimiento de egreso en caja hasta que abra turno.
-              </p>
-            )}
-          </div>
-        )}
-
-        {/* Barra inferior fija */}
-        <div className="sticky bottom-0 z-10 border-t border-slate-200 bg-white px-4 py-3">
-          <div className="mb-2 flex items-center justify-between text-xs font-bold">
-            <span className="text-emerald-700">MANTENER MARGEN DE UTILIDAD</span>
-            <span className="text-slate-700">
-              Subtotal {formatCurrency(totals.before)} · Impuestos {formatCurrency(totals.tax)}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <Button type="button" variant="secondary" onClick={closeModal}>
-              Cancelar
-            </Button>
-
-            <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
-              {showCheckoutStep ? (
-                <>
-                  <Button type="button" variant="secondary" onClick={() => setShowCheckoutStep(false)}>
-                    Volver a partidas
-                  </Button>
                   <button
                     type="button"
-                    onClick={() => void save()}
-                    disabled={saving}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-3.5 text-base font-extrabold tracking-wide text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 sm:w-auto sm:min-w-[380px]"
+                    onClick={() => advanceToNextLineAfterSave(activeLineIndex)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-600"
                   >
-                    {saving && <Loader2 size={18} className="animate-spin" />}
-                    CONFIRMAR Y GUARDAR ({totalPartidas}) {formatCurrency(totals.after)} MXN
+                    <CheckCircle2 size={14} /> Guardar partida
                   </button>
-                </>
-              ) : (
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <span className="mb-1 block text-xs font-semibold text-slate-700">Unidad compra</span>
+                    <Select
+                      value={activeLine.purchase_unit}
+                      onChange={(e) => updateLine(activeLineIndex, 'purchase_unit', e.target.value)}
+                    >
+                      <option value="pieza">Pieza</option>
+                      <option value="caja">Caja</option>
+                      <option value="granel">Granel</option>
+                    </Select>
+                  </div>
+
+                  <div>
+                    <span className="mb-1 block text-xs font-semibold text-slate-700">Impuesto</span>
+                    <Select
+                      value={activeLine.tax_type}
+                      onChange={(e) => updateLine(activeLineIndex, 'tax_type', e.target.value)}
+                    >
+                      <option value="sin_impuesto">Sin impuesto</option>
+                      <option value="iva_16">IVA 16%</option>
+                      <option value="ieps_8">IEPS 8%</option>
+                      <option value="iva_16_ieps_8">IVA 16% + IEPS 8%</option>
+                    </Select>
+                  </div>
+
+                  {activeLine.purchase_unit === 'caja' ? (
+                    <>
+                      <div>
+                        <span className="mb-1 block text-xs font-semibold text-slate-700">Cajas</span>
+                        <Input
+                          id="purchase-box-count-input"
+                          type="number"
+                          min="0"
+                          value={activeLine.box_count}
+                          onChange={(e) => updateLine(activeLineIndex, 'box_count', e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              advanceToNextLineAfterSave(activeLineIndex);
+                            }
+                          }}
+                        />
+                      </div>
+                      <div>
+                        <span className="mb-1 block text-xs font-semibold text-slate-700">Piezas / caja</span>
+                        <Input
+                          type="number"
+                          min="1"
+                          value={activeLine.pieces_per_box}
+                          onChange={(e) => updateLine(activeLineIndex, 'pieces_per_box', e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <span className="mb-1 block text-xs font-semibold text-slate-700">Precio por caja</span>
+                        <Input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={activeLine.box_price}
+                          onChange={(e) => updateLine(activeLineIndex, 'box_price', e.target.value)}
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <span className="mb-1 block text-xs font-semibold text-slate-700">Cantidad</span>
+                        <Input
+                          ref={(el) => {
+                            lineInputRefs.current[activeLineIndex] = el;
+                            quantityInputRef.current = el;
+                            qtyFocusRef.current = el;
+                          }}
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={activeLine.piece_quantity}
+                          onChange={(e) => updateLine(activeLineIndex, 'piece_quantity', e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              advanceToNextLineAfterSave(activeLineIndex);
+                            }
+                          }}
+                        />
+                      </div>
+                      <div>
+                        <span className="mb-1 block text-xs font-semibold text-slate-700">Costo unitario</span>
+                        <Input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={activeLine.price_input}
+                          onChange={(e) => updateLine(activeLineIndex, 'price_input', e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <span className="mb-1 block text-xs font-semibold text-slate-700">Costo s/impuesto</span>
+                        <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700">
+                          {formatCurrency(activeCalc.before)}
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  <div>
+                    <span className="mb-1 block text-xs font-semibold text-slate-700">
+                      Importe ({activeCalc.pieces} pzas)
+                    </span>
+                    <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800">
+                      {formatCurrency(activeCalc.afterTotal)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Opciones de pago / caja en la parte inferior de la mitad izquierda */}
+            <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
+              {showCheckoutStep && tab === 'purchases' && (
+                <div className="space-y-2 rounded-xl border border-slate-300 bg-slate-50 p-3">
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <Select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
+                      <option value="efectivo">Efectivo</option>
+                      <option value="transferencia">Transferencia</option>
+                      <option value="tarjeta">Tarjeta</option>
+                      <option value="credito">Crédito</option>
+                    </Select>
+                    <Select value={cashBoxId} onChange={(e) => setCashBoxId(e.target.value)}>
+                      <option value="">Caja de salida...</option>
+                      {cashBoxes.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} {b.registerId ? '(Turno abierto)' : '(Sin turno abierto)'}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                    <input type="checkbox" checked={cashExit} onChange={(e) => setCashExit(e.target.checked)} />
+                    Registrar salida de caja
+                  </label>
+                  {cashExit && selectedBoxObj && !selectedBoxObj.registerId && (
+                    <p className="text-[11px] font-medium text-amber-700">
+                      La caja &ldquo;{selectedBoxObj.name}&rdquo; está activa pero sin turno abierto. Se guardará la compra y se omitirá el movimiento en caja.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between text-[11px] font-bold">
+                <span className="text-emerald-700">MANTENER MARGEN DE UTILIDAD</span>
+                <Button type="button" variant="secondary" onClick={closeModal}>
+                  Cancelar
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {/* MITAD DERECHA (50%): Únicamente la lista de compra (estilo carrito POS) y botón de confirmar abajo */}
+          <div className="flex min-h-0 flex-col justify-between overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs lg:col-span-6">
+            {/* Encabezado de la lista con botones de desplazamiento */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-bold text-slate-900">
+                  Lista de compra ({totalPartidas})
+                </span>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
+                  Último agregado arriba
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
-                    if (tab === 'purchases') {
-                      setShowCheckoutStep(true);
-                    } else {
-                      void save();
-                    }
+                    purchaseListScrollRef.current?.scrollBy({ top: -220, behavior: 'smooth' });
                   }}
-                  disabled={saving}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-3.5 text-base font-extrabold tracking-wide text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 sm:w-auto sm:min-w-[380px]"
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  title="Desplazar lista hacia arriba"
                 >
-                  {saving ? 'GUARDANDO...' : `CONFIRMAR COMPRA (${totalPartidas}) · ${formatCurrency(totals.after)} MXN`}
+                  <ChevronUp size={14} /> Subir
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    purchaseListScrollRef.current?.scrollBy({ top: 220, behavior: 'smooth' });
+                  }}
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  title="Desplazar lista hacia abajo"
+                >
+                  <ChevronDown size={14} /> Bajar
+                </button>
+                {lineItems.some((l) => Boolean(l.product_id)) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLineItems([blankLine()]);
+                      setActiveLineIndex(0);
+                    }}
+                    className="ml-1 text-xs font-semibold text-red-600 hover:underline"
+                  >
+                    Vaciar
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Cuerpo scrollable independiente con los renglones de la lista */}
+            <div
+              ref={purchaseListScrollRef}
+              className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-scroll px-3 py-2"
+            >
+              {lineItems.filter((l) => Boolean(l.product_id)).length === 0 ? (
+                <div className="flex h-full min-h-[260px] flex-col items-center justify-center text-center text-slate-400">
+                  <ImageIcon size={32} className="mb-2 opacity-40" />
+                  <p className="text-sm font-medium text-slate-500">Tu lista de compra está vacía</p>
+                  <p className="text-xs">Escanea o busca productos en la mitad izquierda para agregarlos aquí.</p>
+                </div>
+              ) : (
+                lineItems.map((line, idx) => {
+                  if (!line.product_id) return null;
+                  const calc = calculateLine(line);
+                  const isSelectedRow = activeLineIndex === idx;
+                  const unitFactorLabel = line.purchase_unit === 'caja'
+                    ? `CAJA (${line.pieces_per_box} pzas)`
+                    : line.purchase_unit === 'granel'
+                      ? 'GRANEL / KG'
+                      : 'PIEZA';
+                  const prodObj = products.find((p) => p.id === line.product_id);
+                  const displayCode = line.product_code || prodObj?.barcode || prodObj?.sku || prodObj?.barcode_2 || 'Sin código';
+
+                  return (
+                    <div
+                      key={idx}
+                      onClick={() => setActiveLineIndex(idx)}
+                      className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2.5 transition-colors ${
+                        isSelectedRow ? 'bg-amber-50 ring-1 ring-amber-300' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        {line.image_url ? (
+                          <img
+                            src={resolveCachedProductImage(prodObj, [line.product_code, line.product_name], line.image_url) || ''}
+                            alt={line.product_name}
+                            onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
+                            className="h-11 w-11 shrink-0 rounded-lg border border-slate-200 object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
+                            <ImageIcon size={16} />
+                          </div>
+                        )}
+
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-bold text-slate-900">
+                            {line.product_name}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            <span className="font-mono">{displayCode}</span>
+                            <span>·</span>
+                            <span>{unitFactorLabel}</span>
+                            <span>·</span>
+                            <span>Costo: {formatCurrency(calc.unitCostAfter)}</span>
+                          </div>
+                          <div className="mt-1.5 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                            <span className="rounded bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-800">
+                              Cant: {calc.pieces}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              Sub s/imp: {formatCurrency(calc.beforeTotal)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col items-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                        <div className="text-base font-extrabold text-slate-900">
+                          {formatCurrency(calc.afterTotal)}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeLine(idx)}
+                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          title="Eliminar de la lista"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
               )}
+            </div>
+
+            {/* Totales y botón principal abajo (estilo POS) */}
+            <div className="border-t border-slate-200 bg-slate-50/70 p-4">
+              <div className="space-y-1 text-xs text-slate-600">
+                <div className="flex justify-between">
+                  <span>Subtotal</span>
+                  <span className="font-semibold text-slate-800">{formatCurrency(totals.before)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Impuestos</span>
+                  <span className="font-semibold text-slate-800">{formatCurrency(totals.tax)}</span>
+                </div>
+                <div className="flex justify-between border-t border-slate-200 pt-1.5 text-base font-extrabold text-slate-900">
+                  <span>Total</span>
+                  <span className="text-emerald-700">{formatCurrency(totals.after)}</span>
+                </div>
+              </div>
+
+              <div className="mt-3 flex flex-col gap-2">
+                {showCheckoutStep && tab === 'purchases' ? (
+                  <div className="flex gap-2">
+                    <Button type="button" variant="secondary" onClick={() => setShowCheckoutStep(false)}>
+                      Volver
+                    </Button>
+                    <button
+                      type="button"
+                      onClick={() => void save()}
+                      disabled={saving}
+                      className="flex-1 rounded-xl bg-emerald-600 py-3 text-sm font-extrabold tracking-wide text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      {saving ? 'GUARDANDO...' : `CONFIRMAR Y GUARDAR · ${formatCurrency(totals.after)}`}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (tab === 'purchases') {
+                        setShowCheckoutStep(true);
+                      } else {
+                        void save();
+                      }
+                    }}
+                    disabled={saving}
+                    className="w-full rounded-xl bg-emerald-600 py-3 text-sm font-extrabold tracking-wide text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {saving ? 'GUARDANDO...' : `Confirmar compra (${totalPartidas}) · ${formatCurrency(totals.after)}`}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
