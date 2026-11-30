@@ -535,6 +535,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [showCheckoutStep, setShowCheckoutStep] = useState(false);
   const [highlightedLineIndex, setHighlightedLineIndex] = useState<number | null>(null);
   const quantityInputRef = useRef<HTMLInputElement | null>(null);
+  const qtyFocusRef = useRef<HTMLInputElement | null>(null);
   const lineInputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const captureSearchRef = useRef<HTMLInputElement | null>(null);
 
@@ -854,6 +855,16 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     return { ...line, [key]: value };
   }));
 
+  const focusCantidadInput = () => {
+    window.setTimeout(() => {
+      const el = qtyFocusRef.current || quantityInputRef.current;
+      if (el) {
+        el.focus();
+        try { el.select(); } catch { /* ignore */ }
+      }
+    }, 45);
+  };
+
   const triggerProductHighlightAndFocusQty = (lineIndex: number, isBoxUnit = false) => {
     setHighlightedLineIndex(lineIndex);
     window.setTimeout(() => {
@@ -861,42 +872,52 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         const boxEl = document.getElementById('purchase-box-count-input') as HTMLInputElement | null;
         if (boxEl) {
           boxEl.focus();
-          boxEl.select();
+          try { boxEl.select(); } catch { /* ignore */ }
           return;
         }
       }
-      const qtyEl = quantityInputRef.current || lineInputRefs.current[lineIndex];
+      const qtyEl = qtyFocusRef.current || quantityInputRef.current || lineInputRefs.current[lineIndex];
       if (qtyEl) {
         qtyEl.focus();
-        qtyEl.select();
+        try { qtyEl.select(); } catch { /* ignore */ }
       }
-    }, 35);
+    }, 45);
+  };
+
+  const buildLineFromProduct = (product: Product, baseLine?: LineItem): LineItem => {
+    const line = baseLine ?? blankLine();
+    const isBulk = product.bulk ?? false;
+    const cost = branchCost(product);
+    const piecesPerBox = Number(line.pieces_per_box || 1);
+    const codeStr = product.barcode || product.sku || product.barcode_2 || '';
+    return {
+      ...line,
+      product_id: product.id,
+      product_code: codeStr,
+      product_name: product.name,
+      image_url: resolveCachedProductImage(product, [codeStr, product.name, line.product_code]),
+      price_input: String(cost),
+      box_price: String((cost * piecesPerBox).toFixed(2)),
+      tax_type: product.tax_rate === 16 && product.ieps_rate === 8 ? 'iva_16_ieps_8' : product.tax_rate === 16 ? 'iva_16' : product.ieps_rate === 8 ? 'ieps_8' : 'sin_impuesto',
+      purchase_unit: isBulk ? 'granel' : 'pieza',
+      unit_label: product.unit ?? 'pieza',
+      original_cost_price: cost,
+    };
   };
 
   const applyProductToLine = (product: Product, lineIndex: number) => {
-    setLineItems((prev) => prev.map((line, i) => {
-      if (i !== lineIndex) return line;
-      const isBulk = product.bulk ?? false;
-      const cost = branchCost(product);
-      const piecesPerBox = Number(line.pieces_per_box || 1);
-      return {
-        ...line,
-        product_id: product.id,
-        product_code: product.barcode || product.sku || product.barcode_2 || '',
-        product_name: product.name,
-        image_url: resolveCachedProductImage(product, [line.product_code]),
-        price_input: String(cost),
-        box_price: String((cost * piecesPerBox).toFixed(2)),
-        tax_type: product.tax_rate === 16 && product.ieps_rate === 8 ? 'iva_16_ieps_8' : product.tax_rate === 16 ? 'iva_16' : product.ieps_rate === 8 ? 'ieps_8' : 'sin_impuesto',
-        purchase_unit: isBulk ? 'granel' : 'pieza',
-        unit_label: product.unit ?? 'pieza',
-        original_cost_price: cost,
-      };
-    }));
-    setActiveLineIndex(lineIndex);
+    setLineItems((prev) => {
+      const targetBase = prev[lineIndex] ?? blankLine();
+      const newEntry = buildLineFromProduct(product, targetBase);
+      const remaining = prev
+        .filter((_, i) => i !== lineIndex)
+        .filter((l) => Boolean(l.product_id));
+      return [newEntry, ...remaining];
+    });
+    setActiveLineIndex(0);
     setCaptureQuery('');
     setLiveDropdownOpen(false);
-    triggerProductHighlightAndFocusQty(lineIndex, false);
+    triggerProductHighlightAndFocusQty(0, false);
   };
 
   const openScannerForLine = (lineIndex: number) => {
@@ -933,10 +954,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       : (lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex);
     const product = await findProductByCode(code);
     if (product) {
-      if (targetIdx === lineItems.length && lineItems.some((l) => l.product_id)) {
-        setLineItems((prev) => [...prev, blankLine()]);
-      }
-      applyProductToLine(product, Math.min(targetIdx, lineItems.length));
+      applyProductToLine(product, 0);
     }
     setScannerOpen(false);
     setScannerLineIndex(null);
@@ -2295,11 +2313,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                         key={p.id}
                         type="button"
                         onClick={() => {
-                          const targetIdx = lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex;
-                          if (targetIdx === lineItems.length && lineItems.some((l) => l.product_id)) {
-                            setLineItems((prev) => [...prev, blankLine()]);
-                          }
-                          applyProductToLine(p, Math.min(targetIdx, lineItems.length));
+                          applyProductToLine(p, 0);
                         }}
                         className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm hover:bg-amber-50"
                       >
@@ -2487,6 +2501,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                     ref={(el) => {
                       lineInputRefs.current[activeLineIndex] = el;
                       quantityInputRef.current = el;
+                      qtyFocusRef.current = el;
                     }}
                     type="number"
                     step="0.01"
@@ -2532,11 +2547,14 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         </div>
 
         {/* Franja divisoria */}
-        <div className="mx-4 mt-3 flex items-center gap-3">
+        <div className="mx-4 mt-3 flex flex-wrap items-center gap-3">
           <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
             Partidas capturadas
           </span>
           <div className="h-0.5 flex-1 bg-orange-400" />
+          <span className="text-[11px] italic text-slate-500">
+            Ordenado del último escaneado/agregado hacia arriba · último arriba
+          </span>
           <span className="text-xs font-semibold text-slate-500">
             {totalPartidas} partida(s)
           </span>
@@ -2779,11 +2797,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   variant="secondary"
                   onClick={() => {
                     const createdProd = npSavedSuccess.product;
-                    const targetIdx = lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex;
-                    if (targetIdx === lineItems.length && lineItems.some((l) => l.product_id)) {
-                      setLineItems((prev) => [...prev, blankLine()]);
-                    }
-                    applyProductToLine(createdProd, Math.min(targetIdx, lineItems.length));
+                    applyProductToLine(createdProd, 0);
                     setNpSavedSuccess(null);
                     setNewProductOpen(false);
                   }}
@@ -2794,11 +2808,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   type="button"
                   onClick={() => {
                     const createdProd = npSavedSuccess.product;
-                    const targetIdx = lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex;
-                    if (targetIdx === lineItems.length && lineItems.some((l) => l.product_id)) {
-                      setLineItems((prev) => [...prev, blankLine()]);
-                    }
-                    applyProductToLine(createdProd, Math.min(targetIdx, lineItems.length));
+                    applyProductToLine(createdProd, 0);
                     resetNewProductFields('');
                   }}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
