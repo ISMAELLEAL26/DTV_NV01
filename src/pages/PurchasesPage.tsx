@@ -981,19 +981,22 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       createdAt: purchaseReceipt.createdAt,
       currencySymbol: '$',
       rows: [
-        { label: 'Proveedor:', value: purchaseReceipt.supplierName },
-        { label: 'Método pago:', value: purchaseReceipt.payment },
-        { label: 'Caja salida:', value: purchaseReceipt.cashBox || 'No aplica' },
+        { label: 'SUCURSAL:', value: purchaseReceipt.branchName },
+        { label: 'FOLIO:', value: purchaseReceipt.folio },
+        { label: 'FECHA:', value: purchaseReceipt.createdAt },
+        { label: 'REALIZÓ:', value: purchaseReceipt.userName },
+        { label: 'PROVEEDOR:', value: purchaseReceipt.supplierName },
+        { label: 'MÉTODO PAGO:', value: purchaseReceipt.payment.toUpperCase() },
+        { label: 'ORIGEN / CAJA:', value: purchaseReceipt.cashBox || (purchaseReceipt.cashExit ? 'CAJA' : 'NO APLICA') },
+        { label: 'SALIDA CAJA:', value: purchaseReceipt.cashExit ? 'SÍ' : 'NO' },
         ...itemRows,
-        { label: 'Subtotal:', value: formatCurrency(purchaseReceipt.subtotal) },
-        { label: 'Impuestos:', value: formatCurrency(purchaseReceipt.tax) },
+        { label: 'SUBTOTAL:', value: formatCurrency(purchaseReceipt.subtotal) },
+        { label: 'IMPUESTOS:', value: formatCurrency(purchaseReceipt.tax) },
         {
-          label: purchaseReceipt.cashExit ? 'Salida de caja:' : 'Total compra:',
-          value: purchaseReceipt.cashExit
-            ? `-${formatCurrency(purchaseReceipt.total)}`
-            : formatCurrency(purchaseReceipt.total),
+          label: purchaseReceipt.cashExit ? 'PAGADO (SALIDA):' : 'TOTAL PAGADO:',
+          value: formatCurrency(purchaseReceipt.total),
         },
-        { label: 'Validación:', value: purchaseReceipt.validationCode },
+        { label: 'VALIDACIÓN:', value: purchaseReceipt.validationCode },
       ],
       signatureLine: true,
     });
@@ -1078,19 +1081,27 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const supplierLabel = viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'Proveedor';
     const createdLabel = formatDateTime(viewItem.created_at);
     const userLabel = profile?.full_name || user?.email || 'Usuario';
+    const matchedBox = cashBoxes.find((b) => b.id === cashBoxId);
+    const originBoxLabel = matchedBox?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : 'CAJA PRINCIPAL');
 
     const rows = [
-      { label: 'Proveedor:', value: supplierLabel },
-      ...(isDeletionReceipt ? [{ label: 'Motivo baja:', value: reasonText || 'No especificado' }] : []),
+      { label: 'SUCURSAL:', value: currentBranch.name },
+      { label: 'FOLIO:', value: viewItem.folio },
+      { label: 'FECHA:', value: createdLabel },
+      { label: 'REALIZÓ:', value: userLabel },
+      { label: 'PROVEEDOR:', value: supplierLabel },
+      { label: 'MÉTODO PAGO:', value: (paymentMethod || 'efectivo').toUpperCase() },
+      { label: 'ORIGEN / CAJA:', value: originBoxLabel },
+      ...(isDeletionReceipt ? [{ label: 'MOTIVO BAJA:', value: reasonText || 'No especificado' }] : []),
       ...lines.map((l) => ({
         label: `${l.product_name} (${l.quantity}x @ ${formatCurrency(l.unit_cost_after_tax)})`,
         value: formatCurrency(l.line_subtotal_after_tax),
       })),
-      { label: 'Subtotal:', value: formatCurrency(subVal) },
-      { label: 'Impuestos:', value: formatCurrency(taxVal) },
+      { label: 'SUBTOTAL:', value: formatCurrency(subVal) },
+      { label: 'IMPUESTOS:', value: formatCurrency(taxVal) },
       {
-        label: isDeletionReceipt ? 'Ajuste inv.:' : 'Total compra:',
-        value: isDeletionReceipt ? `-${formatCurrency(totalVal)}` : formatCurrency(totalVal),
+        label: isDeletionReceipt ? 'MONTO AJUSTADO:' : 'TOTAL PAGADO:',
+        value: formatCurrency(totalVal),
       },
     ];
 
