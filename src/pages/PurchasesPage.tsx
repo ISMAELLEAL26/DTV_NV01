@@ -790,9 +790,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         qtyEl.select();
       }
     }, 35);
-    window.setTimeout(() => {
-      setHighlightedLineIndex((prev) => (prev === lineIndex ? null : prev));
-    }, 2400);
   };
 
   const applyProductToLine = (product: Product, lineIndex: number) => {
@@ -809,7 +806,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         price_input: String(cost),
         box_price: String((cost * piecesPerBox).toFixed(2)),
         tax_type: product.tax_rate === 16 && product.ieps_rate === 8 ? 'iva_16_ieps_8' : product.tax_rate === 16 ? 'iva_16' : product.ieps_rate === 8 ? 'ieps_8' : 'sin_impuesto',
-        purchase_unit: isBulk ? 'granel' : line.purchase_unit === 'pieza' ? 'pieza' : line.purchase_unit,
+        purchase_unit: isBulk ? 'granel' : 'pieza',
         unit_label: product.unit ?? 'pieza',
         original_cost_price: cost,
       };
@@ -817,7 +814,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     setActiveLineIndex(lineIndex);
     setCaptureQuery('');
     setLiveDropdownOpen(false);
-    triggerProductHighlightAndFocusQty(lineIndex, product.unit === 'caja');
+    triggerProductHighlightAndFocusQty(lineIndex, false);
   };
 
   const openScannerForLine = (lineIndex: number) => {
@@ -2204,7 +2201,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   </span>
                   <span
                     className={`rounded-md px-2 py-0.5 text-base font-extrabold transition-all ${
-                      highlightedLineIndex === activeLineIndex && activeLine.product_id
+                      activeLine.product_id
                         ? 'animate-pulse bg-amber-300 text-slate-950 ring-2 ring-amber-500 shadow-xs'
                         : 'text-slate-900'
                     }`}
@@ -2408,7 +2405,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                       {line.product_name ? (
                         <span
                           className={`inline-block rounded px-1.5 py-0.5 transition-all ${
-                            highlightedLineIndex === idx
+                            highlightedLineIndex === idx || (activeLineIndex === idx && line.product_id)
                               ? 'animate-pulse bg-amber-300 font-extrabold text-slate-950 ring-1 ring-amber-500'
                               : ''
                           }`}
