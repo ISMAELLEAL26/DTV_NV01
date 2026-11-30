@@ -118,6 +118,61 @@ interface PurchaseExtraMeta {
   stock_reverted?: boolean;
 }
 
+const NEW_PRODUCT_DRAFT_KEY = 'purchase_new_product_draft_v1';
+
+interface NewProductDraftState {
+  npName: string;
+  npSku: string;
+  npBarcode1: string;
+  npBarcode2: string;
+  npDepartment: string;
+  npCategory: string;
+  npSupplierId: string;
+  npUnit: string;
+  npTrackInventory: boolean;
+  npBulk: boolean;
+  npSharedPrices: boolean;
+  npCost: string;
+  npSalePrice: string;
+  npTaxMode: 'iva_16' | 'ieps_8' | 'sin_impuesto';
+  npMarginMode: 'porcentaje' | 'manual';
+  npMarginPct: string;
+  npImageUrl: string;
+  npStockQty: string;
+  npMinStock: string;
+  npFavorite: boolean;
+  npEarnPoints: boolean;
+}
+
+function saveNewProductDraft(data: NewProductDraftState) {
+  try {
+    const raw = JSON.stringify(data);
+    localStorage.setItem(NEW_PRODUCT_DRAFT_KEY, raw);
+    sessionStorage.setItem(NEW_PRODUCT_DRAFT_KEY, raw);
+  } catch { /* ignore */ }
+}
+
+function loadNewProductDraft(): NewProductDraftState | null {
+  try {
+    const raw = localStorage.getItem(NEW_PRODUCT_DRAFT_KEY) || sessionStorage.getItem(NEW_PRODUCT_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as NewProductDraftState;
+    if (!parsed || (!parsed.npName?.trim() && !parsed.npBarcode1?.trim() && !parsed.npSku?.trim() && (!parsed.npCost || parsed.npCost === '0'))) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function clearNewProductDraft() {
+  try {
+    localStorage.removeItem(NEW_PRODUCT_DRAFT_KEY);
+    sessionStorage.removeItem(NEW_PRODUCT_DRAFT_KEY);
+  } catch { /* ignore */ }
+}
+
 const DRAFT_KEY = 'purchase_draft_v2';
 const PRICE_CHANGE_DRAFT_KEY = 'purchase_price_change_draft_v1';
 
@@ -398,6 +453,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [npFavorite, setNpFavorite] = useState(false);
   const [npEarnPoints, setNpEarnPoints] = useState(true);
   const [npSaving, setNpSaving] = useState(false);
+  const [npSavedSuccess, setNpSavedSuccess] = useState<{ product: Product; name: string } | null>(null);
+  const [npDraftAvailable, setNpDraftAvailable] = useState<boolean>(false);
 
   const [showCheckoutStep, setShowCheckoutStep] = useState(false);
   const lineInputRefs = useRef<Array<HTMLInputElement | null>>([]);
@@ -470,6 +527,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     if (draft) setHasDraft(true);
     const pcDraft = loadPriceChangeDraft(currentBranch?.id);
     if (pcDraft) setPriceChangeDraftAvailable(pcDraft);
+    const npDraft = loadNewProductDraft();
+    if (npDraft) setNpDraftAvailable(true);
   }, [currentBranch?.id]);
 
   useEffect(() => {
@@ -484,6 +543,24 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       });
     }
   }, [reviewOpen, priceChanges, priceChangeIndex, priceChangeFolio, priceChangePurchaseId, purchaseFolio, currentBranch]);
+
+  useEffect(() => {
+    if (!newProductOpen || npSavedSuccess) return;
+    if (npName.trim() || npBarcode1.trim() || npSku.trim() || (Number(npCost) > 0) || (Number(npSalePrice) > 0)) {
+      saveNewProductDraft({
+        npName, npSku, npBarcode1, npBarcode2, npDepartment, npCategory,
+        npSupplierId, npUnit, npTrackInventory, npBulk, npSharedPrices,
+        npCost, npSalePrice, npTaxMode, npMarginMode, npMarginPct,
+        npImageUrl, npStockQty, npMinStock, npFavorite, npEarnPoints,
+      });
+      setNpDraftAvailable(true);
+    }
+  }, [
+    newProductOpen, npSavedSuccess, npName, npSku, npBarcode1, npBarcode2, npDepartment,
+    npCategory, npSupplierId, npUnit, npTrackInventory, npBulk, npSharedPrices,
+    npCost, npSalePrice, npTaxMode, npMarginMode, npMarginPct, npImageUrl,
+    npStockQty, npMinStock, npFavorite, npEarnPoints,
+  ]);
 
   useEffect(() => {
     if (open && lineItems.length > 0) {
@@ -772,7 +849,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     setLiveDropdownOpen(true);
   };
 
-  const openFullNewProductModal = (initialCode: string) => {
+  const resetNewProductFields = (initialCode = '') => {
     const clean = initialCode.trim();
     setNpName('');
     setNpSku(clean);
@@ -795,6 +872,46 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     setNpMinStock('0');
     setNpFavorite(false);
     setNpEarnPoints(true);
+    setNpSavedSuccess(null);
+  };
+
+  const restoreNewProductDraft = () => {
+    const d = loadNewProductDraft();
+    if (!d) return;
+    setNpName(d.npName || '');
+    setNpSku(d.npSku || '');
+    setNpBarcode1(d.npBarcode1 || '');
+    setNpBarcode2(d.npBarcode2 || '');
+    setNpDepartment(d.npDepartment || '');
+    setNpCategory(d.npCategory || '');
+    setNpSupplierId(d.npSupplierId || supplierId || '');
+    setNpUnit(d.npUnit || 'pieza');
+    setNpTrackInventory(d.npTrackInventory ?? true);
+    setNpBulk(d.npBulk ?? false);
+    setNpSharedPrices(d.npSharedPrices ?? true);
+    setNpCost(d.npCost || '0');
+    setNpSalePrice(d.npSalePrice || '0');
+    setNpTaxMode(d.npTaxMode || 'iva_16');
+    setNpMarginMode(d.npMarginMode || 'porcentaje');
+    setNpMarginPct(d.npMarginPct || '0');
+    setNpImageUrl(d.npImageUrl || '');
+    setNpStockQty(d.npStockQty || '0');
+    setNpMinStock(d.npMinStock || '0');
+    setNpFavorite(d.npFavorite ?? false);
+    setNpEarnPoints(d.npEarnPoints ?? true);
+    setNpSavedSuccess(null);
+    setNpDraftAvailable(false);
+    setNewProductOpen(true);
+  };
+
+  const openFullNewProductModal = (initialCode: string) => {
+    const existingDraft = loadNewProductDraft();
+    if (existingDraft && !initialCode.trim()) {
+      restoreNewProductDraft();
+      return;
+    }
+    resetNewProductFields(initialCode);
+    setError(null);
     setNewProductOpen(true);
   };
 
@@ -855,13 +972,11 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         });
       }
       setProducts((prev) => [created, ...prev]);
-      const targetIdx = lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex;
-      if (targetIdx === lineItems.length && lineItems.some((l) => l.product_id)) {
-        setLineItems((prev) => [...prev, blankLine()]);
-      }
-      applyProductToLine(created, Math.min(targetIdx, lineItems.length));
-      setNewProductOpen(false);
+      clearNewProductDraft();
+      setNpDraftAvailable(false);
+      setError(null);
       setLiveDropdownOpen(false);
+      setNpSavedSuccess({ product: created, name: created.name });
     } finally {
       setNpSaving(false);
     }
@@ -2351,8 +2466,76 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         </Modal>
 
         {/* Modal "Nuevo producto" */}
-        <Modal open={newProductOpen} onClose={() => setNewProductOpen(false)} title="Nuevo producto">
+        <Modal
+          open={newProductOpen}
+          onClose={() => {
+            if (!npSavedSuccess && (npName.trim() || npBarcode1.trim() || npSku.trim() || Number(npCost) > 0 || Number(npSalePrice) > 0)) {
+              saveNewProductDraft({
+                npName, npSku, npBarcode1, npBarcode2, npDepartment, npCategory,
+                npSupplierId, npUnit, npTrackInventory, npBulk, npSharedPrices,
+                npCost, npSalePrice, npTaxMode, npMarginMode, npMarginPct,
+                npImageUrl, npStockQty, npMinStock, npFavorite, npEarnPoints,
+              });
+              setNpDraftAvailable(true);
+            }
+            setNpSavedSuccess(null);
+            setNewProductOpen(false);
+          }}
+          title="Nuevo producto"
+        >
+          {npSavedSuccess ? (
+            <div className="space-y-4 py-2 text-sm">
+              <div className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">
+                <CheckCircle2 size={22} className="mt-0.5 shrink-0 text-emerald-600" />
+                <div>
+                  <div className="text-base font-extrabold">Guardado con éxito</div>
+                  <p className="mt-1 text-xs text-emerald-800">
+                    El producto <strong>{npSavedSuccess.name}</strong> ya quedó guardado en el catálogo. ¿Deseas agregar otro producto o cerrar y usarlo en la compra?
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => {
+                    const createdProd = npSavedSuccess.product;
+                    const targetIdx = lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex;
+                    if (targetIdx === lineItems.length && lineItems.some((l) => l.product_id)) {
+                      setLineItems((prev) => [...prev, blankLine()]);
+                    }
+                    applyProductToLine(createdProd, Math.min(targetIdx, lineItems.length));
+                    setNpSavedSuccess(null);
+                    setNewProductOpen(false);
+                  }}
+                >
+                  Cerrar y usar en compra
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const createdProd = npSavedSuccess.product;
+                    const targetIdx = lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex;
+                    if (targetIdx === lineItems.length && lineItems.some((l) => l.product_id)) {
+                      setLineItems((prev) => [...prev, blankLine()]);
+                    }
+                    applyProductToLine(createdProd, Math.min(targetIdx, lineItems.length));
+                    resetNewProductFields('');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                >
+                  <Plus size={14} /> Agregar otro producto
+                </button>
+              </div>
+            </div>
+          ) : (
           <div className="max-h-[75vh] space-y-5 overflow-y-auto pr-1 text-sm">
+            {error && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
+                {error}
+              </div>
+            )}
             <div>
               <h4 className="mb-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 Información general
@@ -2553,14 +2736,30 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             </div>
 
             <div className="sticky bottom-0 flex justify-end gap-2 border-t border-slate-200 bg-white pt-3">
-              <Button type="button" variant="secondary" onClick={() => setNewProductOpen(false)}>
-                Cancelar
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  if (npName.trim() || npBarcode1.trim() || npSku.trim() || Number(npCost) > 0 || Number(npSalePrice) > 0) {
+                    saveNewProductDraft({
+                      npName, npSku, npBarcode1, npBarcode2, npDepartment, npCategory,
+                      npSupplierId, npUnit, npTrackInventory, npBulk, npSharedPrices,
+                      npCost, npSalePrice, npTaxMode, npMarginMode, npMarginPct,
+                      npImageUrl, npStockQty, npMinStock, npFavorite, npEarnPoints,
+                    });
+                    setNpDraftAvailable(true);
+                  }
+                  setNewProductOpen(false);
+                }}
+              >
+                Salir (guardar borrador)
               </Button>
               <Button type="button" onClick={() => void handleCreateFullProduct()} disabled={npSaving || !npName.trim()}>
-                {npSaving && <Loader2 size={14} className="animate-spin" />} Guardar
+                {npSaving && <Loader2 size={14} className="animate-spin" />} {npSaving ? 'Guardando...' : 'Guardar'}
               </Button>
             </div>
           </div>
+          )}
         </Modal>
 
         {/* Escáner de código por renglón */}
@@ -2594,6 +2793,32 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           <div className="flex gap-2">
             <Button variant="secondary" onClick={restoreDraft}>Continuar borrador</Button>
             <Button variant="secondary" onClick={discardDraft}>Descartar</Button>
+          </div>
+        </div>
+      )}
+
+      {npDraftAvailable && !newProductOpen && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950">
+          <span>Tienes un borrador de <strong>Nuevo producto</strong> capturado sin guardar.</span>
+          <div className="flex gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                if (!open) openNew(tab);
+                window.setTimeout(() => restoreNewProductDraft(), 40);
+              }}
+            >
+              Continuar producto
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                clearNewProductDraft();
+                setNpDraftAvailable(false);
+              }}
+            >
+              Descartar
+            </Button>
           </div>
         </div>
       )}
