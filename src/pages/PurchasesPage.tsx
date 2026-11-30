@@ -10,8 +10,8 @@ import { Field, Input, Select } from '@/components/Field';
 import { PageHeader, SearchInput, Card, EmptyState, Spinner, Badge } from '@/components/ui';
 import {
   Eye, Plus, Trash2, ScanLine,
-  Search as SearchIcon, X, ArrowRight, ArrowDown, ArrowUp, Minus, Tags,
-  Download, Mail, Loader2, CheckCircle2, Printer, Truck, Calendar, Hash, CornerDownLeft,
+  Search as SearchIcon, X, ArrowDown, ArrowUp, Minus, Tags,
+  Download, Mail, Loader2, CheckCircle2, Printer, Truck, Calendar, Hash, CornerDownLeft, Image as ImageIcon,
 } from 'lucide-react';
 import { sendBusinessEmail } from '@/services/emailService';
 import { fetchCashReportRecipient } from '@/lib/cashReportEmail';
@@ -136,11 +136,11 @@ function clearDraft() {
 }
 
 function priceComparisonLabel(original: number | null, newCost: number): { label: string; color: string; icon: React.ReactNode } {
-  if (original == null || original === 0) return { label: 'Costo nuevo', color: 'text-blue-600', icon: <Tags size={13} /> };
+  if (original == null || original === 0) return { label: 'Costo nuevo', color: 'text-emerald-700', icon: <Tags size={13} /> };
   const diff = newCost - original;
   if (Math.abs(diff) < 0.001) return { label: 'Mismo precio de compra', color: 'text-slate-500', icon: <Minus size={13} /> };
   if (diff > 0) return { label: `Más caro (+${formatCurrency(diff)})`, color: 'text-red-600', icon: <ArrowUp size={13} /> };
-  return { label: `Más barato (${formatCurrency(diff)})`, color: 'text-emerald-600', icon: <ArrowDown size={13} /> };
+  return { label: `Más barato (${formatCurrency(diff)})`, color: 'text-emerald-700', icon: <ArrowDown size={13} /> };
 }
 
 interface PurchasePdfLine {
@@ -258,14 +258,32 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [liveDropdownOpen, setLiveDropdownOpen] = useState(false);
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [supplierSearch, setSupplierSearch] = useState('');
-  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
-  const [quickCode, setQuickCode] = useState('');
-  const [quickName, setQuickName] = useState('');
-  const [quickCost, setQuickCost] = useState('0');
-  const [quickPrice, setQuickPrice] = useState('0');
-  const [quickTax, setQuickTax] = useState<TaxType>('sin_impuesto');
-  const [quickBulk, setQuickBulk] = useState(false);
-  const [quickSaving, setQuickSaving] = useState(false);
+
+  // Modal "Nuevo producto" alineado con el catálogo de Productos (foto, códigos, departamentos, impuestos, margen, inventario y favorito/puntos)
+  const [newProductOpen, setNewProductOpen] = useState(false);
+  const [npName, setNpName] = useState('');
+  const [npSku, setNpSku] = useState('');
+  const [npBarcode1, setNpBarcode1] = useState('');
+  const [npBarcode2, setNpBarcode2] = useState('');
+  const [npDepartment, setNpDepartment] = useState('');
+  const [npCategory, setNpCategory] = useState('');
+  const [npSupplierId, setNpSupplierId] = useState('');
+  const [npUnit, setNpUnit] = useState('pieza');
+  const [npTrackInventory, setNpTrackInventory] = useState(true);
+  const [npBulk, setNpBulk] = useState(false);
+  const [npSharedPrices, setNpSharedPrices] = useState(true);
+  const [npCost, setNpCost] = useState('0');
+  const [npSalePrice, setNpSalePrice] = useState('0');
+  const [npTaxMode, setNpTaxMode] = useState<'iva_16' | 'ieps_8' | 'sin_impuesto'>('iva_16');
+  const [npMarginMode, setNpMarginMode] = useState<'porcentaje' | 'manual'>('porcentaje');
+  const [npMarginPct, setNpMarginPct] = useState('0');
+  const [npImageUrl, setNpImageUrl] = useState('');
+  const [npStockQty, setNpStockQty] = useState('0');
+  const [npMinStock, setNpMinStock] = useState('0');
+  const [npFavorite, setNpFavorite] = useState(false);
+  const [npEarnPoints, setNpEarnPoints] = useState(true);
+  const [npSaving, setNpSaving] = useState(false);
+
   const [showCheckoutStep, setShowCheckoutStep] = useState(false);
   const lineInputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const captureSearchRef = useRef<HTMLInputElement | null>(null);
@@ -276,6 +294,18 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     return map;
   }, [branchPriceRows, currentBranch]);
   const branchCost = (product: Product): number => effectivePrices(product, branchRowByProduct.get(product.id)).cost_price;
+
+  const departments = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of products) if (p.department) set.add(p.department);
+    return Array.from(set).sort();
+  }, [products]);
+
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of products) if (p.category) set.add(p.category);
+    return Array.from(set).sort();
+  }, [products]);
 
   const load = useCallback(async () => {
     if (!currentBranch) return;
@@ -309,14 +339,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   useEffect(() => {
     if (open && lineItems.length > 0) {
       saveDraft({
-        tab,
-        supplierId,
-        lineItems,
-        purchaseFolio,
-        purchaseDate,
-        paymentMethod,
-        cashBoxId,
-        cashExit,
+        tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit,
       });
     }
   }, [tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, open]);
@@ -325,14 +348,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const onBeforeUnload = () => {
       if (open && lineItems.length > 0) {
         saveDraft({
-          tab,
-          supplierId,
-          lineItems,
-          purchaseFolio,
-          purchaseDate,
-          paymentMethod,
-          cashBoxId,
-          cashExit,
+          tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit,
         });
       }
     };
@@ -392,17 +408,13 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const restoreDraft = () => {
     const draft = loadDraft();
     if (!draft) return;
-    setTab(draft.tab);
-    setSupplierId(draft.supplierId);
-    setLineItems(draft.lineItems);
+    setTab(draft.tab); setSupplierId(draft.supplierId); setLineItems(draft.lineItems);
     if (draft.purchaseFolio) setPurchaseFolio(draft.purchaseFolio);
     if (draft.purchaseDate) setPurchaseDate(draft.purchaseDate);
     if (draft.paymentMethod) setPaymentMethod(draft.paymentMethod);
     if (draft.cashBoxId) setCashBoxId(draft.cashBoxId);
     if (typeof draft.cashExit === 'boolean') setCashExit(draft.cashExit);
-    setError(null);
-    setHasDraft(false); setShowCheckoutStep(false);
-    setOpen(true);
+    setError(null); setHasDraft(false); setShowCheckoutStep(false); setOpen(true);
     if (draft.tab === 'purchases' && currentBranch) void loadCashBoxes(currentBranch.id);
     window.setTimeout(() => captureSearchRef.current?.focus(), 30);
   };
@@ -414,63 +426,34 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const closeModal = () => {
     if (lineItems.some((l) => Boolean(l.product_id)) || supplierId) {
       saveDraft({
-        tab,
-        supplierId,
-        lineItems,
-        purchaseFolio,
-        purchaseDate,
-        paymentMethod,
-        cashBoxId,
-        cashExit,
+        tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit,
       });
       setHasDraft(true);
     }
-    setOpen(false);
-    setShowCheckoutStep(false);
-    setLiveDropdownOpen(false);
+    setOpen(false); setShowCheckoutStep(false); setLiveDropdownOpen(false);
   };
 
-  const resetScannerForNextProduct = (nextIndex?: number) => {
+  const advanceToNextLineAfterSave = (index: number) => {
+    const line = lineItems[index];
+    if (!line || !line.product_id || calculateLine(line).pieces <= 0) {
+      setError('Selecciona o escanea un producto y captura una cantidad válida.');
+      return;
+    }
+    setError(null);
     setCaptureQuery('');
     setLiveDropdownOpen(false);
-    if (typeof nextIndex === 'number') setActiveLineIndex(nextIndex);
+    const emptyIdx = lineItems.findIndex((l) => !l.product_id);
+    if (emptyIdx >= 0) {
+      setActiveLineIndex(emptyIdx);
+    } else {
+      const nextIdx = lineItems.length;
+      setLineItems((prev) => [...prev, blankLine()]);
+      setActiveLineIndex(nextIdx);
+    }
     window.setTimeout(() => {
       captureSearchRef.current?.focus();
       captureSearchRef.current?.select();
     }, 25);
-  };
-
-  const addNextProductSlot = () => {
-    const current = lineItems[activeLineIndex];
-    if (current && !current.product_id) {
-      resetScannerForNextProduct(activeLineIndex);
-      return;
-    }
-    const emptyIdx = lineItems.findIndex((l) => !l.product_id);
-    if (emptyIdx >= 0) {
-      resetScannerForNextProduct(emptyIdx);
-      return;
-    }
-    const nextIdx = lineItems.length;
-    setLineItems((prev) => [...prev, blankLine()]);
-    resetScannerForNextProduct(nextIdx);
-  };
-
-  const addAndNext = (index: number) => {
-    const line = lineItems[index];
-    if (!line || !line.product_id || calculateLine(line).pieces <= 0) {
-      setError('Selecciona o escanea un producto y captura una cantidad válida antes de pasar al siguiente producto.');
-      return;
-    }
-    setError(null);
-    const emptyIdx = lineItems.findIndex((l) => !l.product_id);
-    if (emptyIdx >= 0) {
-      resetScannerForNextProduct(emptyIdx);
-      return;
-    }
-    const nextIdx = lineItems.length;
-    setLineItems((previous) => [...previous, blankLine()]);
-    resetScannerForNextProduct(nextIdx);
   };
 
   const removeLine = (index: number) => {
@@ -490,6 +473,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         ...line,
         product_id: value,
         product_name: product?.name ?? '',
+        image_url: product?.image_url ?? null,
         price_input: String(product ? branchCost(product) : 0),
         box_price: String((product ? branchCost(product) : 0) * Number(line.pieces_per_box || 1)),
         tax_type: product?.tax_rate === 16 && product.ieps_rate === 8 ? 'iva_16_ieps_8' : product?.tax_rate === 16 ? 'iva_16' : product?.ieps_rate === 8 ? 'ieps_8' : 'sin_impuesto',
@@ -602,51 +586,98 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     setLiveDropdownOpen(true);
   };
 
-  const openQuickCreate = (initialCode: string) => {
-    setQuickCode(initialCode.trim());
-    setQuickName('');
-    setQuickCost('0');
-    setQuickPrice('0');
-    setQuickTax('sin_impuesto');
-    setQuickBulk(false);
-    setQuickCreateOpen(true);
+  const openFullNewProductModal = (initialCode: string) => {
+    const clean = initialCode.trim();
+    setNpName('');
+    setNpSku(clean);
+    setNpBarcode1(clean);
+    setNpBarcode2('');
+    setNpDepartment(departments[0] ?? '');
+    setNpCategory(categories[0] ?? '');
+    setNpSupplierId(supplierId || '');
+    setNpUnit('pieza');
+    setNpTrackInventory(true);
+    setNpBulk(false);
+    setNpSharedPrices(true);
+    setNpCost('0');
+    setNpSalePrice('0');
+    setNpTaxMode('iva_16');
+    setNpMarginMode('porcentaje');
+    setNpMarginPct('0');
+    setNpImageUrl('');
+    setNpStockQty('0');
+    setNpMinStock('0');
+    setNpFavorite(false);
+    setNpEarnPoints(true);
+    setNewProductOpen(true);
   };
 
-  const handleQuickCreateProduct = async () => {
-    if (!quickName.trim()) return;
-    setQuickSaving(true);
+  const handlePhotoFileChange = (file?: File) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setNpImageUrl(String(reader.result ?? ''));
+    reader.readAsDataURL(file);
+  };
+
+  const computedMarginPct = useMemo(() => {
+    const c = Number(npCost) || 0;
+    const s = Number(npSalePrice) || 0;
+    if (c <= 0 || s <= 0) return '0.0';
+    return (((s - c) / c) * 100).toFixed(1);
+  }, [npCost, npSalePrice]);
+
+  const handleCreateFullProduct = async () => {
+    if (!npName.trim()) return;
+    setNpSaving(true);
     try {
-      const hasIva = quickTax === 'iva_16' || quickTax === 'iva_16_ieps_8';
-      const hasIeps = quickTax === 'ieps_8' || quickTax === 'iva_16_ieps_8';
+      const costNum = Math.max(0, Number(npCost) || 0);
+      const saleNum = Math.max(0, Number(npSalePrice) || 0);
       const payload = {
-        name: quickName.trim(),
-        barcode: quickCode.trim() || null,
-        sku: quickCode.trim() || null,
-        cost_price: Number(quickCost) || 0,
-        sale_price: Number(quickPrice) || 0,
-        tax_rate: hasIva ? 16 : 0,
-        ieps_rate: hasIeps ? 8 : 0,
-        bulk: quickBulk,
-        unit: quickBulk ? 'kg' : 'pieza',
+        name: npName.trim(),
+        sku: npSku.trim() || null,
+        barcode: npBarcode1.trim() || null,
+        barcode_2: npBarcode2.trim() || null,
+        department: npDepartment.trim() || null,
+        category: npCategory.trim() || null,
+        supplier_id: npSupplierId || null,
+        unit: npBulk ? 'kg' : npUnit,
+        track_inventory: npTrackInventory,
+        bulk: npBulk,
+        prices_shared: npSharedPrices,
+        cost_price: costNum,
+        sale_price: saleNum,
+        tax_rate: npTaxMode === 'iva_16' ? 16 : 0,
+        ieps_rate: npTaxMode === 'ieps_8' ? 8 : 0,
+        image_url: npImageUrl.trim() || null,
+        favorite: npFavorite,
+        earn_points: npEarnPoints,
         active: true,
       };
       const { data, error: createErr } = await supabase.from('products').insert(payload).select('*').maybeSingle();
       if (createErr || !data) {
-        console.error('quick product create failed', createErr);
-        setError('No se pudo crear el producto.');
+        console.error('full product create failed', createErr);
+        setError('No se pudo guardar el nuevo producto.');
         return;
       }
       const created = data as Product;
+      if (currentBranch && (Number(npStockQty) > 0 || Number(npMinStock) > 0)) {
+        await supabase.from('product_stock').insert({
+          product_id: created.id,
+          branch_id: currentBranch.id,
+          quantity: Number(npStockQty) || 0,
+          min_stock: Number(npMinStock) || 0,
+        });
+      }
       setProducts((prev) => [created, ...prev]);
       const targetIdx = lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex;
       if (targetIdx === lineItems.length && lineItems.some((l) => l.product_id)) {
         setLineItems((prev) => [...prev, blankLine()]);
       }
       applyProductToLine(created, Math.min(targetIdx, lineItems.length));
-      setQuickCreateOpen(false);
+      setNewProductOpen(false);
       setLiveDropdownOpen(false);
     } finally {
-      setQuickSaving(false);
+      setNpSaving(false);
     }
   };
 
@@ -860,7 +891,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
     return (
       <div className="flex min-h-[calc(100vh-4rem)] flex-col bg-slate-100">
-        {/* Encabezado superior (sin azul: tono esmeralda/pizarra sobrio) */}
+        {/* Encabezado superior (sin azul) */}
         <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 px-4 py-2.5 text-white">
           <div className="flex items-center gap-3">
             <button
@@ -894,7 +925,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         </div>
 
         {/* Barra de captura: Búsqueda automática al escribir + Escáner + Nuevo producto + Folio + Fecha */}
-        <div className="grid gap-2 border-b-2 border-orange-400 bg-amber-50/70 px-4 py-3 md:grid-cols-12">
+        <div className="grid gap-2 border-b-2 border-orange-400 bg-amber-50/70 px-4 py-2.5 md:grid-cols-12">
           <div className="relative md:col-span-6">
             <div className="flex items-center rounded-lg border-2 border-emerald-700 bg-white px-2.5 py-1.5 shadow-xs">
               <SearchIcon size={16} className="mr-2 shrink-0 text-emerald-700" />
@@ -947,7 +978,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
               </button>
               <button
                 type="button"
-                onClick={() => openQuickCreate(captureQuery)}
+                onClick={() => openFullNewProductModal(captureQuery)}
                 className="ml-1.5 inline-flex items-center gap-1 rounded bg-orange-500 px-2.5 py-1 text-xs font-semibold text-white hover:bg-orange-600"
                 title="Nuevo producto"
               >
@@ -955,7 +986,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
               </button>
             </div>
 
-            {/* Resultados automáticos al escribir (sin lista desplegable de selección manual) */}
+            {/* Resultados automáticos al escribir */}
             {liveDropdownOpen && captureQuery.trim() && (
               <div className="absolute left-0 right-0 z-30 mt-1 max-h-72 overflow-y-auto rounded-xl border border-slate-300 bg-white shadow-xl">
                 {liveSearchProducts.length === 0 ? (
@@ -963,7 +994,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                     <span className="text-slate-600">Sin coincidencias para &ldquo;{captureQuery}&rdquo;</span>
                     <button
                       type="button"
-                      onClick={() => openQuickCreate(captureQuery)}
+                      onClick={() => openFullNewProductModal(captureQuery)}
                       className="inline-flex items-center gap-1 rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-600"
                     >
                       <Plus size={14} /> Nuevo producto
@@ -982,12 +1013,21 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                           }
                           applyProductToLine(p, Math.min(targetIdx, lineItems.length));
                         }}
-                        className="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm hover:bg-amber-50"
+                        className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm hover:bg-amber-50"
                       >
-                        <div>
-                          <div className="font-semibold text-slate-900">{p.name}</div>
-                          <div className="text-xs text-slate-500">
-                            {p.barcode || p.sku || 'Sin código'} · Venta: {formatCurrency(p.sale_price ?? 0)}
+                        <div className="flex items-center gap-3">
+                          {p.image_url ? (
+                            <img src={p.image_url} alt={p.name} className="h-10 w-10 rounded-lg border border-slate-200 object-cover" />
+                          ) : (
+                            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
+                              <ImageIcon size={16} />
+                            </div>
+                          )}
+                          <div>
+                            <div className="font-semibold text-slate-900">{p.name}</div>
+                            <div className="text-xs text-slate-500">
+                              {p.barcode || p.sku || 'Sin código'} · Venta: {formatCurrency(p.sale_price ?? 0)}
+                            </div>
                           </div>
                         </div>
                         <div className="text-right">
@@ -1030,49 +1070,59 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         </div>
 
         {error && (
-          <div className="mx-4 mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+          <div className="mx-4 mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
             {error}
           </div>
         )}
 
-        {/* Submódulo superior de captura / resultado de escaneo (diferenciado en tono cálido y separado por franja naranja) */}
-        <div className="mx-4 mt-3 rounded-xl border-2 border-orange-300 bg-amber-50/50 p-3.5 shadow-xs">
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b-2 border-orange-300 pb-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded bg-orange-500 px-2.5 py-0.5 text-xs font-bold text-white">
-                Captura #{activeLineIndex + 1}
-              </span>
-              <span className="text-sm font-bold text-slate-900">
-                {activeLine.product_name || 'Escanea o escribe un producto arriba'}
-              </span>
-              {activeLine.product_id && (
-                <span className={`inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-xs font-semibold shadow-2xs ${activeCmp.color}`}>
-                  {activeCmp.icon} {activeCmp.label}
-                </span>
+        {/* Submódulo superior MÁS GRANDE de captura / resultado de escaneo con foto y franja separadora */}
+        <div className="mx-4 mt-3 rounded-xl border-2 border-orange-300 bg-amber-50/60 p-4 shadow-xs">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3 border-b-2 border-orange-400 pb-3">
+            <div className="flex items-center gap-3">
+              {activeLine.image_url ? (
+                <img
+                  src={activeLine.image_url}
+                  alt={activeLine.product_name || 'Producto'}
+                  className="h-14 w-14 shrink-0 rounded-xl border-2 border-orange-300 bg-white object-cover shadow-2xs"
+                />
+              ) : (
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border-2 border-dashed border-orange-300 bg-white text-orange-400">
+                  <ImageIcon size={22} />
+                </div>
               )}
+
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded bg-orange-500 px-2.5 py-0.5 text-xs font-bold text-white">
+                    Captura #{activeLineIndex + 1}
+                  </span>
+                  <span className="text-base font-bold text-slate-900">
+                    {activeLine.product_name || 'Escanea o escribe un producto arriba'}
+                  </span>
+                  {activeLine.product_id && (
+                    <span className={`inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-xs font-semibold shadow-2xs ${activeCmp.color}`}>
+                      {activeCmp.icon} {activeCmp.label}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Captura cantidad, unidad o costo; presiona Enter en cantidad para pasar al siguiente renglón.
+                </p>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={addNextProductSlot}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-orange-600"
-              >
-                <Plus size={14} /> Agregar otro producto
-              </button>
-              <button
-                type="button"
-                onClick={() => addAndNext(activeLineIndex)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-orange-700"
-              >
-                <ArrowRight size={14} /> Siguiente producto
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => advanceToNextLineAfterSave(activeLineIndex)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-orange-500 px-3.5 py-2 text-xs font-bold text-white shadow-2xs hover:bg-orange-600"
+            >
+              <CheckCircle2 size={15} /> Guardar partida y continuar
+            </button>
           </div>
 
-          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
             <div>
-              <span className="mb-1 block text-[11px] font-semibold text-slate-600">Unidad compra</span>
+              <span className="mb-1 block text-xs font-semibold text-slate-700">Unidad compra</span>
               <Select
                 value={activeLine.purchase_unit}
                 onChange={(e) => updateLine(activeLineIndex, 'purchase_unit', e.target.value)}
@@ -1084,7 +1134,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             </div>
 
             <div>
-              <span className="mb-1 block text-[11px] font-semibold text-slate-600">Impuesto</span>
+              <span className="mb-1 block text-xs font-semibold text-slate-700">Impuesto</span>
               <Select
                 value={activeLine.tax_type}
                 onChange={(e) => updateLine(activeLineIndex, 'tax_type', e.target.value)}
@@ -1099,7 +1149,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             {activeLine.purchase_unit === 'caja' ? (
               <>
                 <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">Cajas</span>
+                  <span className="mb-1 block text-xs font-semibold text-slate-700">Cajas</span>
                   <Input
                     type="number"
                     min="0"
@@ -1108,7 +1158,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   />
                 </div>
                 <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">Piezas / caja</span>
+                  <span className="mb-1 block text-xs font-semibold text-slate-700">Piezas / caja</span>
                   <Input
                     type="number"
                     min="1"
@@ -1117,7 +1167,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   />
                 </div>
                 <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">Precio por caja</span>
+                  <span className="mb-1 block text-xs font-semibold text-slate-700">Precio por caja</span>
                   <Input
                     type="number"
                     step="0.01"
@@ -1130,7 +1180,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             ) : (
               <>
                 <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">Cantidad</span>
+                  <span className="mb-1 block text-xs font-semibold text-slate-700">Cantidad</span>
                   <Input
                     ref={(el) => { lineInputRefs.current[activeLineIndex] = el; }}
                     type="number"
@@ -1141,13 +1191,13 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
-                        addAndNext(activeLineIndex);
+                        advanceToNextLineAfterSave(activeLineIndex);
                       }
                     }}
                   />
                 </div>
                 <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">Costo unitario</span>
+                  <span className="mb-1 block text-xs font-semibold text-slate-700">Costo unitario</span>
                   <Input
                     type="number"
                     step="0.01"
@@ -1157,7 +1207,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   />
                 </div>
                 <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">Costo s/impuesto</span>
+                  <span className="mb-1 block text-xs font-semibold text-slate-700">Costo s/impuesto</span>
                   <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700">
                     {formatCurrency(activeCalc.before)}
                   </div>
@@ -1166,7 +1216,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             )}
 
             <div>
-              <span className="mb-1 block text-[11px] font-semibold text-slate-600">
+              <span className="mb-1 block text-xs font-semibold text-slate-700">
                 Importe ({activeCalc.pieces} pzas)
               </span>
               <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800">
@@ -1179,7 +1229,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         {/* Franja divisoria clara entre captura y lista */}
         <div className="mx-4 mt-3 flex items-center gap-3">
           <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
-            Lista de productos en compra
+            Partidas capturadas
           </span>
           <div className="h-0.5 flex-1 bg-orange-400" />
           <span className="text-xs font-semibold text-slate-500">
@@ -1187,67 +1237,75 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </span>
         </div>
 
-        {/* Tabla principal de partidas a pantalla completa */}
-        <div className="mx-4 mb-3 mt-2 flex-1 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                <tr>
-                  <th className="px-4 py-3">Cantidad</th>
-                  <th className="px-4 py-3">U. Compra / Factor</th>
-                  <th className="px-4 py-3">Producto</th>
-                  <th className="px-4 py-3 text-right">Costo Sin Impuesto</th>
-                  <th className="px-4 py-3 text-right">Importe Total</th>
-                  <th className="px-4 py-3 text-right">Acción</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {lineItems.map((line, idx) => {
-                  const calc = calculateLine(line);
-                  const isSelectedRow = activeLineIndex === idx;
-                  const unitFactorLabel = line.purchase_unit === 'caja'
-                    ? `CAJA (${line.pieces_per_box})`
-                    : line.purchase_unit === 'granel'
-                      ? 'KILO / GRANEL'
-                      : 'PZA';
+        {/* Tabla de partidas compacta (más pequeña para dar prioridad a la captura superior) */}
+        <div className="mx-4 mb-3 mt-2 max-h-44 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+          <table className="w-full text-left text-xs">
+            <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+              <tr>
+                <th className="px-3 py-2">Foto</th>
+                <th className="px-3 py-2">Cantidad</th>
+                <th className="px-3 py-2">U. Compra / Factor</th>
+                <th className="px-3 py-2">Producto</th>
+                <th className="px-3 py-2 text-right">Costo s/Imp.</th>
+                <th className="px-3 py-2 text-right">Importe Total</th>
+                <th className="px-3 py-2 text-right">Acción</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {lineItems.map((line, idx) => {
+                const calc = calculateLine(line);
+                const isSelectedRow = activeLineIndex === idx;
+                const unitFactorLabel = line.purchase_unit === 'caja'
+                  ? `CAJA (${line.pieces_per_box})`
+                  : line.purchase_unit === 'granel'
+                    ? 'KILO / GRANEL'
+                    : 'PZA';
 
-                  return (
-                    <tr
-                      key={idx}
-                      onClick={() => setActiveLineIndex(idx)}
-                      className={`cursor-pointer transition-colors ${isSelectedRow ? 'bg-amber-50/80' : 'hover:bg-slate-50'}`}
-                    >
-                      <td className="px-4 py-2.5 font-semibold text-slate-800">
-                        {calc.pieces.toFixed(4)}
-                      </td>
-                      <td className="px-4 py-2.5 text-xs font-medium text-slate-600">
-                        {unitFactorLabel}
-                      </td>
-                      <td className="px-4 py-2.5 font-medium text-slate-900">
-                        {line.product_name || <span className="italic text-slate-400">Listo para escanear o escribir...</span>}
-                      </td>
-                      <td className="px-4 py-2.5 text-right text-slate-700">
-                        {formatCurrency(calc.before)}
-                      </td>
-                      <td className="px-4 py-2.5 text-right font-bold text-slate-900">
-                        {formatCurrency(calc.afterTotal)}
-                      </td>
-                      <td className="px-4 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          onClick={() => removeLine(idx)}
-                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                          title="Quitar renglón"
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                return (
+                  <tr
+                    key={idx}
+                    onClick={() => setActiveLineIndex(idx)}
+                    className={`cursor-pointer transition-colors ${isSelectedRow ? 'bg-amber-50/80' : 'hover:bg-slate-50'}`}
+                  >
+                    <td className="px-3 py-1.5">
+                      {line.image_url ? (
+                        <img src={line.image_url} alt={line.product_name || 'Prod'} className="h-7 w-7 rounded border border-slate-200 object-cover" />
+                      ) : (
+                        <div className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-slate-100 text-slate-400">
+                          <ImageIcon size={13} />
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-1.5 font-semibold text-slate-800">
+                      {calc.pieces.toFixed(4)}
+                    </td>
+                    <td className="px-3 py-1.5 font-medium text-slate-600">
+                      {unitFactorLabel}
+                    </td>
+                    <td className="px-3 py-1.5 font-medium text-slate-900">
+                      {line.product_name || <span className="italic text-slate-400">Listo para escanear o escribir...</span>}
+                    </td>
+                    <td className="px-3 py-1.5 text-right text-slate-700">
+                      {formatCurrency(calc.before)}
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-bold text-slate-900">
+                      {formatCurrency(calc.afterTotal)}
+                    </td>
+                    <td className="px-3 py-1.5 text-right" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => removeLine(idx)}
+                        className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                        title="Quitar renglón"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
 
         {/* Paso de cobro / caja al presionar SIGUIENTE en compras */}
@@ -1270,8 +1328,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </div>
         )}
 
-        {/* Barra inferior fija */}
-        <div className="sticky bottom-0 z-10 border-t border-slate-200 bg-white px-4 py-2.5">
+        {/* Barra inferior fija con botón grande de confirmar estilo SICAR */}
+        <div className="sticky bottom-0 z-10 border-t border-slate-200 bg-white px-4 py-3">
           <div className="mb-2 flex items-center justify-between text-xs font-bold">
             <span className="text-emerald-700">MANTENER MARGEN DE UTILIDAD</span>
             <span className="text-slate-700">
@@ -1279,7 +1337,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <Button type="button" variant="secondary" onClick={closeModal}>
               Cancelar
             </Button>
@@ -1290,10 +1348,15 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   <Button type="button" variant="secondary" onClick={() => setShowCheckoutStep(false)}>
                     Volver a partidas
                   </Button>
-                  <Button type="button" onClick={() => void save()} disabled={saving}>
-                    {saving && <Loader2 size={15} className="animate-spin" />}
-                    Confirmar y guardar ({totalPartidas}) {formatCurrency(totals.after)} MXN
-                  </Button>
+                  <button
+                    type="button"
+                    onClick={() => void save()}
+                    disabled={saving}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-3.5 text-base font-extrabold tracking-wide text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 sm:w-auto sm:min-w-[380px]"
+                  >
+                    {saving && <Loader2 size={18} className="animate-spin" />}
+                    CONFIRMAR Y GUARDAR ({totalPartidas}) {formatCurrency(totals.after)} MXN
+                  </button>
                 </>
               ) : (
                 <button
@@ -1306,9 +1369,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                     }
                   }}
                   disabled={saving}
-                  className="w-full rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-bold tracking-wide text-white hover:bg-emerald-700 disabled:opacity-50 sm:w-auto sm:min-w-[320px]"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-3.5 text-base font-extrabold tracking-wide text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 sm:w-auto sm:min-w-[380px]"
                 >
-                  {saving ? 'GUARDANDO...' : `SIGUIENTE (${totalPartidas}) ${formatCurrency(totals.after)} MXN`}
+                  {saving ? 'GUARDANDO...' : `CONFIRMAR COMPRA (${totalPartidas}) · ${formatCurrency(totals.after)} MXN`}
                 </button>
               )}
             </div>
@@ -1346,45 +1409,197 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </div>
         </Modal>
 
-        {/* Alta rápida de producto cuando no existe */}
-        <Modal open={quickCreateOpen} onClose={() => setQuickCreateOpen(false)} title="Nuevo producto">
-          <div className="space-y-3 text-sm">
-            <Field label="Clave / Código de barras">
-              <Input value={quickCode} onChange={(e) => setQuickCode(e.target.value)} placeholder="Código o clave" />
-            </Field>
-            <Field label="Nombre de producto *">
-              <Input value={quickName} onChange={(e) => setQuickName(e.target.value)} placeholder="Nombre del producto" />
-            </Field>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Costo de producto">
-                <Input type="number" step="0.01" value={quickCost} onChange={(e) => setQuickCost(e.target.value)} />
-              </Field>
-              <Field label="Precio de venta">
-                <Input type="number" step="0.01" value={quickPrice} onChange={(e) => setQuickPrice(e.target.value)} />
-              </Field>
+        {/* Pantalla completa/modal "Nuevo producto" idéntica a la del módulo de Productos */}
+        <Modal open={newProductOpen} onClose={() => setNewProductOpen(false)} title="Nuevo producto">
+          <div className="max-h-[75vh] space-y-5 overflow-y-auto pr-1 text-sm">
+            <div>
+              <h4 className="mb-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Información general
+              </h4>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Nombre *">
+                  <Input value={npName} onChange={(e) => setNpName(e.target.value)} placeholder="Nombre del producto" />
+                </Field>
+                <Field label="SKU / Clave">
+                  <Input value={npSku} onChange={(e) => setNpSku(e.target.value)} placeholder="Clave o SKU" />
+                </Field>
+                <Field label="Código de barras 1">
+                  <Input value={npBarcode1} onChange={(e) => setNpBarcode1(e.target.value)} placeholder="Código de barras" />
+                </Field>
+                <Field label="Código de barras 2">
+                  <Input value={npBarcode2} onChange={(e) => setNpBarcode2(e.target.value)} placeholder="Opcional" />
+                </Field>
+                <Field label="Departamento">
+                  <Select value={npDepartment} onChange={(e) => setNpDepartment(e.target.value)}>
+                    <option value="">Sin departamento</option>
+                    {departments.map((d) => <option key={d} value={d}>{d}</option>)}
+                  </Select>
+                </Field>
+                <Field label="Categoría">
+                  <Select value={npCategory} onChange={(e) => setNpCategory(e.target.value)}>
+                    <option value="">Sin categoría</option>
+                    {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+                  </Select>
+                </Field>
+                <Field label="Proveedor">
+                  <Select value={npSupplierId} onChange={(e) => setNpSupplierId(e.target.value)}>
+                    <option value="">Sin proveedor</option>
+                    {suppliers.map((s) => <option key={s.id} value={s.id}>{s.commercial_name || s.name}</option>)}
+                  </Select>
+                </Field>
+                <Field label="Unidad de venta">
+                  <Select value={npUnit} onChange={(e) => setNpUnit(e.target.value)}>
+                    <option value="pieza">pieza</option>
+                    <option value="caja">caja</option>
+                    <option value="kg">kg</option>
+                    <option value="litro">litro</option>
+                  </Select>
+                </Field>
+                <Field label="Control de inventario">
+                  <Select
+                    value={npTrackInventory ? 'si' : 'no'}
+                    onChange={(e) => setNpTrackInventory(e.target.value === 'si')}
+                  >
+                    <option value="si">Sí, llevar inventario</option>
+                    <option value="no">No llevar inventario</option>
+                  </Select>
+                </Field>
+              </div>
+              <label className="mt-3 flex items-center gap-2 text-xs font-medium text-slate-700">
+                <input type="checkbox" checked={npBulk} onChange={(e) => setNpBulk(e.target.checked)} />
+                Venta a granel (Solicitar peso o importe al vender)
+              </label>
             </div>
+
+            <div>
+              <h4 className="mb-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Precio e impuestos
+              </h4>
+              <label className="mb-3 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs font-medium text-slate-800">
+                <input type="checkbox" checked={npSharedPrices} onChange={(e) => setNpSharedPrices(e.target.checked)} />
+                Precio compartido en todas las sucursales
+              </label>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Precio de costo">
+                  <Input type="number" step="0.01" value={npCost} onChange={(e) => setNpCost(e.target.value)} />
+                </Field>
+                <Field label="Precio de venta">
+                  <Input type="number" step="0.01" value={npSalePrice} onChange={(e) => setNpSalePrice(e.target.value)} />
+                </Field>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {(['iva_16', 'ieps_8', 'sin_impuesto'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setNpTaxMode(mode)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-bold ${npTaxMode === mode ? 'bg-emerald-600 text-white' : 'border border-slate-200 bg-white text-slate-700'}`}
+                  >
+                    {mode === 'iva_16' ? 'IVA 16%' : mode === 'ieps_8' ? 'IEPS 8%' : 'Sin impuesto'}
+                  </button>
+                ))}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-semibold text-slate-600">Calcular precio por ganancia</span>
+                <button
+                  type="button"
+                  onClick={() => setNpMarginMode('porcentaje')}
+                  className={`rounded px-2.5 py-1 font-semibold ${npMarginMode === 'porcentaje' ? 'bg-slate-800 text-white' : 'border border-slate-200 bg-white text-slate-700'}`}
+                >
+                  Por porcentaje
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNpMarginMode('manual')}
+                  className={`rounded px-2.5 py-1 font-semibold ${npMarginMode === 'manual' ? 'bg-emerald-600 text-white' : 'border border-slate-200 bg-white text-slate-700'}`}
+                >
+                  Manual
+                </button>
+                {npMarginMode === 'porcentaje' && (
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={npMarginPct}
+                    onChange={(e) => {
+                      const pct = e.target.value;
+                      setNpMarginPct(pct);
+                      const c = Number(npCost) || 0;
+                      const m = Number(pct) || 0;
+                      if (c > 0) setNpSalePrice((c * (1 + m / 100)).toFixed(2));
+                    }}
+                    className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
+                    placeholder="% margen"
+                  />
+                )}
+                <span className="text-slate-500">Margen real: <strong>{computedMarginPct}%</strong></span>
+              </div>
+            </div>
+
+            <div>
+              <h4 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Foto del producto
+              </h4>
+              <div className="flex flex-wrap items-center gap-3">
+                {npImageUrl ? (
+                  <img src={npImageUrl} alt="Vista previa" className="h-14 w-14 rounded-lg border border-slate-200 object-cover" />
+                ) : (
+                  <div className="flex h-14 w-14 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
+                    <ImageIcon size={20} />
+                  </div>
+                )}
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                  Subir foto
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => handlePhotoFileChange(e.target.files?.[0])}
+                  />
+                </label>
+                <Input
+                  value={npImageUrl}
+                  onChange={(e) => setNpImageUrl(e.target.value)}
+                  placeholder="O pega una URL: https://..."
+                  className="flex-1"
+                />
+              </div>
+            </div>
+
+            <div>
+              <h4 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Inventario por sucursal ({currentBranch?.name || 'Sucursal actual'})
+              </h4>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Cantidad inicial">
+                  <Input type="number" step="0.01" value={npStockQty} onChange={(e) => setNpStockQty(e.target.value)} />
+                </Field>
+                <Field label="Stock mínimo">
+                  <Input type="number" step="0.01" value={npMinStock} onChange={(e) => setNpMinStock(e.target.value)} />
+                </Field>
+              </div>
+            </div>
+
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Impuestos">
-                <Select value={quickTax} onChange={(e) => setQuickTax(e.target.value as TaxType)}>
-                  <option value="sin_impuesto">Sin impuesto</option>
-                  <option value="iva_16">IVA 16%</option>
-                  <option value="ieps_8">IEPS 8%</option>
-                  <option value="iva_16_ieps_8">IVA 16% + IEPS 8%</option>
+              <Field label="Producto favorito (aparece arriba en POS)">
+                <Select value={npFavorite ? 'si' : 'no'} onChange={(e) => setNpFavorite(e.target.value === 'si')}>
+                  <option value="no">No</option>
+                  <option value="si">Sí</option>
                 </Select>
               </Field>
-              <Field label="Venta / compra a granel">
-                <label className="mt-2 flex items-center gap-2 text-xs font-medium text-slate-700">
-                  <input type="checkbox" checked={quickBulk} onChange={(e) => setQuickBulk(e.target.checked)} />
-                  Se permite venta/compra a Granel
-                </label>
+              <Field label="Acumula puntos (monedero)">
+                <Select value={npEarnPoints ? 'si' : 'no'} onChange={(e) => setNpEarnPoints(e.target.value === 'si')}>
+                  <option value="si">Sí, acumula 1% en el monedero del cliente</option>
+                  <option value="no">No acumula puntos</option>
+                </Select>
               </Field>
             </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="secondary" onClick={() => setQuickCreateOpen(false)}>
-                Regresar
+
+            <div className="sticky bottom-0 flex justify-end gap-2 border-t border-slate-200 bg-white pt-3">
+              <Button type="button" variant="secondary" onClick={() => setNewProductOpen(false)}>
+                Cancelar
               </Button>
-              <Button type="button" onClick={() => void handleQuickCreateProduct()} disabled={quickSaving || !quickName.trim()}>
-                {quickSaving && <Loader2 size={14} className="animate-spin" />} Guardar producto
+              <Button type="button" onClick={() => void handleCreateFullProduct()} disabled={npSaving || !npName.trim()}>
+                {npSaving && <Loader2 size={14} className="animate-spin" />} Guardar
               </Button>
             </div>
           </div>
