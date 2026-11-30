@@ -907,12 +907,12 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
   const applyProductToLine = (product: Product, lineIndex: number) => {
     setLineItems((prev) => {
-      const targetBase = prev[lineIndex] ?? blankLine();
+      const targetBase = prev[lineIndex] && prev[lineIndex].product_id === product.id
+        ? prev[lineIndex]
+        : blankLine();
       const newEntry = buildLineFromProduct(product, targetBase);
-      const remaining = prev
-        .filter((_, i) => i !== lineIndex)
-        .filter((l) => Boolean(l.product_id));
-      return [newEntry, ...remaining];
+      const existingProducts = prev.filter((l, idx) => Boolean(l.product_id) && idx !== lineIndex);
+      return [newEntry, ...existingProducts];
     });
     setActiveLineIndex(0);
     setCaptureQuery('');
@@ -949,12 +949,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
   const handleScan = async (code: string) => {
     if (!code.trim()) return;
-    const targetIdx = scannerLineIndex !== null
-      ? scannerLineIndex
-      : (lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex);
     const product = await findProductByCode(code);
     if (product) {
-      applyProductToLine(product, 0);
+      applyProductToLine(product, -1);
     }
     setScannerOpen(false);
     setScannerLineIndex(null);
@@ -962,17 +959,13 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
   const handleCaptureSearchSubmit = async () => {
     const raw = captureQuery.trim();
-    const targetIdx = lineItems[activeLineIndex]?.product_id ? lineItems.length : activeLineIndex;
     if (!raw) {
       setLiveDropdownOpen(true);
       return;
     }
     const exactProduct = await findProductByCode(raw);
     if (exactProduct) {
-      if (targetIdx === lineItems.length && lineItems.some((l) => l.product_id)) {
-        setLineItems((prev) => [...prev, blankLine()]);
-      }
-      applyProductToLine(exactProduct, Math.min(targetIdx, lineItems.length));
+      applyProductToLine(exactProduct, -1);
       return;
     }
     setLiveDropdownOpen(true);
@@ -2313,7 +2306,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                         key={p.id}
                         type="button"
                         onClick={() => {
-                          applyProductToLine(p, 0);
+                          applyProductToLine(p, -1);
                         }}
                         className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm hover:bg-amber-50"
                       >
