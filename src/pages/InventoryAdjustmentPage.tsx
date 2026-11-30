@@ -14,7 +14,7 @@ import CategoryCountPanel, { type CategoryCountView } from '@/components/invento
 import CategoryScopePicker, { type CountScope } from '@/components/inventory/CategoryScopePicker';
 import LocationStageHub from '@/components/inventory/LocationStageHub';
 import AutoCountView from '@/components/inventory/AutoCountView';
-import { AlertTriangle, CheckCircle2, Filter, ShieldAlert, ShieldCheck, SkipForward, XCircle, ScanLine, Layers, RotateCcw, ShoppingCart, Zap } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Filter, ShieldAlert, ShieldCheck, SkipForward, XCircle, ScanLine, Layers, RotateCcw, Zap, Camera, Keyboard, ArrowRight } from 'lucide-react';
 
 interface InventorySession {
   id: string;
@@ -48,6 +48,7 @@ interface FunctionResponse {
 }
 
 type InventoryMode = 'scan' | 'category';
+type ScanInputMethod = 'camera' | 'reader';
 
 async function loadActiveProducts(): Promise<Product[]> {
   const products: Product[] = [];
@@ -86,6 +87,8 @@ export default function InventoryAdjustmentPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [mode, setMode] = useState<InventoryMode | null>(null);
+  const [scanInputMethod, setScanInputMethod] = useState<ScanInputMethod | null>(null);
+  const [scanOrder, setScanOrder] = useState<string[]>([]);
   const [search, setSearch] = useState('');
   const [filterCat, setFilterCat] = useState('');
   const [categoryView, setCategoryView] = useState<CategoryCountView>('list');
@@ -111,6 +114,7 @@ export default function InventoryAdjustmentPage() {
   const [scannedProduct, setScannedProduct] = useState<Product | null>(null);
   const [scanInput, setScanInput] = useState('');
   const scanRef = useRef<HTMLInputElement | null>(null);
+  const qtyInputRef = useRef<HTMLInputElement | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
 
   const selectedBranchId = filterBranch || currentBranch?.id || '';
@@ -177,8 +181,6 @@ export default function InventoryAdjustmentPage() {
     return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
   };
 
-  const draftStorageKey = useCallback((sessionId: string) => `inv_draft_${sessionId}`, []);
-
   const hydrateSessionState = useCallback((session: InventorySession, rows: InventoryCount[]) => {
     setInventorySession(session);
     setInventoryCounts(rows);
@@ -186,20 +188,33 @@ export default function InventoryAdjustmentPage() {
       rows.filter((row) => row.physical != null).map((row) => [row.product_id, String(row.physical)]),
     );
     let mergedCounts = dbCounts;
+    let restoredOrder: string[] = [];
     try {
       const rawDraft = window.localStorage.getItem(`inv_draft_${session.id}`);
       if (rawDraft) {
-        const parsed = JSON.parse(rawDraft) as { counts?: Record<string, string>; mode?: InventoryMode | null };
+        const parsed = JSON.parse(rawDraft) as { counts?: Record<string, string>; mode?: InventoryMode | null; scanOrder?: string[]; scanInputMethod?: ScanInputMethod | null };
         if (parsed.counts && typeof parsed.counts === 'object') {
           mergedCounts = { ...dbCounts, ...parsed.counts };
         }
         if (parsed.mode) {
           setMode((prev) => prev ?? parsed.mode ?? 'scan');
         }
+        if (Array.isArray(parsed.scanOrder)) {
+          restoredOrder = parsed.scanOrder;
+        }
+        if (parsed.scanInputMethod) {
+          setScanInputMethod((prev) => prev ?? parsed.scanInputMethod ?? null);
+        }
       }
     } catch {
       // ignore storage errors
     }
+    const countedFromDb = rows
+      .filter((row) => row.physical != null && row.counted_at)
+      .sort((a, b) => new Date(b.counted_at!).getTime() - new Date(a.counted_at!).getTime())
+      .map((row) => row.product_id);
+    const combinedOrder = Array.from(new Set([...restoredOrder, ...countedFromDb, ...Object.keys(mergedCounts).filter((id) => mergedCounts[id]?.trim() !== '')]));
+    setScanOrder(combinedOrder);
     setCounts(mergedCounts);
     setElapsedSeconds(Math.max(0, Math.floor((Date.now() - new Date(session.started_at).getTime()) / 1000)));
     setTimerRunning(session.status !== 'closed');
@@ -210,12 +225,12 @@ export default function InventoryAdjustmentPage() {
     try {
       window.localStorage.setItem(
         `inv_draft_${inventorySession.id}`,
-        JSON.stringify({ counts, mode }),
+        JSON.stringify({ counts, mode, scanOrder, scanInputMethod }),
       );
     } catch {
       // ignore storage errors
     }
-  }, [inventorySession?.id, inventorySession?.status, counts, mode]);
+  }, [inventorySession?.id, inventorySession?.status, counts, mode, scanOrder, scanInputMethod]);
 
   useEffect(() => {
     if (!selectedBranchId || products.length === 0) return;
@@ -287,6 +302,8 @@ export default function InventoryAdjustmentPage() {
       try { window.localStorage.removeItem(`inv_draft_${inventorySession.id}`); } catch { /* ignore */ }
     }
     setMode(null);
+    setScanInputMethod(null);
+    setScanOrder([]);
     setInventorySession(null);
     setTimerRunning(false);
     setElapsedSeconds(0);
@@ -303,7 +320,7 @@ export default function InventoryAdjustmentPage() {
     setScannedProduct(null);
     setScanInput('');
     setError(null);
-  }, []);
+  }, [inventorySession?.id]);
 
   const selectMode = (selected: InventoryMode) => {
     setError(null);
@@ -314,11 +331,27 @@ export default function InventoryAdjustmentPage() {
   const confirmStartInventory = () => {
     if (!pendingMode) return;
     setMode(pendingMode);
+    if (pendingMode === 'scan') {
+      setScanInputMethod(null);
+      setScanOrder([]);
+    }
     setCounts({});
     setScannedProduct(null);
     setScanInput('');
     setStartConfirmOpen(false);
     void startInventory();
+  };
+
+  const chooseScanMethod = (method: ScanInputMethod) => {
+    setScanInputMethod(method);
+    setScannedProduct(null);
+    setScanInput('');
+    setError(null);
+    if (method === 'camera') {
+      setScannerOpen(true);
+    } else {
+      window.setTimeout(() => scanRef.current?.focus(), 60);
+    }
   };
 
   const countMap = useMemo(() => new Map(inventoryCounts.map((row) => [row.product_id, row])), [inventoryCounts]);
@@ -337,17 +370,44 @@ export default function InventoryAdjustmentPage() {
 
   const activeLocationId = scope === 'location' && activeStage && activeStage !== UNASSIGNED_STAGE ? activeStage : undefined;
 
+  const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+
   const scannedListProducts = useMemo(() => {
     if (mode !== 'scan') return [];
-    const ids = new Set<string>();
+    const seen = new Set<string>();
+    const ordered: Product[] = [];
+    for (const id of scanOrder) {
+      if (seen.has(id)) continue;
+      const val = counts[id];
+      const row = countMap.get(id);
+      if ((val != null && val.trim() !== '') || row?.physical != null) {
+        const prod = productById.get(id);
+        if (prod) {
+          seen.add(id);
+          ordered.push(prod);
+        }
+      }
+    }
     for (const [id, val] of Object.entries(counts)) {
-      if (val != null && val.trim() !== '') ids.add(id);
+      if (!seen.has(id) && val != null && val.trim() !== '') {
+        const prod = productById.get(id);
+        if (prod) {
+          seen.add(id);
+          ordered.push(prod);
+        }
+      }
     }
     for (const row of inventoryCounts) {
-      if (row.physical != null) ids.add(row.product_id);
+      if (!seen.has(row.product_id) && row.physical != null) {
+        const prod = productById.get(row.product_id);
+        if (prod) {
+          seen.add(row.product_id);
+          ordered.push(prod);
+        }
+      }
     }
-    return products.filter((product) => ids.has(product.id));
-  }, [mode, counts, inventoryCounts, products]);
+    return ordered;
+  }, [mode, scanOrder, counts, countMap, inventoryCounts, productById]);
 
   const filtered = useMemo(() => {
     if (mode === 'scan') {
@@ -439,6 +499,7 @@ export default function InventoryAdjustmentPage() {
         for (const id of resetIds) delete next[id];
         return next;
       });
+      setScanOrder((prev) => prev.filter((id) => !resetIds.has(id)));
       setInventoryCounts((previous) => previous.map((row) => (resetIds.has(row.product_id) ? { ...row, physical: null, difference: null, counted_at: null, affected_by_operation: false, affected_quantity: 0, last_operation_at: null } : row)));
       setRecountAffected(false);
       setValidation({ status: 'idle' });
@@ -473,6 +534,7 @@ export default function InventoryAdjustmentPage() {
         setError(response?.error ?? 'No se pudo guardar el conteo.');
         return false;
       }
+      setScanOrder((prev) => [productId, ...prev.filter((id) => id !== productId)]);
       showToast('Conteo guardado');
       setValidation((previous) => (previous.status === 'ready' ? { status: 'idle' } : previous));
       return true;
@@ -482,27 +544,43 @@ export default function InventoryAdjustmentPage() {
     }
   };
 
-  const handleScanAndNext = async (openCamAfter = false) => {
-    if (scannedProduct) {
-      const rawVal = (counts[scannedProduct.id] ?? '').trim();
-      if (rawVal !== '') {
-        await savePhysical(scannedProduct.id, rawVal);
-        setInventoryCounts((previous) =>
-          previous.map((row) =>
-            row.product_id === scannedProduct.id
-              ? { ...row, physical: Number(rawVal), difference: Number(rawVal) - getTheoretical(scannedProduct.id), counted_at: new Date().toISOString() }
-              : row,
-          ),
-        );
-      }
+  const handleSingleNext = async () => {
+    if (!scannedProduct || saving) return;
+    const rawVal = (counts[scannedProduct.id] ?? '').trim();
+    if (rawVal === '') {
+      setError('Escribe la cantidad física antes de pasar a Siguiente.');
+      qtyInputRef.current?.focus();
+      return;
     }
-    setScannedProduct(null);
-    setScanInput('');
+    const parsed = Number(rawVal);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setError('La cantidad física debe ser un número válido.');
+      qtyInputRef.current?.focus();
+      return;
+    }
+
+    setSaving(true);
     setError(null);
-    if (openCamAfter) {
-      setScannerOpen(true);
-    } else {
-      window.setTimeout(() => scanRef.current?.focus(), 0);
+    const currentProd = scannedProduct;
+    try {
+      await savePhysical(currentProd.id, rawVal);
+      setScanOrder((prev) => [currentProd.id, ...prev.filter((id) => id !== currentProd.id)]);
+      setInventoryCounts((previous) =>
+        previous.map((row) =>
+          row.product_id === currentProd.id
+            ? { ...row, physical: parsed, difference: parsed - getTheoretical(currentProd.id), counted_at: new Date().toISOString() }
+            : row,
+        ),
+      );
+      setScannedProduct(null);
+      setScanInput('');
+      if (scanInputMethod === 'camera') {
+        setScannerOpen(true);
+      } else {
+        window.setTimeout(() => scanRef.current?.focus(), 60);
+      }
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -516,6 +594,7 @@ export default function InventoryAdjustmentPage() {
     );
     if (found) {
       setScannedProduct(found);
+      setScanOrder((prev) => [found.id, ...prev.filter((id) => id !== found.id)]);
       setCounts((prev) => {
         if (prev[found.id] != null && prev[found.id].trim() !== '') return prev;
         const existingRow = countMap.get(found.id);
@@ -523,16 +602,19 @@ export default function InventoryAdjustmentPage() {
       });
       setScanInput('');
       setError(null);
-      showToast(`Producto encontrado: ${found.name}`);
+      window.setTimeout(() => qtyInputRef.current?.focus(), 80);
     } else {
       setScannedProduct(null);
       setScanInput('');
       setError('Este producto no existe');
       showToast('Este producto no existe');
-      window.setTimeout(() => scanRef.current?.focus(), 0);
+      if (scanInputMethod === 'camera') {
+        setScannerOpen(true);
+      } else {
+        window.setTimeout(() => scanRef.current?.focus(), 60);
+      }
     }
   };
-
 
   const recordInventoryNotification = () => {
     const countedRows = inventoryCounts.filter((row) => isCounted(row.product_id));
@@ -764,7 +846,6 @@ export default function InventoryAdjustmentPage() {
     }
   };
 
-  // Location hub between saved locations
   if (mode === 'category' && filterCat && scope === 'location' && !inventorySession) {
     return (
       <LocationStageHub
@@ -778,7 +859,6 @@ export default function InventoryAdjustmentPage() {
     );
   }
 
-  // Method selection screen
   if (!mode || !inventorySession) {
     return (
       <div className="device-page p-3 sm:p-6">
@@ -798,7 +878,6 @@ export default function InventoryAdjustmentPage() {
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {/* Scan mode */}
           <div className="group flex flex-col items-center rounded-2xl border-2 border-slate-200 bg-white p-8 text-center transition hover:border-blue-400 hover:shadow-lg">
             <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-blue-50 text-blue-600 transition group-hover:bg-blue-100">
               <ScanLine size={32} />
@@ -808,7 +887,6 @@ export default function InventoryAdjustmentPage() {
             <Button className="mt-4 w-full" onClick={() => selectMode('scan')} disabled={starting}>Iniciar conteo</Button>
           </div>
 
-          {/* Category mode */}
           <div className="flex flex-col items-center rounded-2xl border-2 border-slate-200 bg-white p-8 text-center transition hover:border-amber-400 hover:shadow-lg">
             <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-amber-50 text-amber-600">
               <Layers size={32} />
@@ -838,12 +916,11 @@ export default function InventoryAdjustmentPage() {
     );
   }
 
-  // Counting screen
   return (
-    <div className="device-page p-3 sm:p-6">
-      <div className="mb-4 flex items-center justify-between rounded-xl border border-blue-100 bg-blue-50 px-4 py-3">
-        <div className="flex items-center gap-2 text-sm font-medium text-blue-800"><span className="h-2.5 w-2.5 animate-pulse rounded-full bg-blue-600" /> Tiempo transcurrido</div>
-        <div className="font-mono text-xl font-bold tracking-wider text-blue-900">{formatElapsed(elapsedSeconds)}</div>
+    <div className="device-page p-2 sm:p-6 pb-36">
+      <div className="mb-3 flex items-center justify-between rounded-xl border border-blue-100 bg-blue-50 px-3 py-2">
+        <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-blue-800"><span className="h-2.5 w-2.5 animate-pulse rounded-full bg-blue-600" /> Tiempo transcurrido</div>
+        <div className="font-mono text-base sm:text-xl font-bold tracking-wider text-blue-900">{formatElapsed(elapsedSeconds)}</div>
       </div>
       <Modal open={recountPrompt !== null} onClose={() => setRecountPrompt(null)} title="Productos afectados por venta" size="sm">
         <div className="space-y-4">
@@ -858,7 +935,7 @@ export default function InventoryAdjustmentPage() {
 
       <PageHeader
         title="Ajuste de Inventario"
-        subtitle={`${selectedBranch?.name ?? ''} · ${mode === 'scan' ? 'Escaneo' : filterCat ? `Categoría: ${categories.find((c) => c.id === filterCat)?.name ?? ''}` : 'Por categoría'}`}
+        subtitle={`${selectedBranch?.name ?? ''} · ${mode === 'scan' ? `Escaneo${scanInputMethod ? ` (${scanInputMethod === 'camera' ? 'Cámara' : 'Lector'})` : ''}` : filterCat ? `Categoría: ${categories.find((c) => c.id === filterCat)?.name ?? ''}` : 'Por categoría'}`}
         actions={
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="secondary" onClick={exitInventory}><RotateCcw size={16} /> Cambiar método</Button>
@@ -874,20 +951,20 @@ export default function InventoryAdjustmentPage() {
         }
       />
 
-      {error && <div className="mb-4 flex items-start gap-2 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-sm text-red-700"><AlertTriangle size={18} className="mt-0.5 flex-shrink-0 text-red-600" /><span>{error}</span></div>}
+      {error && <div className="mb-3 flex items-start gap-2 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-sm text-red-700"><AlertTriangle size={18} className="mt-0.5 flex-shrink-0 text-red-600" /><span>{error}</span></div>}
 
       {validation.status === 'recount' && (
-        <div className="mb-4 flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-800"><AlertTriangle size={18} className="mt-0.5 flex-shrink-0 text-blue-600" /><span>Hay {validation.count} producto(s) afectados por venta durante el conteo. Vuelve a contar solo esos productos y, al terminar, presiona "Validar inventario".</span></div>
+        <div className="mb-3 flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-800"><AlertTriangle size={18} className="mt-0.5 flex-shrink-0 text-blue-600" /><span>Hay {validation.count} producto(s) afectados por venta durante el conteo. Vuelve a contar solo esos productos y, al terminar, presiona "Validar inventario".</span></div>
       )}
       {validation.status === 'ready' && (
-        <div className="mb-4 flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800"><CheckCircle2 size={18} className="mt-0.5 flex-shrink-0 text-emerald-600" /><span>{validation.recounted ? 'Reconteo terminado con éxito. Ya puedes presionar "Guardar y autorizar".' : 'Validación exitosa: todo está contado y sin afectaciones por venta. Ya puedes presionar "Guardar y autorizar".'}</span></div>
+        <div className="mb-3 flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800"><CheckCircle2 size={18} className="mt-0.5 flex-shrink-0 text-emerald-600" /><span>{validation.recounted ? 'Reconteo terminado con éxito. Ya puedes presionar "Guardar y autorizar".' : 'Validación exitosa: todo está contado y sin afectaciones por venta. Ya puedes presionar "Guardar y autorizar".'}</span></div>
       )}
 
       {affectedProducts.length > 0 && (
-        <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800">
+        <div className="mb-3 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
           <div className="mb-1 flex items-center gap-2 font-semibold"><AlertTriangle size={16} className="text-blue-600" />Producto con afectación por venta ({affectedProducts.length})</div>
-          <p className="mb-3 text-xs text-blue-700">Estos productos se vendieron durante el conteo. Vuelve a contarlos y, al terminar, presiona "Guardar y autorizar" otra vez.</p>
-          <ul className="max-h-48 space-y-1 overflow-y-auto">
+          <p className="mb-2 text-xs text-blue-700">Estos productos se vendieron durante el conteo. Vuelve a contarlos y, al terminar, presiona "Guardar y autorizar" otra vez.</p>
+          <ul className="max-h-36 space-y-1 overflow-y-auto">
             {affectedProducts.map((product) => (
               <li key={product.id} className="flex items-center justify-between gap-3">
                 <span className="min-w-0 break-words">{product.name}</span>
@@ -898,108 +975,128 @@ export default function InventoryAdjustmentPage() {
         </div>
       )}
 
-      {mode === 'scan' && (
-        <div className="mb-4 space-y-3">
-          <Card className="p-3 sm:p-4">
-            <label className="mb-1.5 block text-xs font-semibold uppercase text-slate-500">Escanear o capturar código</label>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <input
-                ref={scanRef}
-                type="text"
-                value={scanInput}
-                onChange={(event) => setScanInput(event.target.value)}
-                onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); handleScan(); } }}
-                placeholder="Escanee código de barras o escriba SKU..."
-                className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                autoFocus
-                disabled={saving || inventorySession?.status === 'closed'}
-              />
-              <div className="grid grid-cols-2 gap-2 sm:flex">
-                <button
-                  type="button"
-                  onClick={() => setScannerOpen(true)}
-                  title="Escanear con la cámara"
+      {mode === 'scan' && !scanInputMethod && (
+        <Card className="mb-4 p-4">
+          <div className="text-sm font-bold text-slate-800">¿Cómo vas a escanear este conteo?</div>
+          <p className="mt-1 text-xs text-slate-500">Elige tu forma de escaneo para que el botón <strong>Siguiente</strong> regrese directo a la cámara o al cursor del lector.</p>
+          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => chooseScanMethod('camera')}
+              className="flex items-center justify-center gap-2 rounded-xl border-2 border-blue-200 bg-blue-50/70 px-4 py-3 text-sm font-bold text-blue-800 transition hover:border-blue-500 hover:bg-blue-100"
+            >
+              <Camera size={18} />
+              Usar Cámara
+            </button>
+            <button
+              type="button"
+              onClick={() => chooseScanMethod('reader')}
+              className="flex items-center justify-center gap-2 rounded-xl border-2 border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm font-bold text-emerald-800 transition hover:border-emerald-500 hover:bg-emerald-100"
+            >
+              <Keyboard size={18} />
+              Usar Lector
+            </button>
+          </div>
+        </Card>
+      )}
+
+      {mode === 'scan' && scanInputMethod && (
+        <div className="mb-3 space-y-2">
+          <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
+            <span className="font-semibold text-slate-700">
+              Modo de escaneo: <span className="text-blue-700">{scanInputMethod === 'camera' ? 'Cámara' : 'Lector'}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => { setScanInputMethod(null); setScannedProduct(null); }}
+              className="font-semibold text-blue-600 underline"
+            >
+              Cambiar Cámara / Lector
+            </button>
+          </div>
+
+          {!scannedProduct && (
+            <Card className="p-2.5">
+              <div className="flex items-center gap-2">
+                <input
+                  ref={scanRef}
+                  type="text"
+                  inputMode="numeric"
+                  value={scanInput}
+                  onChange={(event) => setScanInput(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); handleScan(); } }}
+                  placeholder={scanInputMethod === 'camera' ? 'Código detectado o escribe...' : 'Escanear o escribir código...'}
+                  className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                  autoFocus={scanInputMethod === 'reader'}
                   disabled={saving || inventorySession?.status === 'closed'}
-                  className="flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
-                >
-                  <ScanLine size={18} />
-                  <span className="sm:hidden">Cámara</span>
-                </button>
-                <Button onClick={() => handleScan()} disabled={saving || inventorySession?.status === 'closed'} className="w-full sm:w-auto">
-                  Buscar
-                </Button>
+                />
+                {scanInputMethod === 'camera' ? (
+                  <button
+                    type="button"
+                    onClick={() => setScannerOpen(true)}
+                    disabled={saving || inventorySession?.status === 'closed'}
+                    className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    <Camera size={16} />
+                    Cámara
+                  </button>
+                ) : (
+                  <Button onClick={() => handleScan()} disabled={saving || inventorySession?.status === 'closed'} className="px-3 py-2 text-xs">
+                    Buscar
+                  </Button>
+                )}
               </div>
-            </div>
-          </Card>
+            </Card>
+          )}
 
           {scannedProduct && (
-            <Card className="border-2 border-blue-200 bg-white p-3.5 sm:p-4">
-              <div className="flex items-start gap-3">
-                <div className="flex h-16 w-16 flex-shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
-                  {scannedProduct.image_url ? (
-                    <img src={scannedProduct.image_url} alt={scannedProduct.name} className="h-full w-full object-cover" />
-                  ) : (
-                    <ScanLine size={24} className="text-slate-400" />
-                  )}
-                </div>
+            <Card className="border-2 border-blue-300 bg-white p-2.5 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm font-bold leading-snug text-slate-800 sm:text-base">{scannedProduct.name}</div>
-                  <div className="mt-0.5 text-xs text-slate-500">
-                    Código: <span className="font-mono font-semibold text-blue-700">{scannedProduct.barcode ?? scannedProduct.barcode_2 ?? scannedProduct.sku ?? 'Sin código'}</span> · {scannedProduct.unit}
-                  </div>
-                  <div className="mt-1 text-xs text-slate-500">
-                    {scannedProduct.category?.name ? `Categoría: ${scannedProduct.category.name}` : (scannedProduct.department ?? 'Sin categoría')}
+                  <div className="truncate text-sm font-bold text-slate-800">{scannedProduct.name}</div>
+                  <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                    <span className="font-mono font-semibold text-blue-700">{scannedProduct.barcode ?? scannedProduct.barcode_2 ?? scannedProduct.sku ?? 'Sin código'}</span>
+                    <span>·</span>
+                    <span>Teórica: <strong>{getTheoretical(scannedProduct.id)}</strong></span>
+                    <span>·</span>
+                    <span>
+                      Dif:{' '}
+                      <strong className={!isCounted(scannedProduct.id) ? 'text-amber-600' : getDifference(scannedProduct.id) < 0 ? 'text-red-600' : getDifference(scannedProduct.id) > 0 ? 'text-emerald-600' : 'text-slate-700'}>
+                        {isCounted(scannedProduct.id) ? (getDifference(scannedProduct.id) > 0 ? `+${getDifference(scannedProduct.id)}` : getDifference(scannedProduct.id)) : '—'}
+                      </strong>
+                    </span>
                   </div>
                 </div>
               </div>
 
-              <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-2.5 text-center">
-                <div>
-                  <div className="text-[11px] font-medium text-slate-500">Existencia actual</div>
-                  <div className="mt-0.5 text-base font-bold text-slate-800">{getTheoretical(scannedProduct.id)}</div>
-                </div>
-                <div>
-                  <div className="text-[11px] font-medium text-slate-500">Diferencia</div>
-                  <div className={`mt-0.5 text-base font-bold ${!isCounted(scannedProduct.id) ? 'text-amber-600' : getDifference(scannedProduct.id) < 0 ? 'text-red-600' : getDifference(scannedProduct.id) > 0 ? 'text-emerald-600' : 'text-slate-700'}`}>
-                    {isCounted(scannedProduct.id) ? (getDifference(scannedProduct.id) > 0 ? `+${getDifference(scannedProduct.id)}` : getDifference(scannedProduct.id)) : '—'}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] font-medium text-slate-500">Cantidad física</div>
-                  <Input
-                    type="number"
-                    min="0"
-                    step={scannedProduct.bulk ? '0.001' : '1'}
-                    className="mt-0.5 h-9 w-full text-center text-sm font-bold"
-                    value={counts[scannedProduct.id] ?? ''}
-                    onChange={(event) => setCounts({ ...counts, [scannedProduct.id]: event.target.value })}
-                    onBlur={() => { void savePhysical(scannedProduct.id); }}
-                    placeholder="0"
-                    disabled={saving || inventorySession?.status === 'closed'}
-                  />
-                </div>
-              </div>
-
-              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="w-full"
+              <div className="mt-2 flex items-center gap-2">
+                <input
+                  ref={qtyInputRef}
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step={scannedProduct.bulk ? '0.001' : '1'}
+                  value={counts[scannedProduct.id] ?? ''}
+                  onChange={(event) => setCounts({ ...counts, [scannedProduct.id]: event.target.value })}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      void handleSingleNext();
+                    }
+                  }}
+                  placeholder="Cantidad"
                   disabled={saving || inventorySession?.status === 'closed'}
-                  onClick={() => { void handleScanAndNext(false); }}
-                >
-                  <ScanLine size={16} />
-                  Guardar y escanear siguiente
-                </Button>
-                <Button
+                  className="h-10 w-28 rounded-lg border-2 border-slate-300 px-2.5 text-center text-base font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+                <button
                   type="button"
-                  className="w-full"
                   disabled={saving || inventorySession?.status === 'closed'}
-                  onClick={() => { void handleScanAndNext(true); }}
+                  onClick={() => void handleSingleNext()}
+                  className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:opacity-50"
                 >
-                  <ScanLine size={16} />
-                  Guardar y abrir cámara
-                </Button>
+                  <span>{saving ? 'Guardando...' : 'Siguiente'}</span>
+                  <ArrowRight size={16} />
+                </button>
               </div>
             </Card>
           )}
@@ -1046,21 +1143,21 @@ export default function InventoryAdjustmentPage() {
         </div>
       )}
 
-      <div className="mb-4 flex flex-wrap gap-3">
-        <div className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm"><CheckCircle2 size={16} className="text-emerald-600" /><span className="font-semibold text-emerald-700">{matchedCount}</span><span className="text-slate-500">cuadrados</span></div>
-        <div className="flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm"><XCircle size={16} className="text-red-600" /><span className="font-semibold text-red-700">{mismatchCount}</span><span className="text-slate-500">discrepancias</span></div>
-        <div className="flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm"><AlertTriangle size={16} className="text-amber-600" /><span className="font-semibold text-amber-700">{pendingCount}</span><span className="text-slate-500">pendientes</span></div>
-        {affectedCount > 0 && <div className="flex items-center gap-2 rounded-lg bg-blue-50 px-3 py-2 text-sm"><AlertTriangle size={16} className="text-blue-600" /><span className="font-semibold text-blue-700">{affectedCount}</span><span className="text-slate-500">afectados por caja</span></div>}
+      <div className="mb-3 flex flex-wrap gap-2">
+        <div className="flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs"><CheckCircle2 size={14} className="text-emerald-600" /><span className="font-semibold text-emerald-700">{matchedCount}</span><span className="text-slate-500">cuadrados</span></div>
+        <div className="flex items-center gap-1.5 rounded-lg bg-red-50 px-2.5 py-1.5 text-xs"><XCircle size={14} className="text-red-600" /><span className="font-semibold text-red-700">{mismatchCount}</span><span className="text-slate-500">discrepancias</span></div>
+        <div className="flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs"><AlertTriangle size={14} className="text-amber-600" /><span className="font-semibold text-amber-700">{pendingCount}</span><span className="text-slate-500">pendientes</span></div>
+        {affectedCount > 0 && <div className="flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs"><AlertTriangle size={14} className="text-blue-600" /><span className="font-semibold text-blue-700">{affectedCount}</span><span className="text-slate-500">afectados por caja</span></div>}
       </div>
 
       {filtered.length > 0 && (
-        <div className="mb-4 flex flex-wrap gap-2">
+        <div className="mb-3 flex flex-wrap gap-1.5">
           {COUNT_FILTERS.map((option) => (
             <button
               key={option.id}
               type="button"
               onClick={() => setCountFilter(option.id)}
-              className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${countFilter === option.id ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:text-blue-700'}`}
+              className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition ${countFilter === option.id ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:text-blue-700'}`}
             >
               {option.label}
             </button>
@@ -1068,30 +1165,36 @@ export default function InventoryAdjustmentPage() {
         </div>
       )}
 
-      {mode === 'scan' && scannedProduct && scannedListProducts.length > 0 && (
+      {mode === 'scan' && scannedListProducts.length > 0 && (
         <Card className="mb-4 overflow-hidden">
-          <div className="border-b border-slate-100 bg-slate-50 px-3.5 py-2 text-xs font-bold uppercase tracking-wide text-slate-600">
-            Productos ya en lista ({scannedListProducts.length})
+          <div className="border-b border-slate-100 bg-slate-50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-600">
+            Últimos escaneados ({scannedListProducts.length}) — el más reciente va arriba
           </div>
           <div className="divide-y divide-slate-100">
-            {scannedListProducts.map((item) => {
+            {scannedListProducts.map((item, idx) => {
               const filled = isCounted(item.id);
               const diff = getDifference(item.id);
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setScannedProduct(item)}
-                  className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-slate-50"
+                  onClick={() => {
+                    setScannedProduct(item);
+                    window.setTimeout(() => qtyInputRef.current?.focus(), 60);
+                  }}
+                  className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left hover:bg-slate-50 ${idx === 0 ? 'bg-blue-50/40' : ''}`}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-semibold text-slate-800">{item.name}</div>
+                    <div className="flex items-center gap-1.5">
+                      {idx === 0 && <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold text-white">ÚLTIMO</span>}
+                      <span className="truncate text-xs font-semibold text-slate-800">{item.name}</span>
+                    </div>
                     <div className="font-mono text-[11px] text-slate-500">
-                      {item.barcode ?? item.barcode_2 ?? item.sku ?? 'Sin código'} · Actual: {getTheoretical(item.id)}
+                      {item.barcode ?? item.barcode_2 ?? item.sku ?? 'Sin código'} · Teórica: {getTheoretical(item.id)}
                     </div>
                   </div>
                   <div className="flex-shrink-0 text-right text-xs">
-                    <div className="font-bold text-slate-800">Física: {filled ? counts[item.id] : '—'}</div>
+                    <div className="font-bold text-slate-900">Física: {filled ? counts[item.id] : '—'}</div>
                     <div className={`text-[11px] font-semibold ${!filled ? 'text-amber-600' : diff < 0 ? 'text-red-600' : diff > 0 ? 'text-emerald-600' : 'text-emerald-700'}`}>
                       {filled ? (diff > 0 ? `+${diff}` : diff) : 'Pendiente'}
                     </div>
@@ -1118,13 +1221,13 @@ export default function InventoryAdjustmentPage() {
           }}
           onGoToProducts={() => window.dispatchEvent(new CustomEvent('app-navigate', { detail: 'products' }))}
         />
-      ) : (
+      ) : mode !== 'scan' && (
       <Card className="mb-4 overflow-hidden">
         {filtered.length === 0 ? (
           <EmptyState
-            title={mode === 'scan' ? 'Escanea un producto' : 'Sin productos'}
-            description={mode === 'scan' ? 'Usa el escáner o escribe un código arriba para empezar a contar.' : 'No hay productos para el filtro seleccionado.'}
-            icon={mode === 'scan' ? <ScanLine size={48} /> : <Filter size={48} />}
+            title="Sin productos"
+            description="No hay productos para el filtro seleccionado."
+            icon={<Filter size={48} />}
           />
         ) : (
           <>
@@ -1137,7 +1240,7 @@ export default function InventoryAdjustmentPage() {
                     <td className="px-4 py-3"><div className="font-medium text-slate-800">{product.name}</div><div className="text-xs text-slate-400">{product.sku ?? 'Sin SKU'} · {product.unit}</div></td>
                     <td className="px-4 py-3 font-mono text-xs text-slate-600">{product.barcode ?? product.barcode_2 ?? 'Sin código'}</td>
                     <td className="px-4 py-3 text-right font-medium text-slate-700">{getTheoretical(product.id)}</td>
-                    <td className="px-4 py-3 text-right"><Input type="number" min="0" step={product.bulk ? '0.001' : '1'} className="w-24 text-right" value={counts[product.id] ?? ''} onChange={(event) => setCounts({ ...counts, [product.id]: event.target.value })} onBlur={() => savePhysical(product.id)} placeholder="0" disabled={inventorySession?.status === 'closed'} /></td>
+                    <td className="px-4 py-3 text-right"><Input type="number" inputMode="decimal" min="0" step={product.bulk ? '0.001' : '1'} className="w-24 text-right" value={counts[product.id] ?? ''} onChange={(event) => setCounts({ ...counts, [product.id]: event.target.value })} onBlur={() => savePhysical(product.id)} placeholder="0" disabled={inventorySession?.status === 'closed'} /></td>
                     <td className={`px-4 py-3 text-right font-semibold ${affected ? 'text-blue-700' : !filled ? 'text-amber-600' : difference < 0 ? 'text-red-600' : difference > 0 ? 'text-emerald-600' : 'text-slate-600'}`}>{filled ? (difference > 0 ? '+' : '') + difference : 'Pendiente'}</td>
                     <td className="px-4 py-3 text-center text-xs font-medium">{affected ? <span className="text-blue-700">Producto con afectación por venta</span> : filled ? difference === 0 ? <span className="text-emerald-600">Cuadrado</span> : <span className="text-slate-600">Revisar</span> : <span className="text-amber-600">Pendiente</span>}</td>
                   </tr>;
@@ -1148,7 +1251,7 @@ export default function InventoryAdjustmentPage() {
               const row = getRow(product.id); const filled = isCounted(product.id); const difference = getDifference(product.id); const affected = row?.affected_by_operation;
               return <article key={product.id} className={`p-3 ${affected ? 'bg-blue-50/40' : difference < 0 ? 'bg-red-50/30' : difference > 0 ? 'bg-emerald-50/30' : 'bg-white'}`}>
                 <div className="flex items-start justify-between gap-3"><div className="min-w-0"><div className="break-words text-sm font-semibold leading-5 text-slate-800">{product.name}</div><div className="mt-0.5 text-xs text-slate-500">{product.department ?? 'Sin departamento'} · {product.sku ?? 'Sin SKU'} · {product.unit}</div><div className="mt-1 font-mono text-xs text-blue-700">Código: {product.barcode ?? product.barcode_2 ?? 'Sin código'}</div></div>{affected ? <span className="flex-shrink-0 text-xs font-medium text-blue-700">Producto con afectación por venta</span> : !filled ? <span className="flex-shrink-0 text-xs font-medium text-amber-600">Pendiente</span> : difference === 0 ? <CheckCircle2 size={20} className="flex-shrink-0 text-emerald-600" /> : difference < 0 ? <XCircle size={20} className="flex-shrink-0 text-red-600" /> : <CheckCircle2 size={20} className="flex-shrink-0 text-emerald-600" />}</div>
-                <div className="mt-2 space-y-2 text-xs"><div className="flex items-center justify-between border-t border-slate-100 pt-2"><span className="text-slate-400">Existencia teórica</span><span className="font-semibold text-slate-700">{getTheoretical(product.id)}</span></div><label className="flex items-center justify-between gap-3"><span className="text-slate-400">Existencia física</span><Input type="number" min="0" step={product.bulk ? '0.001' : '1'} className="h-9 w-28 text-right" value={counts[product.id] ?? ''} onChange={(event) => setCounts({ ...counts, [product.id]: event.target.value })} onBlur={() => savePhysical(product.id)} placeholder="0" disabled={saving || inventorySession?.status === 'closed'} /></label><div className="flex items-center justify-between"><span className="text-slate-400">Diferencia</span><span className={`font-semibold ${affected ? 'text-blue-700' : !filled ? 'text-amber-600' : difference < 0 ? 'text-red-600' : 'text-emerald-600'}`}>{filled ? (difference > 0 ? '+' : '') + difference : 'Pendiente'}</span></div></div>
+                <div className="mt-2 space-y-2 text-xs"><div className="flex items-center justify-between border-t border-slate-100 pt-2"><span className="text-slate-400">Existencia teórica</span><span className="font-semibold text-slate-700">{getTheoretical(product.id)}</span></div><label className="flex items-center justify-between gap-3"><span className="text-slate-400">Existencia física</span><Input type="number" inputMode="decimal" min="0" step={product.bulk ? '0.001' : '1'} className="h-9 w-28 text-right" value={counts[product.id] ?? ''} onChange={(event) => setCounts({ ...counts, [product.id]: event.target.value })} onBlur={() => savePhysical(product.id)} placeholder="0" disabled={saving || inventorySession?.status === 'closed'} /></label><div className="flex items-center justify-between"><span className="text-slate-400">Diferencia</span><span className={`font-semibold ${affected ? 'text-blue-700' : !filled ? 'text-amber-600' : difference < 0 ? 'text-red-600' : 'text-emerald-600'}`}>{filled ? (difference > 0 ? '+' : '') + difference : 'Pendiente'}</span></div></div>
               </article>;
             })}</div>
           </>
