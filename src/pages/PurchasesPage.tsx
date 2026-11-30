@@ -93,6 +93,19 @@ interface DraftState {
   cashExit?: boolean;
 }
 interface CashBoxOption { id: string; name: string; registerId: string | null; active?: boolean; }
+interface PurchaseReceiptLine {
+  product_name: string;
+  purchase_unit: PurchaseUnit;
+  quantity: number;
+  box_count: number;
+  pieces_per_box: number;
+  unit_cost_before_tax: number;
+  unit_cost_after_tax: number;
+  line_subtotal_before_tax: number;
+  line_subtotal_after_tax: number;
+  tax_amount: number;
+  tax_type: TaxType;
+}
 interface PurchaseReceipt {
   folio: string;
   pdfUrl: string;
@@ -102,11 +115,15 @@ interface PurchaseReceipt {
   branchName: string;
   payment: string;
   cashBox: string;
+  subtotal: number;
+  tax: number;
   total: number;
   cashExit: boolean;
   createdAt: string;
   userName: string;
+  userContact: string;
   validationCode: string;
+  lines: PurchaseReceiptLine[];
   pendingPriceChanges?: PriceChangeEntry[];
 }
 
@@ -143,20 +160,6 @@ function priceComparisonLabel(original: number | null, newCost: number): { label
   return { label: `Más barato (${formatCurrency(diff)})`, color: 'text-emerald-700', icon: <ArrowDown size={13} /> };
 }
 
-interface PurchasePdfLine {
-  product_name: string;
-  purchase_unit: PurchaseUnit;
-  quantity: number;
-  box_count: number;
-  pieces_per_box: number;
-  unit_cost_before_tax: number;
-  unit_cost_after_tax: number;
-  line_subtotal_before_tax: number;
-  line_subtotal_after_tax: number;
-  tax_amount: number;
-  tax_type: TaxType;
-}
-
 async function logoDataUrl(): Promise<string> {
   try {
     const response = await fetch(`${window.location.origin}${PROGRAM_LOGO}`);
@@ -181,7 +184,7 @@ async function createPurchasePdf({
   folio: string;
   userName: string;
   userContact: string;
-  lines: PurchasePdfLine[];
+  lines: PurchaseReceiptLine[];
   subtotal: number;
   tax: number;
   total: number;
@@ -215,7 +218,7 @@ async function createPurchasePdf({
   y += 5; doc.line(112, y, 198, y); y += 7; doc.text('Subtotal', 145, y); doc.text(formatCurrency(subtotal), 178, y); y += 6; doc.text('Impuestos', 145, y); doc.text(formatCurrency(tax), 178, y); y += 7; doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.text('TOTAL', 145, y); doc.text(formatCurrency(total), 178, y);
   y += 14; doc.setFontSize(8); doc.setTextColor(70, 70, 70); doc.setFont('helvetica', 'bold'); doc.text('Cadena única de validación', 18, y); doc.setFont('helvetica', 'normal'); y += 5; doc.text(validationCode, 18, y); if (qrData) { try { doc.addImage(qrData, 'PNG', 164, y - 14, 28, 28); } catch { /* QR optional */ } }
   doc.setFontSize(8); doc.setTextColor(130, 130, 130); doc.text('Generado automáticamente por el sistema de punto de venta.', 18, 282);
-  const report = `Compra ${folio}\nFecha: ${createdAt}\nSucursal: ${branchName}\nProveedor: ${supplierName}\nUsuario: ${userName} (${userContact})\nMétodo de pago: ${payment}\nCaja de salida: ${cashBox || 'No aplica'}\nTotal: ${formatCurrency(total)}\nCadena de validación: ${validationCode}`;
+  const report = `Compra ${folio}\nFecha: ${createdAt}\nSucursal: ${branchName}\nProveedor: ${supplierName}\nUsuario: ${userName} (${userContact})\nMétodo de pago: ${payment}\nCaja de salida: ${cashBox || 'No aplica'}\nSubtotal: ${formatCurrency(subtotal)}\nImpuestos: ${formatCurrency(tax)}\nTotal: ${formatCurrency(total)}\nCadena de validación: ${validationCode}`;
   const dataUri = doc.output('datauristring');
   return { url: String(doc.output('bloburl')), pdfBase64: dataUri.slice(dataUri.indexOf(',') + 1), report, validationCode };
 }
@@ -253,13 +256,14 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [cashBoxId, setCashBoxId] = useState('');
   const [purchaseReceipt, setPurchaseReceipt] = useState<PurchaseReceipt | null>(null);
   const [emailSending, setEmailSending] = useState(false);
-  const [emailMessage, setEmailMessage] = useState<string | null>(null);
+  const [emailMessage, setEmailMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [recipientEmail, setRecipientEmail] = useState('');
   const [captureQuery, setCaptureQuery] = useState('');
   const [liveDropdownOpen, setLiveDropdownOpen] = useState(false);
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [supplierSearch, setSupplierSearch] = useState('');
 
-  // Modal "Nuevo producto" alineado con el catálogo de Productos
+  // Modal "Nuevo producto"
   const [newProductOpen, setNewProductOpen] = useState(false);
   const [npName, setNpName] = useState('');
   const [npSku, setNpSku] = useState('');
@@ -378,7 +382,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     [lineItems],
   );
 
-  // Carga de cajas activas y resolución robusta de turno abierto (RPC + consulta directa a cash_registers)
   const loadCashBoxes = useCallback(async (branchId: string) => {
     const [{ data: boxes, error: boxesError }, { data: occupied, error: occError }, { data: openRegisters }] = await Promise.all([
       supabase.from('cash_boxes').select('id, name, active').eq('branch_id', branchId).eq('active', true).order('name'),
@@ -402,16 +405,12 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     }
 
     const registerByBox = new Map<string, string>();
-
-    // 1) Priorizar registros de turnos abiertos directamente en cash_registers
     for (const reg of (openRegisters as { id: string; cash_box_id?: string | null; status?: string | null; closed_at?: string | null }[]) ?? []) {
       const isClosedByStatus = (reg.status ?? '').toLowerCase() === 'cerrado' || (reg.status ?? '').toLowerCase() === 'closed';
       if (!isClosedByStatus && reg.cash_box_id && reg.id) {
         registerByBox.set(reg.cash_box_id, reg.id);
       }
     }
-
-    // 2) Complementar con RPC get_occupied_cash_boxes
     for (const row of (occupied as { box_id?: string; cash_box_id?: string; register_id?: string; id?: string }[]) ?? []) {
       const boxKey = row.box_id ?? row.cash_box_id;
       const regKey = row.register_id ?? row.id;
@@ -733,8 +732,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const validLines = lineItems.filter((l) => l.product_id);
     if (validLines.length === 0) { setError('Agrega al menos un producto.'); return; }
     if (validLines.some((line) => calculateLine(line).pieces <= 0)) { setError('Cada producto debe tener una cantidad válida.'); return; }
-    setSaving(true); setError(null);
-    const itemPayload = validLines.map((line) => {
+    setSaving(true); setError(null); setEmailMessage(null);
+    const itemPayload: PurchaseReceiptLine[] = validLines.map((line) => {
       const value = calculateLine(line);
       return {
         product_id: line.product_id, product_name: line.product_name, quantity: value.pieces,
@@ -745,7 +744,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         unit_cost_before_tax: value.before, unit_cost_after_tax: value.after,
         line_subtotal_before_tax: value.beforeTotal, line_subtotal_after_tax: value.afterTotal,
         tax_amount: value.taxTotal,
-      };
+      } as PurchaseReceiptLine & Record<string, unknown>;
     });
     const folio = purchaseFolio || generateFolio(tab === 'purchases' ? 'C' : 'P');
     const common = {
@@ -761,16 +760,17 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       const { error: itemError } = await supabase.from('purchase_items').insert(itemPayload.map((item) => ({ ...item, purchase_id: data.id })));
       if (itemError) { console.error(itemError); setError('La compra se guardó, pero no se pudieron guardar sus productos.'); setSaving(false); return; }
       for (const item of itemPayload) {
-        const { data: stock } = await supabase.from('product_stock').select('id, quantity').eq('product_id', item.product_id).eq('branch_id', currentBranch.id).maybeSingle();
+        const { data: stock } = await supabase.from('product_stock').select('id, quantity').eq('product_id', (item as unknown as { product_id: string }).product_id).eq('branch_id', currentBranch.id).maybeSingle();
         if (stock) await supabase.from('product_stock').update({ quantity: Number(stock.quantity) + item.quantity }).eq('id', stock.id);
-        else await supabase.from('product_stock').insert({ product_id: item.product_id, branch_id: currentBranch.id, quantity: item.quantity, min_stock: 0 });
+        else await supabase.from('product_stock').insert({ product_id: (item as unknown as { product_id: string }).product_id, branch_id: currentBranch.id, quantity: item.quantity, min_stock: 0 });
       }
 
       const changes: PriceChangeEntry[] = [];
       const uniqueProductCosts = new Map<string, number>();
       for (const item of itemPayload) {
-        if (!uniqueProductCosts.has(item.product_id)) {
-          uniqueProductCosts.set(item.product_id, item.unit_cost_after_tax);
+        const pid = (item as unknown as { product_id: string }).product_id;
+        if (!uniqueProductCosts.has(pid)) {
+          uniqueProductCosts.set(pid, item.unit_cost_after_tax);
         }
       }
       for (const [productId, newCost] of uniqueProductCosts) {
@@ -808,12 +808,30 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         });
         if (cashError) console.error('purchase cash exit failed', cashError);
       }
+
+      const defaultRecipient = await fetchCashReportRecipient().catch(() => '');
+      if (defaultRecipient && !recipientEmail) setRecipientEmail(defaultRecipient);
+
       const createdAt = purchaseDate ? `${purchaseDate} ${new Date().toLocaleTimeString('es-MX')}` : new Date().toLocaleString('es-MX');
       const supplierName = selectedSupplier?.commercial_name || selectedSupplier?.name || 'Proveedor';
       const payment = paymentMethod === 'efectivo' ? 'Efectivo' : paymentMethod === 'transferencia' ? 'Transferencia' : paymentMethod === 'tarjeta' ? 'Tarjeta' : 'Crédito';
       const userName = profile?.full_name || user.email || 'Usuario';
       const userContact = [profile?.position, profile?.email || user.email].filter(Boolean).join(' · ');
-      const pdf = await createPurchasePdf({ branchName: currentBranch.name, supplierName, folio, userName, userContact, lines: itemPayload as PurchasePdfLine[], subtotal: totals.before, tax: totals.tax, total: totals.after, payment, cashBox: canRegisterCashExit ? (selectedCashBox?.name ?? '') : '', createdAt });
+      const cashBoxLabel = selectedCashBox?.name ?? '';
+      const pdf = await createPurchasePdf({
+        branchName: currentBranch.name,
+        supplierName,
+        folio,
+        userName,
+        userContact,
+        lines: itemPayload,
+        subtotal: totals.before,
+        tax: totals.tax,
+        total: totals.after,
+        payment,
+        cashBox: cashBoxLabel,
+        createdAt,
+      });
       const receiptData: PurchaseReceipt = {
         folio,
         pdfUrl: pdf.url,
@@ -822,12 +840,16 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         supplierName,
         branchName: currentBranch.name,
         payment,
-        cashBox: canRegisterCashExit ? (selectedCashBox?.name ?? '') : '',
+        cashBox: cashBoxLabel,
+        subtotal: totals.before,
+        tax: totals.tax,
         total: totals.after,
-        cashExit: canRegisterCashExit,
+        cashExit: Boolean(tab === 'purchases' && cashExit),
         createdAt,
         userName,
+        userContact,
         validationCode: pdf.validationCode,
+        lines: itemPayload,
         pendingPriceChanges: changes,
       };
       setPurchaseReceipt(receiptData);
@@ -844,7 +866,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       if (itemError) { console.error(itemError); setError('El pedido se guardó, pero no se pudieron guardar sus productos.'); setSaving(false); return; }
       setSaving(false); setOpen(false); setShowCheckoutStep(false); clearDraft(); setHasDraft(false); await load();
     }
-    sendBusinessEmail('PURCHASE_ORDER', { folio, branchName: currentBranch.name, supplierName: selectedSupplier?.name ?? '—', total: formatCurrency(totals.after), report: `${tab === 'purchases' ? 'Compra' : 'Pedido'} ${folio} a ${selectedSupplier?.name ?? '—'} por ${formatCurrency(totals.after)}` }).catch(() => {});
   };
 
   const handleConfirmPriceChanges = async () => {
@@ -874,43 +895,81 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     if (!purchaseReceipt) return;
     setEmailSending(true); setEmailMessage(null);
     try {
-      const recipient = await fetchCashReportRecipient();
-      if (!recipient) throw new Error('No hay correo de gerencia configurado.');
+      const targetEmail = (recipientEmail.trim() || (await fetchCashReportRecipient()) || user?.email || '').trim();
+      if (!targetEmail) {
+        throw new Error('Ingresa un correo destino o configura el correo de gerencia.');
+      }
+      const linesSummary = purchaseReceipt.lines
+        .map((l) => `- ${l.product_name} (${l.quantity} pzas): ${formatCurrency(l.line_subtotal_after_tax)}`)
+        .join('\n');
+
       const result = await sendBusinessEmail('PURCHASE_ORDER', {
-        to_email: recipient,
-        subject: `Compra ${purchaseReceipt.folio} — ${currentBranch?.name ?? ''}`,
+        to: targetEmail,
+        to_email: targetEmail,
+        email: targetEmail,
+        recipient: targetEmail,
+        subject: `Comprobante de Compra ${purchaseReceipt.folio} — ${purchaseReceipt.branchName}`,
         folio: purchaseReceipt.folio,
-        branchName: currentBranch?.name ?? '',
-        storeName: currentBranch?.name ?? 'Tienda Bienestar',
-        report: purchaseReceipt.report,
+        branchName: purchaseReceipt.branchName,
+        storeName: purchaseReceipt.branchName,
+        supplierName: purchaseReceipt.supplierName,
+        total: formatCurrency(purchaseReceipt.total),
+        subtotal: formatCurrency(purchaseReceipt.subtotal),
+        tax: formatCurrency(purchaseReceipt.tax),
+        paymentMethod: purchaseReceipt.payment,
+        cashBox: purchaseReceipt.cashBox || 'No aplica',
+        validationCode: purchaseReceipt.validationCode,
+        report: `${purchaseReceipt.report}\n\nDetalle de partidas:\n${linesSummary}`,
         pdfBase64: purchaseReceipt.pdfBase64,
+        attachmentBase64: purchaseReceipt.pdfBase64,
+        pdfName: `Compra_${purchaseReceipt.folio}.pdf`,
       });
-      if (!result.success) throw new Error(result.error ?? 'No se pudo enviar el correo.');
-      setEmailMessage('Comprobante enviado por correo.');
+      if (!result?.success) {
+        throw new Error(result?.error || 'El servicio de correo no confirmó el envío.');
+      }
+      setEmailMessage({ ok: true, text: `Comprobante enviado a ${targetEmail}.` });
     } catch (err) {
-      setEmailMessage(err instanceof Error ? err.message : 'No se pudo enviar el correo.');
+      setEmailMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : 'No se pudo enviar el correo.',
+      });
     } finally {
       setEmailSending(false);
     }
   };
 
-  const printPurchaseExitTicket = () => {
-    if (!purchaseReceipt || !currentBranch || !purchaseReceipt.cashExit) return;
+  const printPurchaseTicketAndExit = () => {
+    if (!purchaseReceipt || !currentBranch) return;
+    const itemRows = purchaseReceipt.lines.map((line) => ({
+      label: `${line.product_name} (${line.quantity}x @ ${formatCurrency(line.unit_cost_after_tax)})`,
+      value: formatCurrency(line.line_subtotal_after_tax),
+    }));
+
     void printCashTicket({
       branch: currentBranch as Branch,
       logoUrl: PROGRAM_LOGO,
       storeName: currentBranch.name,
-      title: 'SALIDA DE CAJA · COMPRA',
+      title: purchaseReceipt.cashExit
+        ? 'TICKET DE COMPRA Y SALIDA DE CAJA'
+        : 'TICKET COMPROBANTE DE COMPRA',
       folio: purchaseReceipt.folio,
       cashierName: purchaseReceipt.userName,
       createdAt: purchaseReceipt.createdAt,
       currencySymbol: '$',
       rows: [
         { label: 'Proveedor:', value: purchaseReceipt.supplierName },
-        { label: 'Monto pagado:', value: `-${formatCurrency(purchaseReceipt.total)}` },
-        { label: 'Caja:', value: purchaseReceipt.cashBox || 'No aplica' },
-        { label: 'Método:', value: purchaseReceipt.payment },
-        { label: 'Sucursal:', value: purchaseReceipt.branchName },
+        { label: 'Método pago:', value: purchaseReceipt.payment },
+        { label: 'Caja salida:', value: purchaseReceipt.cashBox || 'No aplica' },
+        ...itemRows,
+        { label: 'Subtotal:', value: formatCurrency(purchaseReceipt.subtotal) },
+        { label: 'Impuestos:', value: formatCurrency(purchaseReceipt.tax) },
+        {
+          label: purchaseReceipt.cashExit ? 'Salida de caja:' : 'Total compra:',
+          value: purchaseReceipt.cashExit
+            ? `-${formatCurrency(purchaseReceipt.total)}`
+            : formatCurrency(purchaseReceipt.total),
+        },
+        { label: 'Validación:', value: purchaseReceipt.validationCode },
       ],
       signatureLine: true,
     });
@@ -1836,56 +1895,89 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         )}
       </Modal>
 
+      {/* Modal claro de cambios de precio con costo anterior, nuevo costo, precio de venta, ganancia y margen */}
       <Modal open={reviewOpen} onClose={() => setReviewOpen(false)} title="Cambios detectados en costo de compra">
-        <div className="space-y-3 text-sm">
-          {priceChanges.map((ch, idx) => (
-            <div key={ch.product.id} className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-slate-900">{ch.product.name}</span>
-                <span className={`text-xs font-bold ${ch.diff > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
-                  {ch.diff > 0 ? 'Precio más alto' : 'Precio más bajo'}: {formatCurrency(ch.oldCost)} → {formatCurrency(ch.newCost)}
-                </span>
+        <div className="max-h-[75vh] space-y-4 overflow-y-auto pr-1 text-sm">
+          {priceChanges.map((ch, idx) => {
+            const saleNum = Math.max(0, Number(ch.newSalePrice) || 0);
+            const profitAmount = saleNum - ch.newCost;
+            const marginPct = ch.newCost > 0 ? ((profitAmount / ch.newCost) * 100) : 0;
+            const netMarginPct = saleNum > 0 ? ((profitAmount / saleNum) * 100) : 0;
+
+            return (
+              <div key={ch.product.id} className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                  <span className="font-bold text-slate-900">{ch.product.name}</span>
+                  <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${ch.diff > 0 ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                    {ch.diff > 0 ? `Subió +${formatCurrency(ch.diff)}` : `Bajó ${formatCurrency(ch.diff)}`}
+                  </span>
+                </div>
+
+                {/* Resumen claro de costo anterior vs nuevo y ganancia/margen */}
+                <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs sm:grid-cols-4">
+                  <div>
+                    <span className="block text-slate-500">Costo anterior</span>
+                    <strong className="text-sm text-slate-800">{formatCurrency(ch.oldCost)}</strong>
+                  </div>
+                  <div>
+                    <span className="block text-slate-500">Nuevo costo</span>
+                    <strong className="text-sm text-emerald-700">{formatCurrency(ch.newCost)}</strong>
+                  </div>
+                  <div>
+                    <span className="block text-slate-500">Ganancia por pza</span>
+                    <strong className={`text-sm ${profitAmount >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                      {profitAmount >= 0 ? `+${formatCurrency(profitAmount)}` : formatCurrency(profitAmount)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="block text-slate-500">Margen (s/costo / s/venta)</span>
+                    <strong className={`text-sm ${marginPct >= 0 ? 'text-slate-900' : 'text-red-600'}`}>
+                      {marginPct.toFixed(1)}% · {netMarginPct.toFixed(1)}%
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="grid gap-2.5 sm:grid-cols-3">
+                  <div>
+                    <span className="mb-1 block text-[11px] font-semibold text-slate-600">Nuevo precio venta</span>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      value={ch.newSalePrice}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPriceChanges((prev) => prev.map((item, i) => i === idx ? { ...item, newSalePrice: val } : item));
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <span className="mb-1 block text-[11px] font-semibold text-slate-600">Precio 2 (mayoreo)</span>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      value={ch.newPrice2}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPriceChanges((prev) => prev.map((item, i) => i === idx ? { ...item, newPrice2: val } : item));
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <span className="mb-1 block text-[11px] font-semibold text-slate-600">Precio 3</span>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      value={ch.newPrice3}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPriceChanges((prev) => prev.map((item, i) => i === idx ? { ...item, newPrice3: val } : item));
+                      }}
+                    />
+                  </div>
+                </div>
               </div>
-              <div className="grid gap-2 sm:grid-cols-3">
-                <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-500">Precio venta</span>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    value={ch.newSalePrice}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setPriceChanges((prev) => prev.map((item, i) => i === idx ? { ...item, newSalePrice: val } : item));
-                    }}
-                  />
-                </div>
-                <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-500">Precio 2</span>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    value={ch.newPrice2}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setPriceChanges((prev) => prev.map((item, i) => i === idx ? { ...item, newPrice2: val } : item));
-                    }}
-                  />
-                </div>
-                <div>
-                  <span className="mb-1 block text-[11px] font-semibold text-slate-500">Precio 3</span>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    value={ch.newPrice3}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setPriceChanges((prev) => prev.map((item, i) => i === idx ? { ...item, newPrice3: val } : item));
-                    }}
-                  />
-                </div>
-              </div>
-            </div>
-          ))}
+            );
+          })}
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setReviewOpen(false)}>
               Dejar pendiente
@@ -1898,16 +1990,35 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         </div>
       </Modal>
 
+      {/* Modal de comprobante: Ticket con salida de caja + firma + desglose, PDF y envío por correo */}
       <Modal open={Boolean(purchaseReceipt)} onClose={() => setPurchaseReceipt(null)} title={purchaseReceipt ? `Compra guardada · ${purchaseReceipt.folio}` : 'Comprobante'}>
         {purchaseReceipt && (
-          <div className="space-y-3 text-sm">
+          <div className="space-y-3.5 text-sm">
             <div className="flex items-center gap-2 font-semibold text-emerald-700">
               <CheckCircle2 size={18} /> Compra registrada correctamente.
             </div>
-            <div className="text-xs text-slate-600">
-              Proveedor: <strong>{purchaseReceipt.supplierName}</strong> · Total: <strong>{formatCurrency(purchaseReceipt.total)}</strong>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-1">
+              <div>Proveedor: <strong>{purchaseReceipt.supplierName}</strong></div>
+              <div>Pago: <strong>{purchaseReceipt.payment}</strong> · Caja salida: <strong>{purchaseReceipt.cashBox || 'No aplica'}</strong></div>
+              <div>Subtotal: <strong>{formatCurrency(purchaseReceipt.subtotal)}</strong> · Impuestos: <strong>{formatCurrency(purchaseReceipt.tax)}</strong> · Total: <strong>{formatCurrency(purchaseReceipt.total)}</strong></div>
             </div>
-            {emailMessage && <div className="rounded-lg bg-slate-100 px-3 py-2 text-xs text-slate-700">{emailMessage}</div>}
+
+            <div>
+              <span className="mb-1 block text-xs font-semibold text-slate-600">Correo destino del comprobante</span>
+              <Input
+                type="email"
+                value={recipientEmail}
+                onChange={(e) => setRecipientEmail(e.target.value)}
+                placeholder="correo@ejemplo.com"
+              />
+            </div>
+
+            {emailMessage && (
+              <div className={`rounded-lg px-3 py-2 text-xs font-medium ${emailMessage.ok ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>
+                {emailMessage.text}
+              </div>
+            )}
+
             <div className="flex flex-wrap gap-2">
               {Boolean(purchaseReceipt.pendingPriceChanges && purchaseReceipt.pendingPriceChanges.length > 0) && (
                 <button
@@ -1921,6 +2032,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   Confirmar cambios de precio ({purchaseReceipt.pendingPriceChanges?.length})
                 </button>
               )}
+              <Button onClick={printPurchaseTicketAndExit}>
+                <Printer size={15} /> Imprimir ticket (salida caja + firma)
+              </Button>
               <a
                 href={purchaseReceipt.pdfUrl}
                 download={`Compra_${purchaseReceipt.folio}.pdf`}
@@ -1929,13 +2043,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                 <Download size={15} /> Descargar PDF
               </a>
               <Button variant="secondary" onClick={() => void sendReceiptEmail()} disabled={emailSending}>
-                <Mail size={15} /> Enviar por correo
+                {emailSending ? <Loader2 size={15} className="animate-spin" /> : <Mail size={15} />}
+                {emailSending ? 'Enviando...' : 'Enviar por correo'}
               </Button>
-              {purchaseReceipt.cashExit && (
-                <Button variant="secondary" onClick={printPurchaseExitTicket}>
-                  <Printer size={15} /> Ticket salida caja
-                </Button>
-              )}
             </div>
           </div>
         )}
