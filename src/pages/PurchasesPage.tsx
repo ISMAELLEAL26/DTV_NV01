@@ -1086,6 +1086,10 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const originBoxLabel = (matchedBox?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : 'CAJA 1')).toUpperCase();
     const paymentLabel = (paymentMethod || 'efectivo').toUpperCase();
     const sep = '--------------------------------';
+    const fitOneLine = (text: string, maxLen = 24) => {
+      const clean = text.trim();
+      return clean.length > maxLen ? clean.slice(0, maxLen) : clean;
+    };
 
     const formattedItemRows = lines.flatMap((l) => {
       const prodMatch = l.product_id ? products.find((p) => p.id === l.product_id) : undefined;
@@ -1101,20 +1105,22 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       const keyCode = prodMatch?.sku || prodMatch?.barcode || '-';
 
       return [
-        { label: l.product_name.toUpperCase(), value: '' },
-        {
-          label: `${keyCode}   ${l.quantity}   ${formatCurrency(l.unit_cost_after_tax)}`,
-          value: formatCurrency(l.line_subtotal_after_tax),
-        },
-        { label: `ESTADO: ${statusTxt}`, value: '' },
+        { label: fitOneLine(l.product_name.toUpperCase(), 28), value: '' },
+        { label: sep, value: '' },
+        { label: 'CODIGO:', value: fitOneLine(String(keyCode), 16) },
+        { label: sep, value: '' },
+        { label: 'PIEZAS COMPRADAS:', value: String(l.quantity) },
+        { label: sep, value: '' },
+        { label: 'COSTO POR PIEZA:', value: formatCurrency(l.unit_cost_after_tax) },
+        { label: sep, value: '' },
+        { label: 'SUBTOTAL:', value: formatCurrency(l.line_subtotal_after_tax) },
+        { label: sep, value: '' },
+        { label: 'ESTADO:', value: fitOneLine(statusTxt, 18) },
         { label: sep, value: '' },
       ];
     });
 
     const rows = [
-      { label: sep, value: '' },
-      { label: 'DESCRIPCION', value: '' },
-      { label: 'CLAVE   CANT   PREC', value: 'IMP' },
       { label: sep, value: '' },
       ...formattedItemRows,
       { label: 'ARTICULOS RECIBIDOS:', value: String(totalArticles) },
@@ -1124,15 +1130,16 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         label: isDeletionReceipt ? 'MONTO AJUSTADO:' : 'TOTAL PAGADO:',
         value: formatCurrency(totalVal),
       },
-      { label: `METODO: ${paymentLabel}`, value: originBoxLabel },
-      ...(isDeletionReceipt ? [{ label: 'MOTIVO BAJA:', value: reasonText || 'No especificado' }] : []),
+      { label: 'METODO:', value: paymentLabel },
+      { label: 'CAJA:', value: originBoxLabel },
+      ...(isDeletionReceipt ? [{ label: 'MOTIVO BAJA:', value: fitOneLine(reasonText || 'No especificado', 20) }] : []),
       { label: sep, value: '' },
-      { label: createdLabel, value: '' },
-      { label: `F: ${viewItem.folio}`, value: '' },
-      { label: `CAJA: ${originBoxLabel}`, value: '' },
-      { label: `SUCURSAL: ${currentBranch.name.toUpperCase()}`, value: '' },
-      { label: `PROVEEDOR: ${supplierLabel}`, value: '' },
-      { label: `REALIZO: ${userLabel}`, value: '' },
+      { label: 'FECHA:', value: createdLabel },
+      { label: 'FOLIO:', value: viewItem.folio },
+      { label: 'CAJA:', value: originBoxLabel },
+      { label: 'SUCURSAL:', value: fitOneLine(currentBranch.name.toUpperCase(), 22) },
+      { label: 'PROVEEDOR:', value: fitOneLine(supplierLabel, 22) },
+      { label: 'REALIZO:', value: fitOneLine(userLabel, 22) },
     ];
 
     void printCashTicket({
