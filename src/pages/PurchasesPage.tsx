@@ -12,6 +12,7 @@ import {
   Eye, Plus, Trash2, ScanLine,
   Search as SearchIcon, X, ArrowDown, ArrowUp, Minus, Tags,
   Download, Mail, Loader2, CheckCircle2, Printer, Truck, Calendar, Hash, CornerDownLeft, Image as ImageIcon,
+  ArrowLeft, AlertTriangle, FileText,
 } from 'lucide-react';
 import { sendBusinessEmail } from '@/services/emailService';
 import { fetchCashReportRecipient } from '@/lib/cashReportEmail';
@@ -94,6 +95,7 @@ interface DraftState {
 }
 interface CashBoxOption { id: string; name: string; registerId: string | null; active?: boolean; }
 interface PurchaseReceiptLine {
+  product_id?: string;
   product_name: string;
   purchase_unit: PurchaseUnit;
   quantity: number;
@@ -176,7 +178,7 @@ async function logoDataUrl(): Promise<string> {
   }
 }
 
-async function createPurchasePdf({
+async function buildPurchasePdfDocument({
   branchName, supplierName, folio, userName, userContact, lines, subtotal, tax, total, payment, cashBox, createdAt,
 }: {
   branchName: string;
@@ -191,7 +193,7 @@ async function createPurchasePdf({
   payment: string;
   cashBox: string;
   createdAt: string;
-}): Promise<{ url: string; pdfBase64: string; report: string; validationCode: string }> {
+}): Promise<{ doc: jsPDF; url: string; pdfBase64: string; report: string; validationCode: string }> {
   const validationPayload = `${folio}|${createdAt}|${supplierName}|${total.toFixed(2)}`;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(validationPayload));
   const validationCode = Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('').slice(0, 24).toUpperCase();
@@ -220,7 +222,7 @@ async function createPurchasePdf({
   doc.setFontSize(8); doc.setTextColor(130, 130, 130); doc.text('Generado automáticamente por el sistema de punto de venta.', 18, 282);
   const report = `Compra ${folio}\nFecha: ${createdAt}\nSucursal: ${branchName}\nProveedor: ${supplierName}\nUsuario: ${userName} (${userContact})\nMétodo de pago: ${payment}\nCaja de salida: ${cashBox || 'No aplica'}\nSubtotal: ${formatCurrency(subtotal)}\nImpuestos: ${formatCurrency(tax)}\nTotal: ${formatCurrency(total)}\nCadena de validación: ${validationCode}`;
   const dataUri = doc.output('datauristring');
-  return { url: String(doc.output('bloburl')), pdfBase64: dataUri.slice(dataUri.indexOf(',') + 1), report, validationCode };
+  return { doc, url: String(doc.output('bloburl')), pdfBase64: dataUri.slice(dataUri.indexOf(',') + 1), report, validationCode };
 }
 
 export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab?: Tab }) {
@@ -235,8 +237,19 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState(false);
   const [bienestarOpen, setBienestarOpen] = useState(false);
+
+  // Vista de detalle (página integrada / no flotante)
   const [viewItem, setViewItem] = useState<Purchase | SupplierOrder | null>(null);
-  const [viewItems, setViewItems] = useState<PurchaseItem[] | SupplierOrderItem[]>([]);
+  const [viewType, setViewType] = useState<Tab>('purchases');
+  const [viewItems, setViewItems] = useState<Array<PurchaseItem & { purchase_unit?: PurchaseUnit; box_count?: number; pieces_per_box?: number; tax_type?: TaxType; unit_cost_before_tax?: number; unit_cost_after_tax?: number; line_subtotal_before_tax?: number; line_subtotal_after_tax?: number; tax_amount?: number }>>([]);
+  const [viewLoading, setViewLoading] = useState(false);
+  const [viewNotice, setViewNotice] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
+
+  // Borrar compra con motivo
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deletingPurchase, setDeletingPurchase] = useState(false);
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [supplierId, setSupplierId] = useState('');
@@ -760,9 +773,10 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       const { error: itemError } = await supabase.from('purchase_items').insert(itemPayload.map((item) => ({ ...item, purchase_id: data.id })));
       if (itemError) { console.error(itemError); setError('La compra se guardó, pero no se pudieron guardar sus productos.'); setSaving(false); return; }
       for (const item of itemPayload) {
-        const { data: stock } = await supabase.from('product_stock').select('id, quantity').eq('product_id', (item as unknown as { product_id: string }).product_id).eq('branch_id', currentBranch.id).maybeSingle();
+        const pid = (item as unknown as { product_id: string }).product_id;
+        const { data: stock } = await supabase.from('product_stock').select('id, quantity').eq('product_id', pid).eq('branch_id', currentBranch.id).maybeSingle();
         if (stock) await supabase.from('product_stock').update({ quantity: Number(stock.quantity) + item.quantity }).eq('id', stock.id);
-        else await supabase.from('product_stock').insert({ product_id: (item as unknown as { product_id: string }).product_id, branch_id: currentBranch.id, quantity: item.quantity, min_stock: 0 });
+        else await supabase.from('product_stock').insert({ product_id: pid, branch_id: currentBranch.id, quantity: item.quantity, min_stock: 0 });
       }
 
       const changes: PriceChangeEntry[] = [];
@@ -818,7 +832,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       const userName = profile?.full_name || user.email || 'Usuario';
       const userContact = [profile?.position, profile?.email || user.email].filter(Boolean).join(' · ');
       const cashBoxLabel = selectedCashBox?.name ?? '';
-      const pdf = await createPurchasePdf({
+      const pdf = await buildPurchasePdfDocument({
         branchName: currentBranch.name,
         supplierName,
         folio,
@@ -872,20 +886,30 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     if (!currentBranch) return;
     setConfirmingPriceChanges(true);
     try {
+      const editedNames: string[] = [];
       for (const ch of priceChanges) {
         const parsedSale = Math.max(0, Number(ch.newSalePrice) || 0);
         const parsedP2 = Math.max(0, Number(ch.newPrice2) || 0);
         const parsedP3 = Math.max(0, Number(ch.newPrice3) || 0);
-        await saveProductPrices(ch.product, currentBranch.id, {
+        const savedOk = await saveProductPrices(ch.product, currentBranch.id, {
           cost_price: ch.newCost,
           sale_price: parsedSale,
           price_2: parsedP2,
           price_3: parsedP3,
         });
+        if (savedOk) {
+          editedNames.push(`${ch.product.name} (${formatCurrency(parsedSale)})`);
+        }
       }
       setPurchaseReceipt((prev) => prev ? { ...prev, pendingPriceChanges: [] } : prev);
       setReviewOpen(false);
       await load();
+      if (editedNames.length > 0 && viewItem) {
+        setViewNotice({
+          type: 'warning',
+          text: `Precios actualizados en esta compra: ${editedNames.join(', ')}. Si eliminas esta compra, revisa o restaura manualmente los precios editados de venta.`,
+        });
+      }
     } finally {
       setConfirmingPriceChanges(false);
     }
@@ -977,14 +1001,346 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
   const view = async (item: Purchase | SupplierOrder, type: Tab) => {
     setViewItem(item);
-    const { data } = type === 'purchases'
-      ? await supabase.from('purchase_items').select('*').eq('purchase_id', item.id)
-      : await supabase.from('supplier_order_items').select('*').eq('supplier_order_id', item.id);
-    setViewItems((data as PurchaseItem[] | SupplierOrderItem[]) ?? []);
+    setViewType(type);
+    setViewNotice(null);
+    setViewLoading(true);
+    try {
+      const { data } = type === 'purchases'
+        ? await supabase.from('purchase_items').select('*').eq('purchase_id', item.id)
+        : await supabase.from('supplier_order_items').select('*').eq('supplier_order_id', item.id);
+      setViewItems((data as typeof viewItems) ?? []);
+    } finally {
+      setViewLoading(false);
+    }
   };
+
+  const mapViewItemsToReceiptLines = (): PurchaseReceiptLine[] => {
+    return viewItems.map((it) => {
+      const qty = Number(it.quantity) || 0;
+      const lineTotal = Number(it.line_total ?? it.line_subtotal_after_tax ?? 0);
+      const unitAfter = Number(it.unit_cost_after_tax ?? it.unit_cost ?? (qty > 0 ? lineTotal / qty : 0));
+      const tType: TaxType = it.tax_type ?? 'sin_impuesto';
+      const rate = taxRate(tType) / 100;
+      const unitBefore = Number(it.unit_cost_before_tax ?? (rate > 0 ? unitAfter / (1 + rate) : unitAfter));
+      const subBefore = Number(it.line_subtotal_before_tax ?? unitBefore * qty);
+      const taxAmt = Number(it.tax_amount ?? Math.max(0, lineTotal - subBefore));
+      return {
+        product_id: it.product_id,
+        product_name: it.product_name,
+        purchase_unit: (it.purchase_unit as PurchaseUnit) || 'pieza',
+        quantity: qty,
+        box_count: Number(it.box_count) || 0,
+        pieces_per_box: Number(it.pieces_per_box) || 1,
+        unit_cost_before_tax: unitBefore,
+        unit_cost_after_tax: unitAfter,
+        line_subtotal_before_tax: subBefore,
+        line_subtotal_after_tax: lineTotal,
+        tax_amount: taxAmt,
+        tax_type: tType,
+      };
+    });
+  };
+
+  const handleDownloadPdfFromView = async () => {
+    if (!viewItem || !currentBranch) return;
+    const lines = mapViewItemsToReceiptLines();
+    const totalVal = Number(viewItem.total) || lines.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
+    const subVal = lines.reduce((s, l) => s + l.line_subtotal_before_tax, 0);
+    const taxVal = lines.reduce((s, l) => s + l.tax_amount, 0);
+    const supplierLabel = viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'Proveedor';
+    const createdLabel = formatDateTime(viewItem.created_at);
+    const userLabel = profile?.full_name || user?.email || 'Usuario';
+    const userContactLabel = [profile?.position, profile?.email || user?.email].filter(Boolean).join(' · ');
+
+    const pdf = await buildPurchasePdfDocument({
+      branchName: currentBranch.name,
+      supplierName: supplierLabel,
+      folio: viewItem.folio,
+      userName: userLabel,
+      userContact: userContactLabel,
+      lines,
+      subtotal: subVal,
+      tax: taxVal,
+      total: totalVal,
+      payment: 'Efectivo',
+      cashBox: 'Caja 1',
+      createdAt: createdLabel,
+    });
+    pdf.doc.save(`${viewType === 'purchases' ? 'Compra' : 'Pedido'}_${viewItem.folio}.pdf`);
+  };
+
+  const handleReprintTicketFromView = (isDeletionReceipt = false, reasonText = '') => {
+    if (!viewItem || !currentBranch) return;
+    const lines = mapViewItemsToReceiptLines();
+    const totalVal = Number(viewItem.total) || lines.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
+    const subVal = lines.reduce((s, l) => s + l.line_subtotal_before_tax, 0);
+    const taxVal = lines.reduce((s, l) => s + l.tax_amount, 0);
+    const supplierLabel = viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'Proveedor';
+    const createdLabel = formatDateTime(viewItem.created_at);
+    const userLabel = profile?.full_name || user?.email || 'Usuario';
+
+    const rows = [
+      { label: 'Proveedor:', value: supplierLabel },
+      ...(isDeletionReceipt ? [{ label: 'Motivo baja:', value: reasonText || 'No especificado' }] : []),
+      ...lines.map((l) => ({
+        label: `${l.product_name} (${l.quantity}x @ ${formatCurrency(l.unit_cost_after_tax)})`,
+        value: formatCurrency(l.line_subtotal_after_tax),
+      })),
+      { label: 'Subtotal:', value: formatCurrency(subVal) },
+      { label: 'Impuestos:', value: formatCurrency(taxVal) },
+      {
+        label: isDeletionReceipt ? 'Ajuste inv.:' : 'Total compra:',
+        value: isDeletionReceipt ? `-${formatCurrency(totalVal)}` : formatCurrency(totalVal),
+      },
+    ];
+
+    void printCashTicket({
+      branch: currentBranch as Branch,
+      logoUrl: PROGRAM_LOGO,
+      storeName: currentBranch.name,
+      title: isDeletionReceipt
+        ? 'COMPROBANTE DE ELIMINACIÓN DE COMPRA'
+        : 'REIMPRESIÓN TICKET DE COMPRA',
+      folio: viewItem.folio,
+      cashierName: userLabel,
+      createdAt: createdLabel,
+      currencySymbol: '$',
+      rows,
+      signatureLine: true,
+    });
+  };
+
+  const handleDeletePurchase = async (printAfterDelete: boolean) => {
+    if (!viewItem || !currentBranch) return;
+    const cleanReason = deleteReason.trim();
+    if (!cleanReason) {
+      setViewNotice({ type: 'error', text: 'Escribe el motivo para eliminar la compra.' });
+      return;
+    }
+
+    setDeletingPurchase(true);
+    try {
+      const linesToRevert = mapViewItemsToReceiptLines();
+      const editedPricesWarnings: string[] = [];
+
+      // 1. Restar del stock / inventario los productos de la compra eliminada
+      for (const line of linesToRevert) {
+        if (!line.product_id || line.quantity <= 0) continue;
+        const { data: stockRow } = await supabase
+          .from('product_stock')
+          .select('id, quantity')
+          .eq('product_id', line.product_id)
+          .eq('branch_id', currentBranch.id)
+          .maybeSingle();
+
+        if (stockRow) {
+          const nextQty = Math.max(0, Number(stockRow.quantity) - Number(line.quantity));
+          await supabase.from('product_stock').update({ quantity: nextQty }).eq('id', stockRow.id);
+        }
+
+        const prodMatch = products.find((p) => p.id === line.product_id);
+        if (prodMatch) {
+          const branchRow = branchRowByProduct.get(prodMatch.id);
+          const eff = effectivePrices(prodMatch, branchRow);
+          if (Math.abs(eff.cost_price - line.unit_cost_after_tax) < 0.01) {
+            editedPricesWarnings.push(`${prodMatch.name} (costo ${formatCurrency(eff.cost_price)} / venta ${formatCurrency(eff.sale_price)})`);
+          }
+        }
+      }
+
+      // 2. Eliminar partidas y compra en Supabase
+      await supabase.from('purchase_items').delete().eq('purchase_id', viewItem.id);
+      const { error: delErr } = await supabase.from('purchases').delete().eq('id', viewItem.id);
+      if (delErr) {
+        console.error('delete purchase failed', delErr);
+        setViewNotice({ type: 'error', text: 'No se pudo eliminar la compra de la base de datos.' });
+        return;
+      }
+
+      if (printAfterDelete) {
+        handleReprintTicketFromView(true, cleanReason);
+      }
+
+      setDeleteModalOpen(false);
+      setDeleteReason('');
+      setViewItem(null);
+      setViewItems([]);
+      await load();
+
+      if (editedPricesWarnings.length > 0) {
+        window.alert(
+          `Compra ${viewItem.folio} eliminada y stock descontado.\n\nAviso sobre precios editados:\nLos siguientes productos tienen precios asociados a esta compra; revísalos en tu catálogo si deseas ajustarlos:\n- ${editedPricesWarnings.join('\n- ')}`
+        );
+      }
+    } finally {
+      setDeletingPurchase(false);
+    }
+  };
+
   const updateOrderStatus = async (order: SupplierOrder, status: string) => { await supabase.from('supplier_orders').update({ status }).eq('id', order.id); await load(); };
 
   if (loading) return <div className="p-6"><Spinner size={32} /></div>;
+
+  // Vista integrada de detalle de compra / pedido (no flotante)
+  if (viewItem && !open) {
+    const lines = mapViewItemsToReceiptLines();
+    const totalVal = Number(viewItem.total) || lines.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
+    const subVal = lines.reduce((s, l) => s + l.line_subtotal_before_tax, 0);
+    const taxVal = lines.reduce((s, l) => s + l.tax_amount, 0);
+    const supplierLabel = viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'Proveedor';
+
+    return (
+      <div className="space-y-4 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="flex items-center gap-3">
+            <Button variant="secondary" onClick={() => { setViewItem(null); setViewItems([]); setViewNotice(null); }}>
+              <ArrowLeft size={16} /> Volver a compras
+            </Button>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-lg font-bold text-slate-900">
+                  {viewType === 'purchases' ? 'Detalle de Compra' : 'Detalle de Pedido'} · {viewItem.folio}
+                </h2>
+                <Badge>{viewItem.status || (viewType === 'purchases' ? 'recibida' : 'pendiente')}</Badge>
+              </div>
+              <p className="text-xs text-slate-500">
+                Proveedor: <strong>{supplierLabel}</strong> · Fecha: {formatDateTime(viewItem.created_at)}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" onClick={() => void handleDownloadPdfFromView()}>
+              <Download size={15} /> Descargar PDF
+            </Button>
+            <Button variant="secondary" onClick={() => handleReprintTicketFromView(false)}>
+              <Printer size={15} /> Reimprimir ticket
+            </Button>
+            {viewType === 'purchases' && (
+              <button
+                type="button"
+                onClick={() => { setDeleteReason(''); setDeleteModalOpen(true); }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-red-700"
+              >
+                <Trash2 size={15} /> Borrar compra
+              </button>
+            )}
+          </div>
+        </div>
+
+        {viewNotice && (
+          <div className={`flex items-start gap-2 rounded-xl border px-4 py-3 text-sm ${
+            viewNotice.type === 'error'
+              ? 'border-red-200 bg-red-50 text-red-800'
+              : viewNotice.type === 'warning'
+                ? 'border-amber-300 bg-amber-50 text-amber-900'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          }`}>
+            <AlertTriangle size={18} className="mt-0.5 shrink-0" />
+            <span>{viewNotice.text}</span>
+          </div>
+        )}
+
+        <div className="grid gap-4 md:grid-cols-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <span className="text-xs text-slate-500">Folio</span>
+            <div className="mt-1 text-base font-bold text-slate-900">{viewItem.folio}</div>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <span className="text-xs text-slate-500">Subtotal</span>
+            <div className="mt-1 text-base font-bold text-slate-800">{formatCurrency(subVal)}</div>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <span className="text-xs text-slate-500">Impuestos</span>
+            <div className="mt-1 text-base font-bold text-slate-800">{formatCurrency(taxVal)}</div>
+          </div>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
+            <span className="text-xs font-semibold text-emerald-700">Total de la compra</span>
+            <div className="mt-1 text-lg font-extrabold text-emerald-800">{formatCurrency(totalVal)}</div>
+          </div>
+        </div>
+
+        <Card>
+          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-800">
+              <FileText size={16} className="text-emerald-700" /> Productos comprados ({lines.length})
+            </h3>
+          </div>
+          {viewLoading ? (
+            <div className="p-6"><Spinner size={24} /></div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Producto</th>
+                    <th className="px-4 py-3">Presentación</th>
+                    <th className="px-4 py-3 text-right">Cantidad</th>
+                    <th className="px-4 py-3 text-right">Costo unitario</th>
+                    <th className="px-4 py-3">Impuesto</th>
+                    <th className="px-4 py-3 text-right">Importe</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {lines.map((it, idx) => (
+                    <tr key={idx} className="hover:bg-slate-50">
+                      <td className="px-4 py-3 font-semibold text-slate-900">{it.product_name}</td>
+                      <td className="px-4 py-3 text-slate-600">
+                        {it.purchase_unit === 'caja' ? `${it.box_count} caja(s) x ${it.pieces_per_box}` : it.purchase_unit}
+                      </td>
+                      <td className="px-4 py-3 text-right font-medium text-slate-800">{it.quantity}</td>
+                      <td className="px-4 py-3 text-right text-slate-700">{formatCurrency(it.unit_cost_after_tax)}</td>
+                      <td className="px-4 py-3 text-xs text-slate-600">{taxLabel(it.tax_type)}</td>
+                      <td className="px-4 py-3 text-right font-bold text-slate-900">{formatCurrency(it.line_subtotal_after_tax)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
+        {/* Modal para pedir motivo al borrar compra y elegir si imprimir comprobante */}
+        <Modal open={deleteModalOpen} onClose={() => setDeleteModalOpen(false)} title={`Borrar compra ${viewItem.folio}`}>
+          <div className="space-y-4 text-sm">
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+              Al eliminar esta compra se <strong>restarán del inventario</strong> las cantidades ingresadas y se te avisará si existen precios editados asociados a los productos de esta compra.
+            </div>
+            <Field label="Motivo de eliminación *">
+              <Input
+                value={deleteReason}
+                onChange={(e) => setDeleteReason(e.target.value)}
+                placeholder="Ej. Error de captura, devolución al proveedor, factura duplicada..."
+              />
+            </Field>
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <Button type="button" variant="secondary" onClick={() => setDeleteModalOpen(false)}>
+                Cancelar
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={deletingPurchase || !deleteReason.trim()}
+                onClick={() => void handleDeletePurchase(false)}
+              >
+                {deletingPurchase && <Loader2 size={14} className="animate-spin" />}
+                Borrar sin ticket
+              </Button>
+              <button
+                type="button"
+                disabled={deletingPurchase || !deleteReason.trim()}
+                onClick={() => void handleDeletePurchase(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {deletingPurchase ? <Loader2 size={14} className="animate-spin" /> : <Printer size={14} />}
+                Borrar e imprimir ticket
+              </button>
+            </div>
+          </div>
+        </Modal>
+      </div>
+    );
+  }
 
   if (open) {
     const activeLine = lineItems[activeLineIndex] ?? lineItems[0];
@@ -1872,29 +2228,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         </Card>
       )}
 
-      <Modal open={Boolean(viewItem)} onClose={() => { setViewItem(null); setViewItems([]); }} title={viewItem ? `Detalle ${viewItem.folio}` : 'Detalle'}>
-        {viewItem && (
-          <div className="space-y-3 text-sm">
-            <div className="flex justify-between">
-              <span className="text-slate-500">Proveedor:</span>
-              <span className="font-semibold">{viewItem.supplier?.name || 'Proveedor'}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">Total:</span>
-              <span className="font-bold">{formatCurrency(Number(viewItem.total) || 0)}</span>
-            </div>
-            <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
-              {viewItems.map((it, i) => (
-                <div key={i} className="flex items-center justify-between px-3 py-2 text-xs">
-                  <span className="font-medium text-slate-800">{it.product_name}</span>
-                  <span className="text-slate-600">{it.quantity} · {formatCurrency(Number(it.line_total) || 0)}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </Modal>
-
       {/* Modal claro de cambios de precio con costo anterior, nuevo costo, precio de venta, ganancia y margen */}
       <Modal open={reviewOpen} onClose={() => setReviewOpen(false)} title="Cambios detectados en costo de compra">
         <div className="max-h-[75vh] space-y-4 overflow-y-auto pr-1 text-sm">
@@ -1913,7 +2246,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   </span>
                 </div>
 
-                {/* Resumen claro de costo anterior vs nuevo y ganancia/margen */}
                 <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs sm:grid-cols-4">
                   <div>
                     <span className="block text-slate-500">Costo anterior</span>
