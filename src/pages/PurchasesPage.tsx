@@ -92,7 +92,7 @@ interface DraftState {
   cashBoxId?: string;
   cashExit?: boolean;
 }
-interface CashBoxOption { id: string; name: string; registerId: string | null; }
+interface CashBoxOption { id: string; name: string; registerId: string | null; active?: boolean; }
 interface PurchaseReceipt {
   folio: string;
   pdfUrl: string;
@@ -259,7 +259,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
   const [supplierSearch, setSupplierSearch] = useState('');
 
-  // Modal "Nuevo producto" alineado con el catálogo de Productos (foto, códigos, departamentos, impuestos, margen, inventario y favorito/puntos)
+  // Modal "Nuevo producto" alineado con el catálogo de Productos
   const [newProductOpen, setNewProductOpen] = useState(false);
   const [npName, setNpName] = useState('');
   const [npSku, setNpSku] = useState('');
@@ -378,19 +378,61 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     [lineItems],
   );
 
+  // Carga de cajas activas y resolución robusta de turno abierto (RPC + consulta directa a cash_registers)
   const loadCashBoxes = useCallback(async (branchId: string) => {
-    const [{ data: boxes, error: boxesError }, { data: occupied, error: occError }] = await Promise.all([
-      supabase.from('cash_boxes').select('id, name').eq('branch_id', branchId).eq('active', true).order('name'),
+    const [{ data: boxes, error: boxesError }, { data: occupied, error: occError }, { data: openRegisters }] = await Promise.all([
+      supabase.from('cash_boxes').select('id, name, active').eq('branch_id', branchId).eq('active', true).order('name'),
       supabase.rpc('get_occupied_cash_boxes', { p_branch_id: branchId }),
+      supabase
+        .from('cash_registers')
+        .select('id, cash_box_id, status, closed_at')
+        .eq('branch_id', branchId)
+        .is('closed_at', null),
     ]);
-    if (boxesError || occError) {
-      console.error('cash boxes load failed', boxesError ?? occError);
+
+    if (boxesError) {
+      console.error('cash boxes load failed', boxesError);
       setCashBoxes([]);
       setError('No se pudieron cargar las cajas de la sucursal. Cierra y vuelve a abrir la pantalla.');
       return;
     }
-    const registerByBox = new Map(((occupied as { box_id: string; register_id: string }[]) ?? []).map((row) => [row.box_id, row.register_id]));
-    setCashBoxes(((boxes as { id: string; name: string }[]) ?? []).map((box) => ({ ...box, registerId: registerByBox.get(box.id) ?? null })));
+
+    if (occError) {
+      console.warn('get_occupied_cash_boxes warning, falling back to cash_registers:', occError);
+    }
+
+    const registerByBox = new Map<string, string>();
+
+    // 1) Priorizar registros de turnos abiertos directamente en cash_registers
+    for (const reg of (openRegisters as { id: string; cash_box_id?: string | null; status?: string | null; closed_at?: string | null }[]) ?? []) {
+      const isClosedByStatus = (reg.status ?? '').toLowerCase() === 'cerrado' || (reg.status ?? '').toLowerCase() === 'closed';
+      if (!isClosedByStatus && reg.cash_box_id && reg.id) {
+        registerByBox.set(reg.cash_box_id, reg.id);
+      }
+    }
+
+    // 2) Complementar con RPC get_occupied_cash_boxes
+    for (const row of (occupied as { box_id?: string; cash_box_id?: string; register_id?: string; id?: string }[]) ?? []) {
+      const boxKey = row.box_id ?? row.cash_box_id;
+      const regKey = row.register_id ?? row.id;
+      if (boxKey && regKey && !registerByBox.has(boxKey)) {
+        registerByBox.set(boxKey, regKey);
+      }
+    }
+
+    const mappedBoxes: CashBoxOption[] = ((boxes as { id: string; name: string; active?: boolean }[]) ?? [])
+      .filter((box) => box.active !== false)
+      .map((box) => ({
+        id: box.id,
+        name: box.name,
+        active: box.active,
+        registerId: registerByBox.get(box.id) ?? null,
+      }));
+
+    setCashBoxes(mappedBoxes);
+    if (mappedBoxes.length === 1 && mappedBoxes[0].registerId) {
+      setCashBoxId((prev) => prev || mappedBoxes[0].id);
+    }
   }, []);
 
   const openNew = (type: Tab) => {
@@ -686,7 +728,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     if (!supplierId) { setError('Selecciona un proveedor.'); return; }
     if (tab === 'purchases' && cashExit && !cashBoxId) { setError('Selecciona la caja de origen para registrar la salida.'); return; }
     const selectedCashBox = cashBoxes.find((box) => box.id === cashBoxId);
-    if (tab === 'purchases' && cashExit && !selectedCashBox?.registerId) { setError('La caja seleccionada no tiene un turno abierto para registrar la salida.'); return; }
+    if (tab === 'purchases' && cashExit && selectedCashBox?.active === false) { setError('La caja seleccionada no está activa.'); return; }
+    const canRegisterCashExit = Boolean(tab === 'purchases' && cashExit && selectedCashBox?.registerId);
     const validLines = lineItems.filter((l) => l.product_id);
     if (validLines.length === 0) { setError('Agrega al menos un producto.'); return; }
     if (validLines.some((line) => calculateLine(line).pieces <= 0)) { setError('Cada producto debe tener una cantidad válida.'); return; }
@@ -756,7 +799,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           if (!saved) console.error('Failed to update cost_price', productId);
         }
       }
-      if (cashExit && selectedCashBox?.registerId) {
+      if (canRegisterCashExit && selectedCashBox?.registerId) {
         const { error: cashError } = await supabase.from('cash_movements').insert({
           cash_register_id: selectedCashBox.registerId,
           type: 'egreso',
@@ -770,7 +813,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       const payment = paymentMethod === 'efectivo' ? 'Efectivo' : paymentMethod === 'transferencia' ? 'Transferencia' : paymentMethod === 'tarjeta' ? 'Tarjeta' : 'Crédito';
       const userName = profile?.full_name || user.email || 'Usuario';
       const userContact = [profile?.position, profile?.email || user.email].filter(Boolean).join(' · ');
-      const pdf = await createPurchasePdf({ branchName: currentBranch.name, supplierName, folio, userName, userContact, lines: itemPayload as PurchasePdfLine[], subtotal: totals.before, tax: totals.tax, total: totals.after, payment, cashBox: selectedCashBox?.name ?? '', createdAt });
+      const pdf = await createPurchasePdf({ branchName: currentBranch.name, supplierName, folio, userName, userContact, lines: itemPayload as PurchasePdfLine[], subtotal: totals.before, tax: totals.tax, total: totals.after, payment, cashBox: canRegisterCashExit ? (selectedCashBox?.name ?? '') : '', createdAt });
       const receiptData: PurchaseReceipt = {
         folio,
         pdfUrl: pdf.url,
@@ -779,9 +822,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         supplierName,
         branchName: currentBranch.name,
         payment,
-        cashBox: selectedCashBox?.name ?? '',
+        cashBox: canRegisterCashExit ? (selectedCashBox?.name ?? '') : '',
         total: totals.after,
-        cashExit: Boolean(cashExit && selectedCashBox?.registerId),
+        cashExit: canRegisterCashExit,
         createdAt,
         userName,
         validationCode: pdf.validationCode,
@@ -888,10 +931,11 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const activeLine = lineItems[activeLineIndex] ?? lineItems[0];
     const activeCalc = calculateLine(activeLine);
     const activeCmp = priceComparisonLabel(activeLine.original_cost_price, activeCalc.unitCostAfter);
+    const selectedBoxObj = cashBoxes.find((b) => b.id === cashBoxId);
 
     return (
       <div className="flex min-h-[calc(100vh-4rem)] flex-col bg-slate-100">
-        {/* Encabezado superior (sin azul) */}
+        {/* Encabezado superior */}
         <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 px-4 py-2.5 text-white">
           <div className="flex items-center gap-3">
             <button
@@ -924,7 +968,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </div>
         </div>
 
-        {/* Barra de captura: Búsqueda automática al escribir + Escáner + Nuevo producto + Folio + Fecha */}
+        {/* Barra de captura */}
         <div className="grid gap-2 border-b-2 border-orange-400 bg-amber-50/70 px-4 py-2.5 md:grid-cols-12">
           <div className="relative md:col-span-6">
             <div className="flex items-center rounded-lg border-2 border-emerald-700 bg-white px-2.5 py-1.5 shadow-xs">
@@ -986,7 +1030,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
               </button>
             </div>
 
-            {/* Resultados automáticos al escribir */}
             {liveDropdownOpen && captureQuery.trim() && (
               <div className="absolute left-0 right-0 z-30 mt-1 max-h-72 overflow-y-auto rounded-xl border border-slate-300 bg-white shadow-xl">
                 {liveSearchProducts.length === 0 ? (
@@ -1075,7 +1118,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </div>
         )}
 
-        {/* Submódulo superior MÁS GRANDE de captura / resultado de escaneo con foto y franja separadora */}
+        {/* Submódulo superior de captura */}
         <div className="mx-4 mt-3 rounded-xl border-2 border-orange-300 bg-amber-50/60 p-4 shadow-xs">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3 border-b-2 border-orange-400 pb-3">
             <div className="flex items-center gap-3">
@@ -1226,7 +1269,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </div>
         </div>
 
-        {/* Franja divisoria clara entre captura y lista */}
+        {/* Franja divisoria */}
         <div className="mx-4 mt-3 flex items-center gap-3">
           <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
             Partidas capturadas
@@ -1237,7 +1280,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </span>
         </div>
 
-        {/* Tabla de partidas compacta (más pequeña para dar prioridad a la captura superior) */}
+        {/* Tabla de partidas */}
         <div className="mx-4 mb-3 mt-2 max-h-44 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xs">
           <table className="w-full text-left text-xs">
             <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
@@ -1308,27 +1351,38 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </table>
         </div>
 
-        {/* Paso de cobro / caja al presionar SIGUIENTE en compras */}
+        {/* Paso de cobro / caja */}
         {showCheckoutStep && tab === 'purchases' && (
-          <div className="mx-4 mb-3 grid gap-3 rounded-xl border border-slate-300 bg-white p-3.5 shadow-xs sm:grid-cols-3">
-            <Select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
-              <option value="efectivo">Efectivo</option>
-              <option value="transferencia">Transferencia</option>
-              <option value="tarjeta">Tarjeta</option>
-              <option value="credito">Crédito</option>
-            </Select>
-            <Select value={cashBoxId} onChange={(e) => setCashBoxId(e.target.value)}>
-              <option value="">Caja de salida...</option>
-              {cashBoxes.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-            </Select>
-            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-              <input type="checkbox" checked={cashExit} onChange={(e) => setCashExit(e.target.checked)} />
-              Registrar salida de caja
-            </label>
+          <div className="mx-4 mb-3 space-y-2 rounded-xl border border-slate-300 bg-white p-3.5 shadow-xs">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
+                <option value="efectivo">Efectivo</option>
+                <option value="transferencia">Transferencia</option>
+                <option value="tarjeta">Tarjeta</option>
+                <option value="credito">Crédito</option>
+              </Select>
+              <Select value={cashBoxId} onChange={(e) => setCashBoxId(e.target.value)}>
+                <option value="">Caja de salida...</option>
+                {cashBoxes.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} {b.registerId ? '(Turno abierto)' : '(Sin turno abierto)'}
+                  </option>
+                ))}
+              </Select>
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                <input type="checkbox" checked={cashExit} onChange={(e) => setCashExit(e.target.checked)} />
+                Registrar salida de caja
+              </label>
+            </div>
+            {cashExit && selectedBoxObj && !selectedBoxObj.registerId && (
+              <p className="text-xs font-medium text-amber-700">
+                La caja &ldquo;{selectedBoxObj.name}&rdquo; está activa pero no reporta un turno abierto en este momento. La compra podrá guardarse y se omitirá el movimiento de egreso en caja hasta que abra turno.
+              </p>
+            )}
           </div>
         )}
 
-        {/* Barra inferior fija con botón grande de confirmar estilo SICAR */}
+        {/* Barra inferior fija */}
         <div className="sticky bottom-0 z-10 border-t border-slate-200 bg-white px-4 py-3">
           <div className="mb-2 flex items-center justify-between text-xs font-bold">
             <span className="text-emerald-700">MANTENER MARGEN DE UTILIDAD</span>
@@ -1409,7 +1463,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </div>
         </Modal>
 
-        {/* Pantalla completa/modal "Nuevo producto" idéntica a la del módulo de Productos */}
+        {/* Modal "Nuevo producto" */}
         <Modal open={newProductOpen} onClose={() => setNewProductOpen(false)} title="Nuevo producto">
           <div className="max-h-[75vh] space-y-5 overflow-y-auto pr-1 text-sm">
             <div>
