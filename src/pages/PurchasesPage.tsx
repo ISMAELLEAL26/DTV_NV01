@@ -3,7 +3,15 @@ import { jsPDF } from 'jspdf';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
 import { formatCurrency, formatDateTime, generateFolio } from '@/lib/format';
-import type { Branch, Product, ProductBranchPrice, Purchase, PurchaseItem, Supplier, SupplierOrder, SupplierOrderItem } from '@/lib/types';
+import type { Branch, Product, ProductBranchPrice, Purchase as BasePurchase, PurchaseItem, Supplier, SupplierOrder, SupplierOrderItem } from '@/lib/types';
+
+type Purchase = BasePurchase & {
+  notes?: string | Record<string, unknown> | null;
+  cancelled_at?: string | null;
+  cancel_reason?: string | null;
+  cash_box_id?: string | null;
+  payment_method?: string | null;
+};
 import Button from '@/components/Button';
 import Modal from '@/components/Modal';
 import { Field, Input, Select } from '@/components/Field';
@@ -81,7 +89,90 @@ interface PriceChangeEntry {
   newPrice3: string;
 }
 
+interface AppliedPriceChangeRecord {
+  product_id: string;
+  product_name: string;
+  old_cost: number;
+  new_cost: number;
+  old_sale_price: number;
+  new_sale_price: number;
+  old_price_2: number;
+  new_price_2: number;
+  old_price_3: number;
+  new_price_3: number;
+  profit_per_piece: number;
+  margin_pct: number;
+}
+
+interface PurchaseExtraMeta {
+  payment_method?: string;
+  cash_box_id?: string;
+  cash_box_name?: string;
+  cash_exit?: boolean;
+  cash_register_id?: string | null;
+  applied_price_changes?: AppliedPriceChangeRecord[];
+  cancel_reason?: string;
+  cancelled_at?: string;
+  cancelled_by?: string;
+  refunded_to_cash?: boolean;
+  stock_reverted?: boolean;
+}
+
 const DRAFT_KEY = 'purchase_draft_v2';
+const PRICE_CHANGE_DRAFT_KEY = 'purchase_price_change_draft_v1';
+
+interface PriceChangeDraftState {
+  folio: string;
+  purchaseId?: string;
+  branchId: string;
+  items: PriceChangeEntry[];
+  currentIndex: number;
+  savedAt: string;
+}
+
+function loadPriceChangeDraft(branchId?: string): PriceChangeDraftState | null {
+  try {
+    const raw = localStorage.getItem(PRICE_CHANGE_DRAFT_KEY) || sessionStorage.getItem(PRICE_CHANGE_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PriceChangeDraftState;
+    if (!parsed.items || parsed.items.length === 0) return null;
+    if (branchId && parsed.branchId && parsed.branchId !== branchId) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function savePriceChangeDraft(state: PriceChangeDraftState) {
+  try {
+    const serialized = JSON.stringify(state);
+    localStorage.setItem(PRICE_CHANGE_DRAFT_KEY, serialized);
+    sessionStorage.setItem(PRICE_CHANGE_DRAFT_KEY, serialized);
+  } catch { /* ignore */ }
+}
+
+function clearPriceChangeDraft() {
+  try {
+    localStorage.removeItem(PRICE_CHANGE_DRAFT_KEY);
+    sessionStorage.removeItem(PRICE_CHANGE_DRAFT_KEY);
+  } catch { /* ignore */ }
+}
+
+function parsePurchaseMeta(notes: unknown): PurchaseExtraMeta {
+  if (!notes) return {};
+  if (typeof notes === 'object') return (notes as PurchaseExtraMeta) || {};
+  if (typeof notes === 'string') {
+    const trimmed = notes.trim();
+    if (!trimmed) return {};
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object') return parsed as PurchaseExtraMeta;
+    } catch {
+      return { cancel_reason: trimmed };
+    }
+  }
+  return {};
+}
 
 interface DraftState {
   tab: Tab;
@@ -258,8 +349,13 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerLineIndex, setScannerLineIndex] = useState<number | null>(null);
   const [priceChanges, setPriceChanges] = useState<PriceChangeEntry[]>([]);
+  const [priceChangeIndex, setPriceChangeIndex] = useState(0);
+  const [priceChangeFolio, setPriceChangeFolio] = useState('');
+  const [priceChangePurchaseId, setPriceChangePurchaseId] = useState<string | undefined>(undefined);
+  const [priceChangeDraftAvailable, setPriceChangeDraftAvailable] = useState<PriceChangeDraftState | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [confirmingPriceChanges, setConfirmingPriceChanges] = useState(false);
+  const [summaryModalOpen, setSummaryModalOpen] = useState(false);
   const [activeLineIndex, setActiveLineIndex] = useState(0);
   const [purchaseFolio, setPurchaseFolio] = useState('');
   const [purchaseDate, setPurchaseDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -351,7 +447,22 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   useEffect(() => {
     const draft = loadDraft();
     if (draft) setHasDraft(true);
-  }, []);
+    const pcDraft = loadPriceChangeDraft(currentBranch?.id);
+    if (pcDraft) setPriceChangeDraftAvailable(pcDraft);
+  }, [currentBranch?.id]);
+
+  useEffect(() => {
+    if (reviewOpen && priceChanges.length > 0 && currentBranch) {
+      savePriceChangeDraft({
+        folio: priceChangeFolio || purchaseFolio || 'COMPRA',
+        purchaseId: priceChangePurchaseId,
+        branchId: currentBranch.id,
+        items: priceChanges,
+        currentIndex: priceChangeIndex,
+        savedAt: new Date().toISOString(),
+      });
+    }
+  }, [reviewOpen, priceChanges, priceChangeIndex, priceChangeFolio, priceChangePurchaseId, purchaseFolio, currentBranch]);
 
   useEffect(() => {
     if (open && lineItems.length > 0) {
@@ -768,7 +879,24 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     };
 
     if (tab === 'purchases') {
-      const { data, error: purchaseError } = await supabase.from('purchases').insert(common).select().maybeSingle();
+      const selectedBoxObj = cashBoxes.find((box) => box.id === cashBoxId);
+      const initialMeta: PurchaseExtraMeta = {
+        payment_method: paymentMethod,
+        cash_box_id: cashBoxId || undefined,
+        cash_box_name: selectedBoxObj?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : undefined),
+        cash_exit: Boolean(cashExit),
+        cash_register_id: selectedBoxObj?.registerId ?? null,
+        applied_price_changes: [],
+      };
+      const purchasePayloadWithMeta = {
+        ...common,
+        notes: JSON.stringify(initialMeta),
+      };
+      let insertRes = await supabase.from('purchases').insert(purchasePayloadWithMeta).select().maybeSingle();
+      if (insertRes.error && /notes/i.test(insertRes.error.message || '')) {
+        insertRes = await supabase.from('purchases').insert(common).select().maybeSingle();
+      }
+      const { data, error: purchaseError } = insertRes;
       if (purchaseError || !data) { console.error(purchaseError); setError('No se pudo guardar la compra.'); setSaving(false); return; }
       const { error: itemError } = await supabase.from('purchase_items').insert(itemPayload.map((item) => ({ ...item, purchase_id: data.id })));
       if (itemError) { console.error(itemError); setError('La compra se guardó, pero no se pudieron guardar sus productos.'); setSaving(false); return; }
@@ -871,7 +999,13 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
       if (changes.length > 0) {
         setPriceChanges(changes);
+        setPriceChangeIndex(0);
+        setPriceChangeFolio(folio);
+        setPriceChangePurchaseId((data as { id?: string })?.id);
         setReviewOpen(true);
+      } else {
+        clearPriceChangeDraft();
+        setPriceChangeDraftAvailable(null);
       }
     } else {
       const { data, error: orderError } = await supabase.from('supplier_orders').insert(common).select().maybeSingle();
@@ -887,6 +1021,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     setConfirmingPriceChanges(true);
     try {
       const editedNames: string[] = [];
+      const appliedRecords: AppliedPriceChangeRecord[] = [];
       for (const ch of priceChanges) {
         const parsedSale = Math.max(0, Number(ch.newSalePrice) || 0);
         const parsedP2 = Math.max(0, Number(ch.newPrice2) || 0);
@@ -899,15 +1034,45 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         });
         if (savedOk) {
           editedNames.push(`${ch.product.name} (${formatCurrency(parsedSale)})`);
+          const profitPerPiece = parsedSale - ch.newCost;
+          const marginPct = parsedSale > 0 ? (profitPerPiece / parsedSale) * 100 : 0;
+          appliedRecords.push({
+            product_id: ch.product.id,
+            product_name: ch.product.name,
+            old_cost: ch.oldCost,
+            new_cost: ch.newCost,
+            old_sale_price: Number(ch.product.sale_price || 0),
+            new_sale_price: parsedSale,
+            old_price_2: Number(ch.product.price_2 || 0),
+            new_price_2: parsedP2,
+            old_price_3: Number(ch.product.price_3 || 0),
+            new_price_3: parsedP3,
+            profit_per_piece: profitPerPiece,
+            margin_pct: marginPct,
+          });
         }
       }
+
+      if (priceChangePurchaseId && appliedRecords.length > 0) {
+        const targetPurchase = purchases.find((p) => p.id === priceChangePurchaseId);
+        const existingMeta = parsePurchaseMeta(targetPurchase?.notes);
+        const nextMeta: PurchaseExtraMeta = {
+          ...existingMeta,
+          applied_price_changes: appliedRecords,
+        };
+        await supabase.from('purchases').update({ notes: JSON.stringify(nextMeta) }).eq('id', priceChangePurchaseId);
+      }
+
+      clearPriceChangeDraft();
+      setPriceChangeDraftAvailable(null);
       setPurchaseReceipt((prev) => prev ? { ...prev, pendingPriceChanges: [] } : prev);
       setReviewOpen(false);
+      setPriceChangeIndex(0);
       await load();
       if (editedNames.length > 0 && viewItem) {
         setViewNotice({
           type: 'warning',
-          text: `Precios actualizados en esta compra: ${editedNames.join(', ')}. Si eliminas esta compra, revisa o restaura manualmente los precios editados de venta.`,
+          text: `Precios actualizados en esta compra: ${editedNames.join(', ')}. Si cancelas esta compra, revisa o restaura manualmente los precios editados de venta.`,
         });
       }
     } finally {
@@ -964,40 +1129,32 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
   const printPurchaseTicketAndExit = () => {
     if (!purchaseReceipt || !currentBranch) return;
-    const itemRows = purchaseReceipt.lines.map((line) => ({
-      label: `${line.product_name} (${line.quantity}x @ ${formatCurrency(line.unit_cost_after_tax)})`,
-      value: formatCurrency(line.line_subtotal_after_tax),
-    }));
+    const totalArticles = purchaseReceipt.lines.reduce((s, l) => s + Number(l.quantity || 0), 0);
+    const originBoxLabel = (purchaseReceipt.cashBox || (purchaseReceipt.cashExit ? 'CAJA 1' : 'NO APLICA')).toUpperCase();
+    const rows = buildOrderedPurchaseTicketRows({
+      lines: purchaseReceipt.lines,
+      totalArticles,
+      subVal: purchaseReceipt.subtotal,
+      taxVal: purchaseReceipt.tax,
+      totalVal: purchaseReceipt.total,
+      paymentLabel: purchaseReceipt.payment.toUpperCase(),
+      originBoxLabel,
+      createdLabel: purchaseReceipt.createdAt,
+      folioLabel: purchaseReceipt.folio,
+      supplierLabel: purchaseReceipt.supplierName.toUpperCase(),
+      userLabel: purchaseReceipt.userName.toUpperCase(),
+    });
 
     void printCashTicket({
       branch: currentBranch as Branch,
       logoUrl: PROGRAM_LOGO,
       storeName: currentBranch.name,
-      title: purchaseReceipt.cashExit
-        ? 'TICKET DE COMPRA Y SALIDA DE CAJA'
-        : 'TICKET COMPROBANTE DE COMPRA',
+      title: 'TICKET COMPROBANTE DE COMPRA',
       folio: purchaseReceipt.folio,
-      cashierName: purchaseReceipt.userName,
+      cashierName: purchaseReceipt.userName.toUpperCase(),
       createdAt: purchaseReceipt.createdAt,
       currencySymbol: '$',
-      rows: [
-        { label: 'SUCURSAL:', value: purchaseReceipt.branchName },
-        { label: 'FOLIO:', value: purchaseReceipt.folio },
-        { label: 'FECHA:', value: purchaseReceipt.createdAt },
-        { label: 'REALIZÓ:', value: purchaseReceipt.userName },
-        { label: 'PROVEEDOR:', value: purchaseReceipt.supplierName },
-        { label: 'MÉTODO PAGO:', value: purchaseReceipt.payment.toUpperCase() },
-        { label: 'ORIGEN / CAJA:', value: purchaseReceipt.cashBox || (purchaseReceipt.cashExit ? 'CAJA' : 'NO APLICA') },
-        { label: 'SALIDA CAJA:', value: purchaseReceipt.cashExit ? 'SÍ' : 'NO' },
-        ...itemRows,
-        { label: 'SUBTOTAL:', value: formatCurrency(purchaseReceipt.subtotal) },
-        { label: 'IMPUESTOS:', value: formatCurrency(purchaseReceipt.tax) },
-        {
-          label: purchaseReceipt.cashExit ? 'PAGADO (SALIDA):' : 'TOTAL PAGADO:',
-          value: formatCurrency(purchaseReceipt.total),
-        },
-        { label: 'VALIDACIÓN:', value: purchaseReceipt.validationCode },
-      ],
+      rows,
       signatureLine: true,
     });
   };
@@ -1072,19 +1229,35 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     pdf.doc.save(`${viewType === 'purchases' ? 'Compra' : 'Pedido'}_${viewItem.folio}.pdf`);
   };
 
-  const handleReprintTicketFromView = (isDeletionReceipt = false, reasonText = '') => {
-    if (!viewItem || !currentBranch) return;
-    const lines = mapViewItemsToReceiptLines();
-    const totalVal = Number(viewItem.total) || lines.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
-    const subVal = lines.reduce((s, l) => s + l.line_subtotal_before_tax, 0);
-    const taxVal = lines.reduce((s, l) => s + l.tax_amount, 0);
-    const totalArticles = lines.reduce((s, l) => s + Number(l.quantity || 0), 0);
-    const supplierLabel = (viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'PROVEEDOR').toUpperCase();
-    const createdLabel = formatDateTime(viewItem.created_at);
-    const userLabel = (profile?.full_name || user?.email || 'USUARIO').toUpperCase();
-    const matchedBox = cashBoxes.find((b) => b.id === cashBoxId);
-    const originBoxLabel = (matchedBox?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : 'CAJA 1')).toUpperCase();
-    const paymentLabel = (paymentMethod || 'efectivo').toUpperCase();
+  const buildOrderedPurchaseTicketRows = ({
+    lines,
+    totalArticles,
+    subVal,
+    taxVal,
+    totalVal,
+    paymentLabel,
+    originBoxLabel,
+    createdLabel,
+    folioLabel,
+    supplierLabel,
+    userLabel,
+    isCancellationReceipt = false,
+    reasonText = '',
+  }: {
+    lines: PurchaseReceiptLine[];
+    totalArticles: number;
+    subVal: number;
+    taxVal: number;
+    totalVal: number;
+    paymentLabel: string;
+    originBoxLabel: string;
+    createdLabel: string;
+    folioLabel: string;
+    supplierLabel: string;
+    userLabel: string;
+    isCancellationReceipt?: boolean;
+    reasonText?: string;
+  }) => {
     const fullDivider = '------------------------------------------------';
     const fitOneLine = (text: string, maxLen = 28) => {
       const clean = text.trim();
@@ -1116,33 +1289,65 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       ];
     });
 
-    const rows = [
+    return [
       ...formattedItemRows,
       { label: 'ARTICULOS RECIBIDOS:', value: String(totalArticles) },
       { label: 'SUBTOTAL:', value: formatCurrency(subVal) },
       { label: 'IMPUESTOS:', value: formatCurrency(taxVal) },
       {
-        label: isDeletionReceipt ? 'MONTO AJUSTADO:' : 'TOTAL PAGADO:',
+        label: isCancellationReceipt ? 'MONTO CANCELADO:' : 'TOTAL PAGADO:',
         value: formatCurrency(totalVal),
       },
       { label: 'METODO:', value: paymentLabel },
       { label: 'CAJA:', value: originBoxLabel },
-      ...(isDeletionReceipt ? [{ label: 'MOTIVO BAJA:', value: fitOneLine(reasonText || 'No especificado', 22) }] : []),
+      ...(isCancellationReceipt ? [{ label: 'MOTIVO CANC.:', value: fitOneLine(reasonText || 'No especificado', 22) }] : []),
       { label: fullDivider, value: '' },
       { label: 'FECHA:', value: createdLabel },
-      { label: 'FOLIO:', value: viewItem.folio },
+      { label: 'FOLIO:', value: folioLabel },
       { label: 'CAJA:', value: originBoxLabel },
-      { label: 'SUCURSAL:', value: fitOneLine(currentBranch.name.toUpperCase(), 24) },
+      { label: 'SUCURSAL:', value: fitOneLine((currentBranch?.name || 'SUCURSAL').toUpperCase(), 24) },
       { label: 'PROVEEDOR:', value: fitOneLine(supplierLabel, 24) },
       { label: 'REALIZO:', value: fitOneLine(userLabel, 24) },
     ];
+  };
+
+  const handleReprintTicketFromView = (isCancellationReceipt = false, reasonText = '') => {
+    if (!viewItem || !currentBranch) return;
+    const meta = parsePurchaseMeta((viewItem as Purchase).notes);
+    const lines = mapViewItemsToReceiptLines();
+    const totalVal = Number(viewItem.total) || lines.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
+    const subVal = lines.reduce((s, l) => s + l.line_subtotal_before_tax, 0);
+    const taxVal = lines.reduce((s, l) => s + l.tax_amount, 0);
+    const totalArticles = lines.reduce((s, l) => s + Number(l.quantity || 0), 0);
+    const supplierLabel = (viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'PROVEEDOR').toUpperCase();
+    const createdLabel = formatDateTime(viewItem.created_at);
+    const userLabel = (profile?.full_name || user?.email || 'USUARIO').toUpperCase();
+    const matchedBox = cashBoxes.find((b) => b.id === (meta.cash_box_id || cashBoxId));
+    const originBoxLabel = (meta.cash_box_name || matchedBox?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : 'CAJA 1')).toUpperCase();
+    const paymentLabel = (meta.payment_method || paymentMethod || 'efectivo').toUpperCase();
+
+    const rows = buildOrderedPurchaseTicketRows({
+      lines,
+      totalArticles,
+      subVal,
+      taxVal,
+      totalVal,
+      paymentLabel,
+      originBoxLabel,
+      createdLabel,
+      folioLabel: viewItem.folio,
+      supplierLabel,
+      userLabel,
+      isCancellationReceipt,
+      reasonText,
+    });
 
     void printCashTicket({
       branch: currentBranch as Branch,
       logoUrl: PROGRAM_LOGO,
       storeName: currentBranch.name,
-      title: isDeletionReceipt
-        ? 'COMPROBANTE DE ELIMINACIÓN DE COMPRA'
+      title: isCancellationReceipt
+        ? 'COMPROBANTE DE CANCELACIÓN DE COMPRA'
         : 'REIMPRESIÓN TICKET DE COMPRA',
       folio: viewItem.folio,
       cashierName: userLabel,
@@ -1153,20 +1358,29 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     });
   };
 
-  const handleDeletePurchase = async (printAfterDelete: boolean) => {
+  const handleCancelPurchase = async (printAfterCancel: boolean) => {
     if (!viewItem || !currentBranch) return;
     const cleanReason = deleteReason.trim();
     if (!cleanReason) {
-      setViewNotice({ type: 'error', text: 'Escribe el motivo para eliminar la compra.' });
+      setViewNotice({ type: 'error', text: 'Escribe el motivo para cancelar la compra.' });
       return;
     }
 
     setDeletingPurchase(true);
     try {
+      const currentP = viewItem as Purchase;
+      const meta = parsePurchaseMeta(currentP.notes);
+      const alreadyCancelled = (currentP.status || '').toLowerCase() === 'cancelada';
+      if (alreadyCancelled) {
+        setViewNotice({ type: 'warning', text: 'Esta compra ya se encuentra cancelada.' });
+        setDeleteModalOpen(false);
+        return;
+      }
+
       const linesToRevert = mapViewItemsToReceiptLines();
       const editedPricesWarnings: string[] = [];
 
-      // 1. Restar del stock / inventario los productos de la compra eliminada
+      // 1. Restar existencias ingresadas en el inventario de la sucursal
       for (const line of linesToRevert) {
         if (!line.product_id || line.quantity <= 0) continue;
         const { data: stockRow } = await supabase
@@ -1191,28 +1405,85 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         }
       }
 
-      // 2. Eliminar partidas y compra en Supabase
-      await supabase.from('purchase_items').delete().eq('purchase_id', viewItem.id);
-      const { error: delErr } = await supabase.from('purchases').delete().eq('id', viewItem.id);
-      if (delErr) {
-        console.error('delete purchase failed', delErr);
-        setViewNotice({ type: 'error', text: 'No se pudo eliminar la compra de la base de datos.' });
-        return;
+      // 2. Devolver a caja lo que se sacó si hubo salida de caja
+      let refundedToCash = false;
+      const totalVal = Number(currentP.total) || linesToRevert.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
+      let targetRegisterId = meta.cash_register_id || null;
+      if (!targetRegisterId && meta.cash_box_id) {
+        const { data: regRow } = await supabase
+          .from('cash_registers')
+          .select('id, status, closed_at')
+          .eq('cash_box_id', meta.cash_box_id)
+          .is('closed_at', null)
+          .maybeSingle();
+        if (regRow?.id) targetRegisterId = String(regRow.id);
+      }
+      if (!targetRegisterId && cashBoxes.length > 0) {
+        const boxMatch = cashBoxes.find((b) => b.id === (meta.cash_box_id || cashBoxId) && b.registerId) || cashBoxes.find((b) => b.registerId);
+        if (boxMatch?.registerId) targetRegisterId = boxMatch.registerId;
+      }
+      if ((meta.cash_exit || currentP.total > 0) && targetRegisterId && totalVal > 0) {
+        const { error: refundErr } = await supabase.from('cash_movements').insert({
+          cash_register_id: targetRegisterId,
+          type: 'ingreso',
+          amount: totalVal,
+          reason: `Devolución por cancelación de compra ${currentP.folio} · ${cleanReason}`,
+        });
+        if (!refundErr) refundedToCash = true;
       }
 
-      if (printAfterDelete) {
+      // 3. Marcar compra como cancelada (conservándola visible para consulta y resumen)
+      const updatedMeta: PurchaseExtraMeta = {
+        ...meta,
+        cancel_reason: cleanReason,
+        cancelled_at: new Date().toISOString(),
+        cancelled_by: profile?.full_name || user?.email || 'Usuario',
+        refunded_to_cash: refundedToCash,
+        stock_reverted: true,
+      };
+
+      const { error: updErr } = await supabase
+        .from('purchases')
+        .update({
+          status: 'cancelada',
+          notes: JSON.stringify(updatedMeta),
+        })
+        .eq('id', currentP.id);
+
+      if (updErr) {
+        const fallbackUpd = await supabase
+          .from('purchases')
+          .update({ status: 'cancelada' })
+          .eq('id', currentP.id);
+        if (fallbackUpd.error) {
+          console.error('cancel purchase failed', fallbackUpd.error);
+          setViewNotice({ type: 'error', text: 'No se pudo cancelar la compra en la base de datos.' });
+          return;
+        }
+      }
+
+      if (printAfterCancel) {
         handleReprintTicketFromView(true, cleanReason);
       }
 
+      const updatedPurchase: Purchase = {
+        ...currentP,
+        status: 'cancelada',
+        notes: JSON.stringify(updatedMeta),
+      };
+
       setDeleteModalOpen(false);
       setDeleteReason('');
-      setViewItem(null);
-      setViewItems([]);
+      setViewItem(updatedPurchase);
+      setViewNotice({
+        type: 'success',
+        text: `Compra ${currentP.folio} cancelada. Existencias descontadas del inventario${refundedToCash ? ' y monto devuelto a caja.' : '.'}`,
+      });
       await load();
 
       if (editedPricesWarnings.length > 0) {
         window.alert(
-          `Compra ${viewItem.folio} eliminada y stock descontado.\n\nAviso sobre precios editados:\nLos siguientes productos tienen precios asociados a esta compra; revísalos en tu catálogo si deseas ajustarlos:\n- ${editedPricesWarnings.join('\n- ')}`
+          `Compra ${currentP.folio} cancelada.\n\nAviso sobre precios editados:\nLos siguientes productos tienen precios asociados a esta compra; revísalos en tu catálogo si deseas ajustarlos:\n- ${editedPricesWarnings.join('\n- ')}`
         );
       }
     } finally {
@@ -1258,19 +1529,22 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" onClick={() => setSummaryModalOpen(true)}>
+              <FileText size={15} /> Ver resumen
+            </Button>
             <Button variant="secondary" onClick={() => void handleDownloadPdfFromView()}>
               <Download size={15} /> Descargar PDF
             </Button>
             <Button variant="secondary" onClick={() => handleReprintTicketFromView(false)}>
               <Printer size={15} /> Reimprimir ticket
             </Button>
-            {viewType === 'purchases' && (
+            {viewType === 'purchases' && (viewItem.status || '').toLowerCase() !== 'cancelada' && (
               <button
                 type="button"
                 onClick={() => { setDeleteReason(''); setDeleteModalOpen(true); }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-red-700"
               >
-                <Trash2 size={15} /> Borrar compra
+                <Trash2 size={15} /> Cancelar compra
               </button>
             )}
           </div>
@@ -1406,13 +1680,84 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           )}
         </Card>
 
-        {/* Modal para pedir motivo al borrar compra y elegir si imprimir comprobante */}
-        <Modal open={deleteModalOpen} onClose={() => setDeleteModalOpen(false)} title={`Borrar compra ${viewItem.folio}`}>
+        {/* Modal de Resumen Detallado de la Compra / Pedido */}
+        <Modal open={summaryModalOpen} onClose={() => setSummaryModalOpen(false)} title={`Resumen detallado · ${viewItem.folio}`}>
+          {(() => {
+            const pMeta = parsePurchaseMeta((viewItem as Purchase).notes);
+            const isCancelled = (viewItem.status || '').toLowerCase() === 'cancelada';
+            const changedList = pMeta.applied_price_changes ?? [];
+
+            return (
+              <div className="max-h-[75vh] space-y-3.5 overflow-y-auto pr-1 text-xs text-slate-700">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-sm text-slate-800">
+                  <p className="leading-relaxed">
+                    Se realizó {viewType === 'purchases' ? 'la compra' : 'el pedido'} con folio <strong>{viewItem.folio}</strong> al proveedor <strong>{supplierLabel}</strong> en la sucursal <strong>{currentBranch?.name || 'Sucursal'}</strong>, con un total de <strong>{totalArticlesReceived}</strong> artículo(s) y monto de <strong>{formatCurrency(totalVal)}</strong> ({boxLabel} · {paymentLabel}).
+                  </p>
+                  {isCancelled && (
+                    <p className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
+                      ESTADO: CANCELADA · Motivo: {pMeta.cancel_reason || 'No especificado'}. {pMeta.refunded_to_cash ? 'El monto fue devuelto a caja.' : ''} Se descontaron las existencias ingresadas del inventario.
+                    </p>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+                  <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Productos ingresados ({lines.length} partida(s) · {totalArticlesReceived} piezas)
+                  </h4>
+                  <div className="divide-y divide-slate-100">
+                    {lines.map((ln, i) => (
+                      <div key={i} className="flex items-center justify-between py-2">
+                        <div>
+                          <div className="font-bold text-slate-900">{ln.product_name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            Cantidad: {ln.quantity} · Costo unitario: {formatCurrency(ln.unit_cost_after_tax)} · {taxLabel(ln.tax_type)}
+                          </div>
+                        </div>
+                        <div className="font-bold text-slate-900">{formatCurrency(ln.line_subtotal_after_tax)}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                  <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Cambios de precio aplicados en esta compra ({changedList.length})
+                  </h4>
+                  {changedList.length === 0 ? (
+                    <p className="text-slate-500">No se registraron cambios de precio guardados en esta compra.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {changedList.map((ch, idx) => (
+                        <div key={idx} className="rounded-lg border border-slate-200 bg-white p-2.5">
+                          <div className="font-bold text-slate-900">{ch.product_name}</div>
+                          <div className="mt-1 flex flex-wrap gap-3 text-[11px] text-slate-600">
+                            <span>Costo: {formatCurrency(ch.old_cost)} → <strong>{formatCurrency(ch.new_cost)}</strong></span>
+                            <span>Precio venta: {formatCurrency(ch.old_sale_price)} → <strong className="text-emerald-700">{formatCurrency(ch.new_sale_price)}</strong></span>
+                            <span>Margen de ganancia: <strong>{ch.margin_pct.toFixed(1)}%</strong></span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <Button type="button" variant="secondary" onClick={() => setSummaryModalOpen(false)}>
+                    Cerrar resumen
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
+        </Modal>
+
+        {/* Modal para pedir motivo al cancelar compra y elegir si imprimir comprobante */}
+        <Modal open={deleteModalOpen} onClose={() => setDeleteModalOpen(false)} title={`Cancelar compra ${viewItem.folio}`}>
           <div className="space-y-4 text-sm">
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-              Al eliminar esta compra se <strong>restarán del inventario</strong> las cantidades ingresadas y se te avisará si existen precios editados asociados a los productos de esta compra.
+              Al cancelar esta compra se <strong>devolverá a caja lo que se sacó</strong> (si hubo salida de caja), se <strong>restarán del inventario</strong> las existencias ingresadas y la compra quedará registrada como <strong>CANCELADA</strong> para consulta.
             </div>
-            <Field label="Motivo de eliminación *">
+            <Field label="Motivo de cancelación *">
               <Input
                 value={deleteReason}
                 onChange={(e) => setDeleteReason(e.target.value)}
@@ -1421,25 +1766,25 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             </Field>
             <div className="flex flex-wrap justify-end gap-2 pt-2">
               <Button type="button" variant="secondary" onClick={() => setDeleteModalOpen(false)}>
-                Cancelar
+                Volver
               </Button>
               <Button
                 type="button"
                 variant="secondary"
                 disabled={deletingPurchase || !deleteReason.trim()}
-                onClick={() => void handleDeletePurchase(false)}
+                onClick={() => void handleCancelPurchase(false)}
               >
                 {deletingPurchase && <Loader2 size={14} className="animate-spin" />}
-                Borrar sin ticket
+                Cancelar sin ticket
               </Button>
               <button
                 type="button"
                 disabled={deletingPurchase || !deleteReason.trim()}
-                onClick={() => void handleDeletePurchase(true)}
+                onClick={() => void handleCancelPurchase(true)}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
               >
-                {deletingPurchase ? <Loader2 size={14} className="animate-spin" /> : <Printer size={14} />}
-                Borrar e imprimir ticket
+                {deletingPurchase ? <Loader2 size={14} className="animate-spin" /> : <Printer size={15} />}
+                Cancelar e imprimir ticket
               </button>
             </div>
           </div>
@@ -2215,6 +2560,37 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         </div>
       )}
 
+      {priceChangeDraftAvailable && !open && !reviewOpen && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-300 bg-orange-50 px-4 py-3 text-sm text-orange-950">
+          <span>
+            Tienes un borrador de <strong>cambio de precio</strong> pendiente ({priceChangeDraftAvailable.folio} · {priceChangeDraftAvailable.items.length} producto(s)).
+          </span>
+          <div className="flex gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setPriceChanges(priceChangeDraftAvailable.items);
+                setPriceChangeIndex(Math.min(priceChangeDraftAvailable.currentIndex || 0, priceChangeDraftAvailable.items.length - 1));
+                setPriceChangeFolio(priceChangeDraftAvailable.folio);
+                setPriceChangePurchaseId(priceChangeDraftAvailable.purchaseId);
+                setReviewOpen(true);
+              }}
+            >
+              Continuar cambio de precio
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                clearPriceChangeDraft();
+                setPriceChangeDraftAvailable(null);
+              }}
+            >
+              Descartar borrador
+            </Button>
+          </div>
+        </div>
+      )}
+
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-2">
           <button
@@ -2334,17 +2710,53 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         </Card>
       )}
 
-      {/* Modal claro de cambios de precio con costo anterior, nuevo costo, precio de venta, ganancia y margen */}
-      <Modal open={reviewOpen} onClose={() => setReviewOpen(false)} title="Cambios detectados en costo de compra">
-        <div className="max-h-[75vh] space-y-4 overflow-y-auto pr-1 text-sm">
-          {priceChanges.map((ch, idx) => {
-            const saleNum = Math.max(0, Number(ch.newSalePrice) || 0);
-            const profitAmount = saleNum - ch.newCost;
-            const marginPct = ch.newCost > 0 ? ((profitAmount / ch.newCost) * 100) : 0;
-            const netMarginPct = saleNum > 0 ? ((profitAmount / saleNum) * 100) : 0;
+      {/* Modal de cambios de precio: 1 margen único, contador X de N, botón Siguiente y borrador automático */}
+      <Modal
+        open={reviewOpen && priceChanges.length > 0}
+        onClose={() => {
+          if (currentBranch && priceChanges.length > 0) {
+            savePriceChangeDraft({
+              folio: priceChangeFolio || purchaseFolio || 'COMPRA',
+              purchaseId: priceChangePurchaseId,
+              branchId: currentBranch.id,
+              items: priceChanges,
+              currentIndex: priceChangeIndex,
+              savedAt: new Date().toISOString(),
+            });
+            setPriceChangeDraftAvailable({
+              folio: priceChangeFolio || purchaseFolio || 'COMPRA',
+              purchaseId: priceChangePurchaseId,
+              branchId: currentBranch.id,
+              items: priceChanges,
+              currentIndex: priceChangeIndex,
+              savedAt: new Date().toISOString(),
+            });
+          }
+          setReviewOpen(false);
+        }}
+        title={`Cambios de precio · ${priceChangeIndex + 1} de ${priceChanges.length}`}
+      >
+        {(() => {
+          const safeIdx = Math.min(Math.max(0, priceChangeIndex), priceChanges.length - 1);
+          const ch = priceChanges[safeIdx];
+          if (!ch) return null;
+          const saleNum = Math.max(0, Number(ch.newSalePrice) || 0);
+          const profitAmount = saleNum - ch.newCost;
+          const marginGainPct = saleNum > 0 ? ((profitAmount / saleNum) * 100) : 0;
+          const isLastItem = safeIdx >= priceChanges.length - 1;
 
-            return (
-              <div key={ch.product.id} className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+          return (
+            <div className="space-y-4 text-sm">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="rounded-full bg-slate-900 px-3 py-1 font-bold text-white">
+                  Producto {safeIdx + 1} de {priceChanges.length}
+                </span>
+                <span className="text-slate-500">
+                  Guardado en borrador automáticamente si sales del módulo
+                </span>
+              </div>
+
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
                   <span className="font-bold text-slate-900">{ch.product.name}</span>
                   <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${ch.diff > 0 ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>
@@ -2368,9 +2780,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                     </strong>
                   </div>
                   <div>
-                    <span className="block text-slate-500">Margen (s/costo / s/venta)</span>
-                    <strong className={`text-sm ${marginPct >= 0 ? 'text-slate-900' : 'text-red-600'}`}>
-                      {marginPct.toFixed(1)}% · {netMarginPct.toFixed(1)}%
+                    <span className="block text-slate-500">Margen de ganancia</span>
+                    <strong className={`text-sm ${marginGainPct >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                      {marginGainPct.toFixed(1)}%
                     </strong>
                   </div>
                 </div>
@@ -2384,7 +2796,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                       value={ch.newSalePrice}
                       onChange={(e) => {
                         const val = e.target.value;
-                        setPriceChanges((prev) => prev.map((item, i) => i === idx ? { ...item, newSalePrice: val } : item));
+                        setPriceChanges((prev) => prev.map((item, i) => i === safeIdx ? { ...item, newSalePrice: val } : item));
                       }}
                     />
                   </div>
@@ -2396,7 +2808,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                       value={ch.newPrice2}
                       onChange={(e) => {
                         const val = e.target.value;
-                        setPriceChanges((prev) => prev.map((item, i) => i === idx ? { ...item, newPrice2: val } : item));
+                        setPriceChanges((prev) => prev.map((item, i) => i === safeIdx ? { ...item, newPrice2: val } : item));
                       }}
                     />
                   </div>
@@ -2408,24 +2820,71 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                       value={ch.newPrice3}
                       onChange={(e) => {
                         const val = e.target.value;
-                        setPriceChanges((prev) => prev.map((item, i) => i === idx ? { ...item, newPrice3: val } : item));
+                        setPriceChanges((prev) => prev.map((item, i) => i === safeIdx ? { ...item, newPrice3: val } : item));
                       }}
                     />
                   </div>
                 </div>
               </div>
-            );
-          })}
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setReviewOpen(false)}>
-              Dejar pendiente
-            </Button>
-            <Button type="button" onClick={() => void handleConfirmPriceChanges()} disabled={confirmingPriceChanges}>
-              {confirmingPriceChanges && <Loader2 size={14} className="animate-spin" />}
-              Confirmar cambios de precio
-            </Button>
-          </div>
-        </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <div className="flex gap-2">
+                  {safeIdx > 0 && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => setPriceChangeIndex((prev) => Math.max(0, prev - 1))}
+                    >
+                      Anterior
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => {
+                      if (currentBranch) {
+                        savePriceChangeDraft({
+                          folio: priceChangeFolio || purchaseFolio || 'COMPRA',
+                          purchaseId: priceChangePurchaseId,
+                          branchId: currentBranch.id,
+                          items: priceChanges,
+                          currentIndex: safeIdx,
+                          savedAt: new Date().toISOString(),
+                        });
+                        setPriceChangeDraftAvailable({
+                          folio: priceChangeFolio || purchaseFolio || 'COMPRA',
+                          purchaseId: priceChangePurchaseId,
+                          branchId: currentBranch.id,
+                          items: priceChanges,
+                          currentIndex: safeIdx,
+                          savedAt: new Date().toISOString(),
+                        });
+                      }
+                      setReviewOpen(false);
+                    }}
+                  >
+                    Guardar borrador y salir
+                  </Button>
+                </div>
+
+                {!isLastItem ? (
+                  <button
+                    type="button"
+                    onClick={() => setPriceChangeIndex((prev) => Math.min(priceChanges.length - 1, prev + 1))}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                  >
+                    Siguiente ({safeIdx + 1} de {priceChanges.length})
+                  </button>
+                ) : (
+                  <Button type="button" onClick={() => void handleConfirmPriceChanges()} disabled={confirmingPriceChanges}>
+                    {confirmingPriceChanges && <Loader2 size={14} className="animate-spin" />}
+                    Confirmar cambios de precio
+                  </Button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </Modal>
 
       {/* Modal de comprobante: Ticket con salida de caja + firma + desglose, PDF y envío por correo */}
