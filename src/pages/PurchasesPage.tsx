@@ -35,6 +35,7 @@ type PurchaseUnit = 'pieza' | 'caja' | 'granel';
 type TaxType = 'sin_impuesto' | 'iva_16' | 'ieps_8' | 'iva_16_ieps_8';
 interface LineItem {
   product_id: string;
+  product_code?: string;
   product_name: string;
   purchase_unit: PurchaseUnit;
   box_count: string;
@@ -50,7 +51,7 @@ interface LineItem {
 }
 
 const blankLine = (): LineItem => ({
-  product_id: '', product_name: '', purchase_unit: 'pieza', box_count: '1',
+  product_id: '', product_code: '', product_name: '', purchase_unit: 'pieza', box_count: '1',
   pieces_per_box: '1', box_price: '0', piece_quantity: '1', tax_type: 'sin_impuesto',
   includes_tax: true, price_input: '0', unit_label: 'pieza', original_cost_price: null,
   image_url: null,
@@ -737,6 +738,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       return {
         ...line,
         product_id: value,
+        product_code: product?.barcode || product?.sku || product?.barcode_2 || '',
         product_name: product?.name ?? '',
         image_url: product?.image_url ?? null,
         price_input: String(product ? branchCost(product) : 0),
@@ -801,6 +803,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       return {
         ...line,
         product_id: product.id,
+        product_code: product.barcode || product.sku || product.barcode_2 || '',
         product_name: product.name,
         image_url: product.image_url ?? null,
         price_input: String(cost),
@@ -2395,6 +2398,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
               <tr>
                 <th className="px-3 py-2">Foto</th>
+                <th className="px-3 py-2">Código</th>
                 <th className="px-3 py-2">Cantidad</th>
                 <th className="px-3 py-2">U. Compra / Factor</th>
                 <th className="px-3 py-2">Producto</th>
@@ -2412,6 +2416,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   : line.purchase_unit === 'granel'
                     ? 'KILO / GRANEL'
                     : 'PZA';
+                const prodObj = line.product_id ? products.find((p) => p.id === line.product_id) : undefined;
+                const displayCode = line.product_code || prodObj?.barcode || prodObj?.sku || prodObj?.barcode_2 || '-';
 
                 return (
                   <tr
@@ -2427,6 +2433,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                           <ImageIcon size={13} />
                         </div>
                       )}
+                    </td>
+                    <td className="px-3 py-1.5 font-mono text-[11px] font-bold text-slate-700">
+                      {line.product_id ? displayCode : <span className="text-slate-400">-</span>}
                     </td>
                     <td className="px-3 py-1.5 font-semibold text-slate-800">
                       {calc.pieces.toFixed(4)}
