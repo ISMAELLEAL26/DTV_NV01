@@ -897,6 +897,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     setNpMarginMode('porcentaje');
     setNpMarginPct('0');
     setNpImageUrl('');
+    setNpPhotoFile(null);
     setNpStockQty('0');
     setNpMinStock('0');
     setNpFavorite(false);
@@ -944,11 +945,39 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     setNewProductOpen(true);
   };
 
+  const [npPhotoFile, setNpPhotoFile] = useState<File | null>(null);
+
   const handlePhotoFileChange = (file?: File) => {
     if (!file) return;
+    setNpPhotoFile(file);
     const reader = new FileReader();
-    reader.onload = () => setNpImageUrl(String(reader.result ?? ''));
+    reader.onload = () => {
+      const result = String(reader.result ?? '');
+      setNpImageUrl(result);
+    };
     reader.readAsDataURL(file);
+  };
+
+  const resolveProductImageUrl = async (productName: string): Promise<string | null> => {
+    if (npPhotoFile) {
+      try {
+        const ext = (npPhotoFile.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+        const safeSlug = productName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'producto';
+        const path = `products/${Date.now()}-${safeSlug}.${ext}`;
+        const buckets = ['products', 'product-images', 'images', 'uploads'];
+        for (const bucket of buckets) {
+          const up = await supabase.storage.from(bucket).upload(path, npPhotoFile, { upsert: true });
+          if (!up.error) {
+            const pub = supabase.storage.from(bucket).getPublicUrl(path);
+            if (pub?.data?.publicUrl) return pub.data.publicUrl;
+          }
+        }
+      } catch (e) {
+        console.warn('Storage upload fallback to data/url:', e);
+      }
+    }
+    const clean = npImageUrl.trim();
+    return clean ? clean : null;
   };
 
   const computedMarginPct = useMemo(() => {
@@ -964,6 +993,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     try {
       const costNum = Math.max(0, Number(npCost) || 0);
       const saleNum = Math.max(0, Number(npSalePrice) || 0);
+      const finalImageUrl = await resolveProductImageUrl(npName.trim());
       const basePayload: Record<string, unknown> = {
         name: npName.trim(),
         sku: npSku.trim() || null,
@@ -980,7 +1010,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         sale_price: saleNum,
         tax_rate: npTaxMode === 'iva_16' ? 16 : 0,
         ieps_rate: npTaxMode === 'ieps_8' ? 8 : 0,
-        image_url: npImageUrl.trim() || null,
+        image_url: finalImageUrl,
         favorite: npFavorite,
         earn_points: npEarnPoints,
         active: true,
@@ -999,6 +1029,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           sku: npSku.trim() || null,
           cost_price: costNum,
           sale_price: saleNum,
+          image_url: finalImageUrl,
           active: true,
         },
       ];
@@ -1019,8 +1050,10 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         setError(`No se pudo guardar el nuevo producto${reason}.`);
         return;
       }
-      const data = createdData;
-      const created = data as Product;
+      const created: Product = {
+        ...(createdData as Product),
+        image_url: (createdData as Product).image_url || finalImageUrl || null,
+      };
       if (currentBranch && (Number(npStockQty) > 0 || Number(npMinStock) > 0)) {
         await supabase.from('product_stock').insert({
           product_id: created.id,
