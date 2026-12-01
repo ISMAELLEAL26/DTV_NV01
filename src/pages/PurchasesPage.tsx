@@ -2204,7 +2204,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
               <div className="max-h-[75vh] space-y-3.5 overflow-y-auto pr-1 text-xs text-slate-700">
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-sm text-slate-800">
                   <p className="leading-relaxed">
-                    Se realizó {viewType === 'purchases' ? 'la compra' : 'el pedido'} con folio <strong>{viewItem.folio}</strong> al proveedor <strong>{supplierLabel}</strong> en la sucursal <strong>{currentBranch?.name || 'Sucursal'}</strong>, con un total de <strong>{totalArticlesReceived}</strong> artículo(s) y monto de <strong>{formatCurrency(totalVal)}</strong> ({boxLabel} · {paymentLabel}).
+                    Se realizó {viewType === 'purchases' ? 'la compra' : 'el pedido'} con folio <strong>{viewItem.folio}</strong> al proveedor <strong>{supplierLabel}</strong> en la sucursal <strong>{itemBranchName}</strong>, con un total de <strong>{totalArticlesReceived}</strong> artículo(s) y monto de <strong>{formatCurrency(totalVal)}</strong> ({boxLabel} · {paymentLabel}).
                   </p>
                   {isCancelled && (
                     <p className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
