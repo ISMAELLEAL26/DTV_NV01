@@ -111,6 +111,8 @@ interface PurchaseExtraMeta {
   cash_box_name?: string;
   cash_exit?: boolean;
   cash_register_id?: string | null;
+  created_by_name?: string;
+  created_by_contact?: string;
   applied_price_changes?: AppliedPriceChangeRecord[];
   cancel_reason?: string;
   cancelled_at?: string;
@@ -454,6 +456,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [orders, setOrders] = useState<SupplierOrder[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [profilesById, setProfilesById] = useState<Record<string, { full_name?: string | null; name?: string | null; display_name?: string | null; email?: string | null; position?: string | null }>>({});
   const [branchPriceRows, setBranchPriceRows] = useState<ProductBranchPrice[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -570,13 +573,31 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       allProducts.push(...((data as Product[]) ?? []));
       if ((data ?? []).length < 1000) break;
     }
-    const [{ data: purchaseRows }, { data: orderRows }, { data: supplierRows }, catRes, deptRes] = await Promise.all([
+    const [{ data: purchaseRows }, { data: orderRows }, { data: supplierRows }, profileRes, catRes, deptRes] = await Promise.all([
       supabase.from('purchases').select('*, supplier:suppliers(*)').eq('branch_id', currentBranch.id).order('created_at', { ascending: false }).limit(100),
       supabase.from('supplier_orders').select('*, supplier:suppliers(*)').eq('branch_id', currentBranch.id).order('created_at', { ascending: false }).limit(100),
       supabase.from('suppliers').select('*').order('name'),
+      supabase.from('profiles').select('*').limit(1000),
       supabase.from('categories').select('*').limit(500),
       supabase.from('departments').select('*').limit(500),
     ]);
+
+    const profileMap: Record<string, { full_name?: string | null; name?: string | null; display_name?: string | null; email?: string | null; position?: string | null }> = {};
+    if (!profileRes.error && Array.isArray(profileRes.data)) {
+      for (const pr of profileRes.data as Array<Record<string, unknown>>) {
+        const pid = String(pr.id ?? pr.user_id ?? '').trim();
+        if (pid) {
+          profileMap[pid] = {
+            full_name: (pr.full_name as string | null) ?? null,
+            name: (pr.name as string | null) ?? null,
+            display_name: (pr.display_name as string | null) ?? null,
+            email: (pr.email as string | null) ?? null,
+            position: (pr.position as string | null) ?? null,
+          };
+        }
+      }
+    }
+    setProfilesById(profileMap);
 
     const loadedCats: string[] = [];
     if (!catRes.error && Array.isArray(catRes.data)) {
@@ -1272,12 +1293,16 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
     if (tab === 'purchases') {
       const selectedBoxObj = cashBoxes.find((box) => box.id === cashBoxId);
+      const creatorName = (profile?.full_name || user.email || 'Usuario').trim();
+      const creatorContact = [profile?.position, profile?.email || user.email].filter(Boolean).join(' · ');
       const initialMeta: PurchaseExtraMeta = {
         payment_method: paymentMethod,
         cash_box_id: cashBoxId || undefined,
         cash_box_name: selectedBoxObj?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : undefined),
         cash_exit: Boolean(cashExit),
         cash_register_id: selectedBoxObj?.registerId ?? null,
+        created_by_name: creatorName,
+        created_by_contact: creatorContact,
         applied_price_changes: [],
       };
       const purchasePayloadWithMeta = {
@@ -1601,8 +1626,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const taxVal = lines.reduce((s, l) => s + l.tax_amount, 0);
     const supplierLabel = viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'Proveedor';
     const createdLabel = formatDateTime(viewItem.created_at);
-    const userLabel = profile?.full_name || user?.email || 'Usuario';
-    const userContactLabel = [profile?.position, profile?.email || user?.email].filter(Boolean).join(' · ');
+    const recUser = resolveRecordUser((viewItem as { user_id?: string | null }).user_id, (viewItem as Purchase).notes);
+    const userLabel = recUser.name;
+    const userContactLabel = recUser.contact;
 
     const pdf = await buildPurchasePdfDocument({
       branchName: currentBranch.name,
@@ -1713,7 +1739,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const totalArticles = lines.reduce((s, l) => s + Number(l.quantity || 0), 0);
     const supplierLabel = (viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'PROVEEDOR').toUpperCase();
     const createdLabel = formatDateTime(viewItem.created_at);
-    const userLabel = (profile?.full_name || user?.email || 'USUARIO').toUpperCase();
+    const userLabel = resolveRecordUser((viewItem as { user_id?: string | null }).user_id, (viewItem as Purchase).notes).name.toUpperCase();
     const matchedBox = cashBoxes.find((b) => b.id === (meta.cash_box_id || cashBoxId));
     const originBoxLabel = (meta.cash_box_name || matchedBox?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : 'CAJA 1')).toUpperCase();
     const paymentLabel = (meta.payment_method || paymentMethod || 'efectivo').toUpperCase();
@@ -1887,6 +1913,35 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
   if (loading) return <div className="p-6"><Spinner size={32} /></div>;
 
+
+  const resolveRecordUser = (recordUserId?: string | null, recordNotes?: unknown) => {
+    const meta = parsePurchaseMeta(recordNotes);
+    if (meta.created_by_name && meta.created_by_name.trim()) {
+      return {
+        name: meta.created_by_name.trim(),
+        contact: (meta.created_by_contact || '').trim(),
+      };
+    }
+    if (recordUserId && profilesById[recordUserId]) {
+      const p = profilesById[recordUserId];
+      const name = (p.full_name || p.name || p.display_name || p.email || '').trim();
+      const contact = [p.position, p.email].filter(Boolean).join(' · ');
+      if (name) return { name, contact };
+    }
+    if (recordUserId && user?.id && recordUserId === user.id) {
+      const name = (profile?.full_name || user.email || 'Usuario').trim();
+      const contact = [profile?.position, profile?.email || user.email].filter(Boolean).join(' · ');
+      return { name, contact };
+    }
+    if (recordUserId) {
+      return { name: `Usuario #${recordUserId.slice(0, 8)}`, contact: '' };
+    }
+    return {
+      name: 'Sin usuario asignado',
+      contact: '',
+    };
+  };
+
   // Vista integrada de detalle de compra / pedido (no flotante)
   if (viewItem && !open) {
     const lines = mapViewItemsToReceiptLines();
@@ -1895,7 +1950,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const taxVal = lines.reduce((s, l) => s + l.tax_amount, 0);
     const totalArticlesReceived = lines.reduce((s, l) => s + Number(l.quantity || 0), 0);
     const supplierLabel = viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'Proveedor';
-    const buyerLabel = profile?.full_name || user?.email || 'Usuario';
+    const recordUser = resolveRecordUser((viewItem as { user_id?: string | null }).user_id, (viewItem as Purchase).notes);
+    const buyerLabel = recordUser.name;
     const matchedBox = cashBoxes.find((b) => b.id === cashBoxId);
     const boxLabel = matchedBox?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : 'CAJA 1');
     const paymentLabel = (paymentMethod || 'efectivo').toUpperCase();
@@ -3220,6 +3276,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   <tr>
                     <th className="px-4 py-3">Folio</th>
                     <th className="px-4 py-3">Proveedor</th>
+                    <th className="px-4 py-3">Realizó</th>
                     <th className="px-4 py-3">Fecha</th>
                     <th className="px-4 py-3">Estado</th>
                     <th className="px-4 py-3 text-right">Total</th>
@@ -3227,20 +3284,24 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredPurchases.map((p) => (
-                    <tr key={p.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3 font-semibold text-slate-800">{p.folio}</td>
-                      <td className="px-4 py-3 text-slate-700">{p.supplier?.name || 'Proveedor'}</td>
-                      <td className="px-4 py-3 text-slate-500">{formatDateTime(p.created_at)}</td>
-                      <td className="px-4 py-3"><Badge>{p.status || 'recibida'}</Badge></td>
-                      <td className="px-4 py-3 text-right font-bold text-slate-900">{formatCurrency(Number(p.total) || 0)}</td>
-                      <td className="px-4 py-3 text-right">
-                        <Button variant="secondary" onClick={() => void view(p, 'purchases')}>
-                          <Eye size={15} /> Ver
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredPurchases.map((p) => {
+                    const who = resolveRecordUser((p as { user_id?: string | null }).user_id, p.notes);
+                    return (
+                      <tr key={p.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-3 font-semibold text-slate-800">{p.folio}</td>
+                        <td className="px-4 py-3 text-slate-700">{p.supplier?.name || 'Proveedor'}</td>
+                        <td className="px-4 py-3 text-xs font-medium text-slate-700">{who.name}</td>
+                        <td className="px-4 py-3 text-slate-500">{formatDateTime(p.created_at)}</td>
+                        <td className="px-4 py-3"><Badge>{p.status || 'recibida'}</Badge></td>
+                        <td className="px-4 py-3 text-right font-bold text-slate-900">{formatCurrency(Number(p.total) || 0)}</td>
+                        <td className="px-4 py-3 text-right">
+                          <Button variant="secondary" onClick={() => void view(p, 'purchases')}>
+                            <Eye size={15} /> Ver
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -3257,6 +3318,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   <tr>
                     <th className="px-4 py-3">Folio</th>
                     <th className="px-4 py-3">Proveedor</th>
+                    <th className="px-4 py-3">Realizó</th>
                     <th className="px-4 py-3">Fecha</th>
                     <th className="px-4 py-3">Estado</th>
                     <th className="px-4 py-3 text-right">Total</th>
@@ -3264,10 +3326,13 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredOrders.map((o) => (
+                  {filteredOrders.map((o) => {
+                    const who = resolveRecordUser((o as { user_id?: string | null }).user_id);
+                    return (
                     <tr key={o.id} className="hover:bg-slate-50">
                       <td className="px-4 py-3 font-semibold text-slate-800">{o.folio}</td>
                       <td className="px-4 py-3 text-slate-700">{o.supplier?.name || 'Proveedor'}</td>
+                      <td className="px-4 py-3 text-xs font-medium text-slate-700">{who.name}</td>
                       <td className="px-4 py-3 text-slate-500">{formatDateTime(o.created_at)}</td>
                       <td className="px-4 py-3">
                         <select
@@ -3288,7 +3353,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                         </Button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
