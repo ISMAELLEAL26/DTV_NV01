@@ -458,6 +458,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [products, setProducts] = useState<Product[]>([]);
   const [profilesById, setProfilesById] = useState<Record<string, { full_name?: string | null; name?: string | null; display_name?: string | null; email?: string | null; position?: string | null }>>({});
   const [branchPriceRows, setBranchPriceRows] = useState<ProductBranchPrice[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('current');
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState(false);
@@ -544,6 +546,30 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const purchaseListScrollRef = useRef<HTMLDivElement | null>(null);
   const leftCaptureScrollRef = useRef<HTMLDivElement | null>(null);
 
+  const isOwnerUser = useMemo(() => {
+    const pObj = (profile ?? {}) as Record<string, unknown>;
+    const roleStr = String(pObj.role ?? pObj.rol ?? pObj.user_role ?? pObj.position ?? '').toLowerCase();
+    const nameStr = String(pObj.full_name ?? pObj.name ?? pObj.display_name ?? '').toLowerCase();
+    const emailStr = String(user?.email ?? pObj.email ?? '').toLowerCase();
+    if (roleStr.includes('admin') || roleStr.includes('owner') || roleStr.includes('dueño') || roleStr.includes('encargado') || roleStr.includes('gerente')) {
+      return true;
+    }
+    if (nameStr.includes('ismael') && nameStr.includes('leal')) return true;
+    if (emailStr.includes('ismael')) return true;
+    return false;
+  }, [profile, user]);
+
+  const effectiveBranchFilter = isOwnerUser ? selectedBranchFilter : 'current';
+  const branchNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    if (currentBranch?.id && currentBranch?.name) map.set(currentBranch.id, currentBranch.name);
+    for (const b of branches) {
+      if (b?.id && b?.name) map.set(b.id, b.name);
+    }
+    return map;
+  }, [branches, currentBranch]);
+
+
   const branchRowByProduct = useMemo(() => {
     const map = new Map<string, ProductBranchPrice>();
     for (const row of branchPriceRows) if (row.branch_id === currentBranch?.id) map.set(row.product_id, row);
@@ -573,14 +599,30 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       allProducts.push(...((data as Product[]) ?? []));
       if ((data ?? []).length < 1000) break;
     }
-    const [{ data: purchaseRows }, { data: orderRows }, { data: supplierRows }, profileRes, catRes, deptRes] = await Promise.all([
-      supabase.from('purchases').select('*, supplier:suppliers(*)').eq('branch_id', currentBranch.id).order('created_at', { ascending: false }).limit(100),
-      supabase.from('supplier_orders').select('*, supplier:suppliers(*)').eq('branch_id', currentBranch.id).order('created_at', { ascending: false }).limit(100),
+    const filterMode = isOwnerUser ? selectedBranchFilter : 'current';
+    let purchasesQuery = supabase.from('purchases').select('*, supplier:suppliers(*)').order('created_at', { ascending: false }).limit(250);
+    let ordersQuery = supabase.from('supplier_orders').select('*, supplier:suppliers(*)').order('created_at', { ascending: false }).limit(250);
+    if (filterMode === 'current') {
+      purchasesQuery = purchasesQuery.eq('branch_id', currentBranch.id);
+      ordersQuery = ordersQuery.eq('branch_id', currentBranch.id);
+    } else if (filterMode && filterMode !== 'all') {
+      purchasesQuery = purchasesQuery.eq('branch_id', filterMode);
+      ordersQuery = ordersQuery.eq('branch_id', filterMode);
+    }
+
+    const [{ data: purchaseRows }, { data: orderRows }, { data: supplierRows }, profileRes, catRes, deptRes, branchRes] = await Promise.all([
+      purchasesQuery,
+      ordersQuery,
       supabase.from('suppliers').select('*').order('name'),
       supabase.from('profiles').select('*').limit(1000),
       supabase.from('categories').select('*').limit(500),
       supabase.from('departments').select('*').limit(500),
+      supabase.from('branches').select('*').order('name'),
     ]);
+
+    if (!branchRes.error && Array.isArray(branchRes.data)) {
+      setBranches(branchRes.data as Branch[]);
+    }
 
     const profileMap: Record<string, { full_name?: string | null; name?: string | null; display_name?: string | null; email?: string | null; position?: string | null }> = {};
     if (!profileRes.error && Array.isArray(profileRes.data)) {
@@ -625,7 +667,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     setProducts(hydratedProducts);
     setBranchPriceRows(await fetchAllBranchPrices());
     setLoading(false);
-  }, [currentBranch]);
+  }, [currentBranch, isOwnerUser, selectedBranchFilter]);
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
@@ -688,8 +730,22 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, open]);
 
-  const filteredPurchases = useMemo(() => searchAndRank(search, purchases, (item) => [item.folio ?? '', item.supplier?.name ?? '']), [purchases, search]);
-  const filteredOrders = useMemo(() => searchAndRank(search, orders, (item) => [item.folio ?? '', item.supplier?.name ?? '']), [orders, search]);
+  const filteredPurchases = useMemo(
+    () => searchAndRank(search, purchases, (item) => [
+      item.folio ?? '',
+      item.supplier?.name ?? '',
+      branchNameById.get(String((item as { branch_id?: string }).branch_id ?? '')) ?? '',
+    ]),
+    [purchases, search, branchNameById],
+  );
+  const filteredOrders = useMemo(
+    () => searchAndRank(search, orders, (item) => [
+      item.folio ?? '',
+      item.supplier?.name ?? '',
+      branchNameById.get(String((item as { branch_id?: string }).branch_id ?? '')) ?? '',
+    ]),
+    [orders, search, branchNameById],
+  );
   const selectedSupplier = suppliers.find((supplier) => supplier.id === supplierId);
   const filteredSuppliers = useMemo(
     () => searchAndRank(supplierSearch, suppliers, (s) => [s.commercial_name ?? '', s.name ?? '', s.rfc ?? '']),
@@ -1777,7 +1833,12 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   };
 
   const handleCancelPurchase = async (printAfterCancel: boolean) => {
+    if (!isOwnerUser) {
+      setViewNotice({ type: 'error', text: 'Solo el usuario administrador/encargado autorizado puede cancelar compras.' });
+      return;
+    }
     if (!viewItem || !currentBranch) return;
+    const targetBranchId = String((viewItem as { branch_id?: string | null }).branch_id || currentBranch.id);
     const cleanReason = deleteReason.trim();
     if (!cleanReason) {
       setViewNotice({ type: 'error', text: 'Escribe el motivo para cancelar la compra.' });
@@ -1805,7 +1866,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           .from('product_stock')
           .select('id, quantity')
           .eq('product_id', line.product_id)
-          .eq('branch_id', currentBranch.id)
+          .eq('branch_id', targetBranchId)
           .maybeSingle();
 
         if (stockRow) {
@@ -1949,6 +2010,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const subVal = lines.reduce((s, l) => s + l.line_subtotal_before_tax, 0);
     const taxVal = lines.reduce((s, l) => s + l.tax_amount, 0);
     const totalArticlesReceived = lines.reduce((s, l) => s + Number(l.quantity || 0), 0);
+    const itemBranchId = String((viewItem as { branch_id?: string | null }).branch_id || currentBranch?.id || '');
+    const itemBranchName = branchNameById.get(itemBranchId) || currentBranch?.name || 'Sucursal';
     const supplierLabel = viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'Proveedor';
     const recordUser = resolveRecordUser((viewItem as { user_id?: string | null }).user_id, (viewItem as Purchase).notes);
     const buyerLabel = recordUser.name;
@@ -1971,22 +2034,24 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                 <Badge>{viewItem.status || (viewType === 'purchases' ? 'recibida' : 'pendiente')}</Badge>
               </div>
               <p className="text-xs text-slate-500">
-                Proveedor: <strong>{supplierLabel}</strong> · Sucursal: <strong>{currentBranch?.name || 'Sucursal'}</strong> · Realizó: <strong>{buyerLabel}</strong> · Fecha: {formatDateTime(viewItem.created_at)}
+                Proveedor: <strong>{supplierLabel}</strong> · Sucursal: <strong>{itemBranchName}</strong> · Realizó: <strong>{buyerLabel}</strong> · Fecha: {formatDateTime(viewItem.created_at)}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" onClick={() => setSummaryModalOpen(true)}>
-              <FileText size={15} /> Ver resumen
-            </Button>
+            {isOwnerUser && (
+              <Button variant="secondary" onClick={() => setSummaryModalOpen(true)}>
+                <FileText size={15} /> Ver resumen
+              </Button>
+            )}
             <Button variant="secondary" onClick={() => void handleDownloadPdfFromView()}>
               <Download size={15} /> Descargar PDF
             </Button>
             <Button variant="secondary" onClick={() => handleReprintTicketFromView(false)}>
               <Printer size={15} /> Reimprimir ticket
             </Button>
-            {viewType === 'purchases' && (viewItem.status || '').toLowerCase() !== 'cancelada' && (
+            {isOwnerUser && viewType === 'purchases' && (viewItem.status || '').toLowerCase() !== 'cancelada' && (
               <button
                 type="button"
                 onClick={() => { setDeleteReason(''); setDeleteModalOpen(true); }}
@@ -2014,7 +2079,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <span className="text-xs text-slate-500">Sucursal</span>
-            <div className="mt-1 text-sm font-bold text-slate-900">{currentBranch?.name || 'Sucursal'}</div>
+            <div className="mt-1 text-sm font-bold text-slate-900">{itemBranchName}</div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <span className="text-xs text-slate-500">Realizó la compra</span>
@@ -3261,8 +3326,26 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         </div>
       </div>
 
-      <div className="mb-4">
-        <SearchInput value={search} onChange={setSearch} placeholder="Buscar por folio o proveedor..." />
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-[240px] flex-1">
+          <SearchInput value={search} onChange={setSearch} placeholder="Buscar por folio, proveedor o sucursal..." />
+        </div>
+        {isOwnerUser && (
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold text-slate-600">Sucursal:</span>
+            <select
+              value={selectedBranchFilter}
+              onChange={(e) => setSelectedBranchFilter(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 shadow-2xs"
+            >
+              <option value="current">Actual ({currentBranch?.name || 'Sucursal'})</option>
+              <option value="all">Todas las sucursales</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>{b.name}</option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {tab === 'purchases' ? (
@@ -3276,6 +3359,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   <tr>
                     <th className="px-4 py-3">Folio</th>
                     <th className="px-4 py-3">Proveedor</th>
+                    {isOwnerUser && <th className="px-4 py-3">Sucursal</th>}
                     <th className="px-4 py-3">Realizó</th>
                     <th className="px-4 py-3">Fecha</th>
                     <th className="px-4 py-3">Estado</th>
@@ -3290,6 +3374,11 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                       <tr key={p.id} className="hover:bg-slate-50">
                         <td className="px-4 py-3 font-semibold text-slate-800">{p.folio}</td>
                         <td className="px-4 py-3 text-slate-700">{p.supplier?.name || 'Proveedor'}</td>
+                        {isOwnerUser && (
+                          <td className="px-4 py-3 text-xs font-semibold text-slate-600">
+                            {branchNameById.get(String((p as { branch_id?: string }).branch_id ?? '')) || currentBranch?.name || 'Sucursal'}
+                          </td>
+                        )}
                         <td className="px-4 py-3 text-xs font-medium text-slate-700">{who.name}</td>
                         <td className="px-4 py-3 text-slate-500">{formatDateTime(p.created_at)}</td>
                         <td className="px-4 py-3"><Badge>{p.status || 'recibida'}</Badge></td>
@@ -3318,6 +3407,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   <tr>
                     <th className="px-4 py-3">Folio</th>
                     <th className="px-4 py-3">Proveedor</th>
+                    {isOwnerUser && <th className="px-4 py-3">Sucursal</th>}
                     <th className="px-4 py-3">Realizó</th>
                     <th className="px-4 py-3">Fecha</th>
                     <th className="px-4 py-3">Estado</th>
@@ -3332,6 +3422,11 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                     <tr key={o.id} className="hover:bg-slate-50">
                       <td className="px-4 py-3 font-semibold text-slate-800">{o.folio}</td>
                       <td className="px-4 py-3 text-slate-700">{o.supplier?.name || 'Proveedor'}</td>
+                      {isOwnerUser && (
+                        <td className="px-4 py-3 text-xs font-semibold text-slate-600">
+                          {branchNameById.get(String((o as { branch_id?: string }).branch_id ?? '')) || currentBranch?.name || 'Sucursal'}
+                        </td>
+                      )}
                       <td className="px-4 py-3 text-xs font-medium text-slate-700">{who.name}</td>
                       <td className="px-4 py-3 text-slate-500">{formatDateTime(o.created_at)}</td>
                       <td className="px-4 py-3">
