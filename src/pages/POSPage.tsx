@@ -64,6 +64,7 @@ export default function POSPage() {
   const [presentations, setPresentations] = useState<ProductPresentation[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [ads, setAds] = useState<Ad[]>([]);
   const [adIndex, setAdIndex] = useState(0);
@@ -119,7 +120,6 @@ export default function POSPage() {
   const [qrUrl, setQrUrl] = useState<string>('');
   const [saleStartedAt, setSaleStartedAt] = useState<number | null>(null);
   const [saleElapsed, setSaleElapsed] = useState(0);
-  const [newSaleOpen, setNewSaleOpen] = useState(false);
   const [pendingRecharge, setPendingRecharge] = useState<RechargeServiceData | null>(null);
   const [executeRecharge, setExecuteRecharge] = useState<RechargeServiceData | null>(null);
   const [rechargeTransactionId, setRechargeTransactionId] = useState<string | null>(null);
@@ -154,23 +154,27 @@ export default function POSPage() {
   const subMenu = POSSubMenu({ onTurnChange: () => loadProducts() });
   const activeRegister = subMenu.activeRegister;
 
-  // Auto-show welcome modal when no turn is open on first load
+  // Iniciar venta automáticamente al abrir el turno para ir directo al carrito y escaneo
   useEffect(() => {
-    if (!subMenu.loadingTurn && activeRegister && !saleStartedAt && !newSaleOpen && !subMenu.welcomeOpen) {
-      setNewSaleOpen(true);
+    if (!subMenu.loadingTurn && activeRegister && !saleStartedAt && !subMenu.welcomeOpen) {
+      setSaleElapsed(0);
+      setSaleStartedAt(Date.now());
     }
-  }, [subMenu.loadingTurn, activeRegister, saleStartedAt, newSaleOpen, subMenu.welcomeOpen]);
+  }, [subMenu.loadingTurn, activeRegister, saleStartedAt, subMenu.welcomeOpen]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !checkoutOpen && !lastSale) setNewSaleOpen(true);
+      if (event.key === 'Escape' && !checkoutOpen && !lastSale) {
+        startNewSale();
+        return;
+      }
       if (event.key !== 'F3' || lastSale) return;
       event.preventDefault();
       if (checkoutOpen) {
         if (!processing) void attemptSale();
         return;
       }
-      if (newSaleOpen || !saleStartedAt) {
+      if (!saleStartedAt) {
         startNewSale();
         return;
       }
@@ -321,18 +325,34 @@ export default function POSPage() {
     return () => clearInterval(t);
   }, [ads.length]);
 
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!trimmed) {
+      setDebouncedSearch('');
+      return;
+    }
+    if (/^\d{6,14}$/.test(trimmed)) {
+      setDebouncedSearch(trimmed);
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 110);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
   const searchEntries = useMemo(() => {
-    const productEntries = searchAndRank(search, products, (p) => [p.name, p.sku, p.barcode, p.barcode_2])
+    const query = debouncedSearch.trim();
+    if (!query) return [];
+    const productEntries = searchAndRank(query, products, (p) => [p.name, p.sku, p.barcode, p.barcode_2])
       .map((product) => ({ key: product.id, product, presentation: null as ProductPresentation | null }));
     const productById = new Map(products.map((p) => [p.id, p]));
     const presentationRows = presentations.flatMap((presentation) => {
       const product = productById.get(presentation.product_id);
       return product ? [{ presentation, product }] : [];
     });
-    const presentationEntries = searchAndRank(search, presentationRows, (row) => [row.presentation.name, row.presentation.code, row.product.name])
+    const presentationEntries = searchAndRank(query, presentationRows, (row) => [row.presentation.name, row.presentation.code, row.product.name])
       .map((row) => ({ key: row.presentation.id, product: row.product, presentation: row.presentation }));
     return [...productEntries, ...presentationEntries];
-  }, [products, presentations, search]);
+  }, [products, presentations, debouncedSearch]);
 
   const getAvailableStock = (product: Product, availableStock = stockMap): number => (
     product.track_inventory ? availableStock.get(product.id) ?? 0 : Number.POSITIVE_INFINITY
@@ -397,25 +417,24 @@ export default function POSPage() {
       setSearch('');
       return;
     }
-    let availableStock = stockMap;
-    if (match.track_inventory) {
-      availableStock = await refreshProductStock(match.id) ?? availableStock;
-    }
-    const stock = getAvailableStock(match, availableStock);
+    const stock = getAvailableStock(match, stockMap);
     if (stock <= 0 && !canSellWithoutStock) {
       setScanAlert(`ALERTA: Producto no agregado. "${match.name}" sin stock.`);
       setSearch('');
       return;
     }
-    addToCart(match, availableStock, presentation);
+    addToCart(match, stockMap, presentation);
     setSearch('');
+    if (match.track_inventory) {
+      void refreshProductStock(match.id);
+    }
   };
 
   useEffect(() => {
-    if (!activeRegister || scannerOpen || checkoutOpen || lastSale || newSaleOpen) return;
+    if (!activeRegister || scannerOpen || checkoutOpen || lastSale) return;
     const frame = window.requestAnimationFrame(() => searchInputRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
-  }, [activeRegister, scannerOpen, checkoutOpen, lastSale, newSaleOpen, search]);
+  }, [activeRegister, scannerOpen, checkoutOpen, lastSale]);
 
   const openBulkQuantity = (product: Product) => {
     setBulkProduct(product);
@@ -537,7 +556,6 @@ export default function POSPage() {
     setError(null);
     setSaleElapsed(0);
     setSaleStartedAt(Date.now());
-    setNewSaleOpen(false);
   };
 
   const formatSaleElapsed = (seconds: number): string => {
@@ -938,8 +956,8 @@ export default function POSPage() {
       footerText: `${ticketData.footerText ? `${ticketData.footerText}\n\n` : ''}GRACIAS POR SU COMPRA\n\n              .-.\n`,
     });
     setLastSale(ticketData);
-    setSaleStartedAt(null);
     setSaleElapsed(0);
+    setSaleStartedAt(Date.now());
     setQrUrl('');
     generateQrDataUrl(buildTicketText(ticketData)).then((url) => setQrUrl(url));
     setProcessing(false);
@@ -1028,7 +1046,7 @@ export default function POSPage() {
           {saleStartedAt && <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-mono text-xs font-bold text-emerald-700">Venta {formatSaleElapsed(saleElapsed)}</span>}
         </div>
         <div className="flex items-center gap-2">
-          <button onClick={() => setNewSaleOpen(true)} className="flex items-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700"><Plus size={16} /> Nueva venta <span className="hidden sm:inline">ESC</span></button>
+          <button type="button" onClick={startNewSale} className="flex items-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700"><Plus size={16} /> Nueva venta <span className="hidden sm:inline">ESC</span></button>
           {subMenu.priceButton}
           {subMenu.menuButton}
         </div>
@@ -1038,14 +1056,7 @@ export default function POSPage() {
       {/* Left: Sale */}
       <div className="pos-sale-panel relative flex w-full flex-col border-r border-slate-200 bg-white lg:w-1/2">
         <ExtensionBridgeTest onChargeRequest={beginRechargeCharge} executeRecharge={executeRecharge} onRechargeResult={handleRechargeResult} />
-        {newSaleOpen && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-white/95 p-6">
-            <div className="w-full max-w-sm space-y-4 text-center">
-              <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-5"><Plus size={32} className="mx-auto mb-2 text-emerald-600" /><p className="font-semibold text-slate-800">¿Deseas iniciar una nueva venta?</p><p className="mt-1 text-sm text-slate-600">El cronómetro comenzará al aceptar.</p></div>
-              <div className="flex justify-end gap-2"><Button variant="secondary" onClick={() => setNewSaleOpen(false)}>Cancelar</Button><Button onClick={startNewSale}>Iniciar venta</Button></div>
-            </div>
-          </div>
-        )}
+
         <div className="border-b border-slate-200 p-4">
           <div className="mb-3 flex items-center gap-2 rounded-xl border border-blue-100 bg-blue-50/60 px-3 py-2">
             <button
