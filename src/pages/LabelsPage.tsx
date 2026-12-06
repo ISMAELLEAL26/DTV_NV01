@@ -149,7 +149,7 @@ function encodeCode128BBits(rawValue: string): string {
 
 function buildBarcodeDataUrl(rawValue: string): string {
   const clean = (rawValue || '0').replace(/[^\x20-\x7E]/g, '').trim() || '0';
-  const bits = encodeEan13Bits(clean) ?? encodeCode128BBits(clean);
+  const bits = encodeCode128BBits(clean);
   const quiet = 14; // Zona blanca amplia a ambos lados para enganche láser inmediato
   const totalModules = bits.length + quiet * 2;
   // Escala entera exacta (2px o 3px por módulo) para evitar cualquier difuminado gris en 203 DPI
