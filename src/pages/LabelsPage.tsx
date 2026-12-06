@@ -80,21 +80,93 @@ function formatRollPrice(value: number): string {
   return Number.isInteger(num) ? `$${num}` : `$${num.toFixed(2)}`;
 }
 
+
+const CODE128_PATTERNS = [
+  '11011001100','11001101100','11001100110','10010011000','10010001100','10001001100',
+  '10011001000','10011000100','10001100100','11001001000','11001000100','11000100100',
+  '10110011100','10011011100','10011001110','10111001100','10011101100','10011100110',
+  '11001110010','11001011100','11001001110','11011100100','11001110100','11101101110',
+  '11101001100','11100101100','11100100110','11101100100','11100110100','11100110010',
+  '11011011000','11011000110','11000110110','10100011000','10001011000','10001000110',
+  '10110001000','10001101000','10001100010','11010001000','11000101000','11000100010',
+  '10110111000','10110001110','10001101110','10111011000','10111000110','10001110110',
+  '11101110110','11010001110','11000101110','11011101000','11011100010','11011101110',
+  '11101011000','11101000110','11100010110','11101101000','11101100010','11100011010',
+  '11101111010','11001000010','11110001010','10100110000','10100001100','10010110000',
+  '10010000110','10000101100','10000100110','10110010000','10110000100','10011010000',
+  '10011000010','10000110100','10000110010','11000010010','11001010000','11110111010',
+  '11000010100','10001111010','10100111100','10010111100','10010011110','10111100100',
+  '10011110100','10011110010','11110100100','11110010100','11110010010','11011011110',
+  '11011110110','11110110110','10101111000','10100011110','10001011110','10111101000',
+  '10111100010','11110101000','11110100010','10111011110','10111101110','11101011110',
+  '11110101110','11010000100','11010010000','11010011100','1100011101011'
+];
+
+function buildCode128Svg(rawValue: string): string {
+  const clean = (rawValue || '0').replace(/[^\x20-\x7E]/g, '').trim() || '0';
+  const codes: number[] = [104]; // Start Code B
+  let checksum = 104;
+  for (let i = 0; i < clean.length; i++) {
+    const code = clean.charCodeAt(i) - 32;
+    const val = code >= 0 && code <= 94 ? code : 0;
+    codes.push(val);
+    checksum += val * (i + 1);
+  }
+  codes.push(checksum % 103);
+  codes.push(106); // Stop
+
+  const bits = codes.map((c) => CODE128_PATTERNS[c] ?? '').join('');
+  const quiet = 6;
+  const totalWidth = bits.length + quiet * 2;
+  const rects: string[] = [];
+  let x = quiet;
+  let i = 0;
+  while (i < bits.length) {
+    if (bits[i] === '1') {
+      let run = 1;
+      while (i + run < bits.length && bits[i + run] === '1') run++;
+      rects.push(`<rect x="${x}" y="0" width="${run}" height="28" fill="#000"/>`);
+      x += run;
+      i += run;
+    } else {
+      x += 1;
+      i += 1;
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalWidth} 28" preserveAspectRatio="none" class="roll-barcode-svg">${rects.join('')}</svg>`;
+}
+
+function getDepartmentAbbr4(department: string | null | undefined): string {
+  const clean = (department ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase();
+  if (!clean) return 'GRAL';
+  return clean.slice(0, 4).padEnd(4, 'X');
+}
+
 function buildRollLabelsHtml(params: {
   storeHeader: string;
   logoSrc: string;
-  entries: Array<{ name: string; price: number; code: string; quantity: number }>;
+  entries: Array<{ name: string; price: number; code: string; department: string; quantity: number }>;
 }): string {
   const rows: string[] = [];
   for (const entry of params.entries) {
     const copies = Math.max(1, Math.round(Number(entry.quantity) || 1));
+    const barcodeSvg = buildCode128Svg(entry.code);
+    const deptAbbr = getDepartmentAbbr4(entry.department);
     for (let i = 0; i < copies; i++) {
       rows.push(`
         <tr>
           <td class="roll-cell">
             <div class="roll-product">${escapeRollHtml(entry.name.toUpperCase())}</div>
             <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
-            <div class="roll-code">${escapeRollHtml(entry.code)}</div>
+            <div class="roll-barcode-wrap">${barcodeSvg}</div>
+            <div class="roll-meta">
+              <span class="roll-code">${escapeRollHtml(entry.code)}</span>
+              <span class="roll-dept">${escapeRollHtml(deptAbbr)}</span>
+            </div>
           </td>
         </tr>
       `);
@@ -116,45 +188,75 @@ function buildRollLabelsHtml(params: {
     }
     .roll-cell {
       width: 100%;
-      height: 23mm;
-      min-height: 23mm;
+      height: 26mm;
+      min-height: 26mm;
       border: 1.5px solid #000;
-      padding: 1.5mm 1.5mm;
+      padding: 1.2mm 1.5mm;
       text-align: center;
       vertical-align: middle;
     }
     .roll-product {
-      font-size: 8.5px;
+      font-size: 8px;
       font-weight: 800;
       text-transform: uppercase;
-      line-height: 1.12;
-      max-height: calc(8.5px * 1.12 * 2 + 0.5px);
+      line-height: 1.1;
+      max-height: calc(8px * 1.1 * 2 + 0.5px);
       overflow: hidden;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
-      margin-bottom: 1mm;
+      margin-bottom: 0.5mm;
       text-align: center;
     }
     .roll-price {
-      font-size: 40px;
+      font-size: 32px;
       font-weight: 900;
-      line-height: 0.98;
-      margin: 0.5mm 0 1mm;
-      letter-spacing: -1.2px;
+      line-height: 0.96;
+      margin: 0.3mm 0 0.8mm;
+      letter-spacing: -1px;
       white-space: nowrap;
       text-align: center;
     }
+    .roll-barcode-wrap {
+      width: 100%;
+      height: 6.2mm;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0 auto 0.5mm;
+    }
+    .roll-barcode-svg {
+      width: 94%;
+      height: 6.2mm;
+      display: block;
+      shape-rendering: crispEdges;
+    }
+    .roll-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 2px;
+      padding: 0 1mm;
+      line-height: 1.05;
+    }
     .roll-code {
       font-family: 'Courier New', Courier, monospace;
-      font-size: 8px;
+      font-size: 7.5px;
       font-weight: 700;
-      letter-spacing: 0.4px;
-      line-height: 1.1;
+      letter-spacing: 0.3px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      text-align: center;
+    }
+    .roll-dept {
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 7.5px;
+      font-weight: 900;
+      letter-spacing: 0.4px;
+      border: 1px solid #000;
+      padding: 0 2px;
+      border-radius: 1.5px;
+      white-space: nowrap;
     }
     @media print { html, body { width: 100%; max-width: 46mm; margin: 0; } }
   </style></head><body><table class="roll-table" cellspacing="0" cellpadding="0"><tbody>${rows.join('')}</tbody></table><script>
@@ -591,6 +693,7 @@ function LabelsPageContent() {
           name: item.product.name,
           price: Number(item.product.sale_price ?? 0),
           code: getProductCode(item.product),
+          department: departmentNames[item.product.department ?? ''] ?? item.product.department ?? item.product.category?.name ?? 'GRAL',
           quantity: item.quantity,
         })),
       });
