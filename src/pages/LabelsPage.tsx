@@ -104,19 +104,40 @@ const CODE128_PATTERNS = [
 
 function buildCode128Svg(rawValue: string): string {
   const clean = (rawValue || '0').replace(/[^\x20-\x7E]/g, '').trim() || '0';
-  const codes: number[] = [104]; // Start Code B
-  let checksum = 104;
-  for (let i = 0; i < clean.length; i++) {
-    const code = clean.charCodeAt(i) - 32;
-    const val = code >= 0 && code <= 94 ? code : 0;
-    codes.push(val);
-    checksum += val * (i + 1);
+  const codes: number[] = [];
+  // Usar Code 128C cuando es puramente numérico (2 dígitos por símbolo -> barras el doble de gruesas y lectura instantánea)
+  if (/^\d{4,}$/.test(clean)) {
+    let idx = 0;
+    if (clean.length % 2 === 1) {
+      // Primer dígito en Code B y luego cambio a Code C (99)
+      codes.push(104);
+      codes.push(clean.charCodeAt(0) - 32);
+      codes.push(99);
+      idx = 1;
+    } else {
+      codes.push(105); // Start Code C
+    }
+    while (idx < clean.length) {
+      codes.push(Number(clean.slice(idx, idx + 2)));
+      idx += 2;
+    }
+  } else {
+    codes.push(104); // Start Code B
+    for (let i = 0; i < clean.length; i++) {
+      const code = clean.charCodeAt(i) - 32;
+      codes.push(code >= 0 && code <= 94 ? code : 0);
+    }
+  }
+
+  let checksum = codes[0];
+  for (let i = 1; i < codes.length; i++) {
+    checksum += codes[i] * i;
   }
   codes.push(checksum % 103);
   codes.push(106); // Stop
 
   const bits = codes.map((c) => CODE128_PATTERNS[c] ?? '').join('');
-  const quiet = 6;
+  const quiet = 12; // Zona silenciosa obligatoria (mínimo 10X) para que el láser no se desfase
   const totalWidth = bits.length + quiet * 2;
   const rects: string[] = [];
   let x = quiet;
@@ -125,7 +146,7 @@ function buildCode128Svg(rawValue: string): string {
     if (bits[i] === '1') {
       let run = 1;
       while (i + run < bits.length && bits[i + run] === '1') run++;
-      rects.push(`<rect x="${x}" y="0" width="${run}" height="28" fill="#000"/>`);
+      rects.push(`<rect x="${x}" y="0" width="${run}" height="32" fill="#000"/>`);
       x += run;
       i += run;
     } else {
@@ -133,7 +154,7 @@ function buildCode128Svg(rawValue: string): string {
       i += 1;
     }
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalWidth} 28" preserveAspectRatio="none" class="roll-barcode-svg">${rects.join('')}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalWidth} 32" preserveAspectRatio="xMidYMid meet" class="roll-barcode-svg">${rects.join('')}</svg>`;
 }
 
 function getDepartmentAbbr4(department: string | null | undefined): string {
@@ -188,10 +209,10 @@ function buildRollLabelsHtml(params: {
     }
     .roll-cell {
       width: 100%;
-      height: 26mm;
-      min-height: 26mm;
+      height: 29.5mm;
+      min-height: 29.5mm;
       border: 1.5px solid #000;
-      padding: 1.2mm 1.5mm;
+      padding: 1.2mm 1mm;
       text-align: center;
       vertical-align: middle;
     }
@@ -199,35 +220,36 @@ function buildRollLabelsHtml(params: {
       font-size: 8px;
       font-weight: 800;
       text-transform: uppercase;
-      line-height: 1.1;
-      max-height: calc(8px * 1.1 * 2 + 0.5px);
+      line-height: 1.08;
+      max-height: calc(8px * 1.08 * 2 + 0.5px);
       overflow: hidden;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
-      margin-bottom: 0.5mm;
+      margin-bottom: 0.3mm;
       text-align: center;
     }
     .roll-price {
-      font-size: 32px;
+      font-size: 44px;
       font-weight: 900;
-      line-height: 0.96;
-      margin: 0.3mm 0 0.8mm;
-      letter-spacing: -1px;
+      line-height: 0.92;
+      margin: 0.2mm 0 0.9mm;
+      letter-spacing: -1.4px;
       white-space: nowrap;
       text-align: center;
     }
     .roll-barcode-wrap {
       width: 100%;
-      height: 6.2mm;
+      height: 7.5mm;
       display: flex;
       align-items: center;
       justify-content: center;
+      background: #fff;
       margin: 0 auto 0.5mm;
     }
     .roll-barcode-svg {
-      width: 94%;
-      height: 6.2mm;
+      width: 100%;
+      height: 7.5mm;
       display: block;
       shape-rendering: crispEdges;
     }
