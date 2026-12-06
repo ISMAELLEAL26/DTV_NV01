@@ -191,7 +191,7 @@ function buildRollLabelsHtml(params: {
   codeMode?: 'code128' | 'qr';
   entries: Array<{ name: string; price: number; code: string; department: string; quantity: number; qrDataUrl?: string }>;
 }): string {
-  const mode = params.codeMode ?? 'code128';
+  const mode = params.codeMode ?? 'qr';
   const rows: string[] = [];
   for (const entry of params.entries) {
     const copies = Math.max(1, Math.round(Number(entry.quantity) || 1));
@@ -232,8 +232,8 @@ function buildRollLabelsHtml(params: {
     }
     .roll-cell {
       width: 100%;
-      height: 29.5mm;
-      min-height: 29.5mm;
+      height: 32.5mm;
+      min-height: 32.5mm;
       border: 1.5px solid #000;
       padding: 1.2mm 1mm;
       text-align: center;
@@ -263,12 +263,12 @@ function buildRollLabelsHtml(params: {
     }
     .roll-barcode-wrap {
       width: 100%;
-      height: 7.5mm;
+      height: 10.5mm;
       display: flex;
       align-items: center;
       justify-content: center;
       background: #fff;
-      margin: 0 auto 0.5mm;
+      margin: 0.2mm auto 0.6mm;
       overflow: hidden;
     }
     .roll-barcode-img {
@@ -280,8 +280,8 @@ function buildRollLabelsHtml(params: {
       image-rendering: crisp-edges;
     }
     .roll-qr-img {
-      width: 7.2mm;
-      height: 7.2mm;
+      width: 9.8mm;
+      height: 9.8mm;
       display: block;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
@@ -427,7 +427,7 @@ function LabelsPageContent() {
   const [exporting, setExporting] = useState(false);
   const [printingRoll, setPrintingRoll] = useState(false);
   const [rollHeader, setRollHeader] = useState(() => currentBranch?.name?.trim() || 'OMETEPEC-TIENDA BIENESTAR 280');
-  const [rollCodeMode, setRollCodeMode] = useState<'code128' | 'qr'>('code128');
+  const [rollCodeMode, setRollCodeMode] = useState<'code128' | 'qr'>('qr');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const productInputRef = useRef<HTMLInputElement>(null);
@@ -746,7 +746,7 @@ function LabelsPageContent() {
         queue.map(async (item) => {
           const code = getProductCode(item.product);
           const qrDataUrl = rollCodeMode === 'qr'
-            ? await QRCode.toDataURL(code, { margin: 1, width: 180, color: { dark: '#000000', light: '#ffffff' } })
+            ? await QRCode.toDataURL(code, { margin: 2, width: 240, errorCorrectionLevel: 'M', color: { dark: '#000000', light: '#ffffff' } })
             : undefined;
           return {
             name: item.product.name,
