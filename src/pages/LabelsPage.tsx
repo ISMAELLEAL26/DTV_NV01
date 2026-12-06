@@ -204,12 +204,14 @@ function buildRollLabelsHtml(params: {
           <td class="roll-cell">
             <div class="roll-product">${escapeRollHtml(entry.name.toUpperCase())}</div>
             <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
-            <div class="roll-barcode-wrap">
-              <img src="${codeImgSrc}" alt="${escapeRollHtml(entry.code)}" class="${imgClass}" />
-            </div>
-            <div class="roll-meta">
-              <span class="roll-code">${escapeRollHtml(entry.code)}</span>
-              <span class="roll-dept">${escapeRollHtml(deptAbbr)}</span>
+            <div class="roll-bottom">
+              <div class="roll-barcode-wrap">
+                <img src="${codeImgSrc}" alt="${escapeRollHtml(entry.code)}" class="${imgClass}" />
+              </div>
+              <div class="roll-right-meta">
+                <div class="roll-code">${escapeRollHtml(entry.code)}</div>
+                <div class="roll-dept-wrap"><span class="roll-dept">${escapeRollHtml(deptAbbr)}</span></div>
+              </div>
             </div>
           </td>
         </tr>
@@ -232,86 +234,104 @@ function buildRollLabelsHtml(params: {
     }
     .roll-cell {
       width: 100%;
-      height: 32.5mm;
-      min-height: 32.5mm;
+      height: 31.5mm;
+      min-height: 31.5mm;
       border: 1.5px solid #000;
-      padding: 1.2mm 1mm;
+      padding: 1.2mm 1.2mm;
       text-align: center;
-      vertical-align: middle;
+      vertical-align: top;
     }
     .roll-product {
       font-size: 8px;
       font-weight: 800;
       text-transform: uppercase;
-      line-height: 1.08;
-      max-height: calc(8px * 1.08 * 2 + 0.5px);
+      line-height: 1.1;
+      max-height: calc(8px * 1.1 * 2 + 0.5px);
       overflow: hidden;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
-      margin-bottom: 0.3mm;
+      margin-bottom: 0.4mm;
       text-align: center;
     }
     .roll-price {
-      font-size: 44px;
+      font-size: 42px;
       font-weight: 900;
       line-height: 0.92;
-      margin: 0.2mm 0 0.9mm;
-      letter-spacing: -1.4px;
+      margin: 0.2mm 0 1.2mm;
+      letter-spacing: -1.3px;
       white-space: nowrap;
       text-align: center;
     }
-    .roll-barcode-wrap {
+    .roll-bottom {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 1.2mm;
       width: 100%;
-      height: 10.5mm;
+      min-height: 12.2mm;
+    }
+    .roll-barcode-wrap {
+      flex: 0 0 auto;
+      height: 12mm;
       display: flex;
       align-items: center;
       justify-content: center;
       background: #fff;
-      margin: 0.2mm auto 0.6mm;
       overflow: hidden;
     }
     .roll-barcode-img {
-      max-width: 96%;
+      max-width: 24mm;
       width: auto;
-      height: 7.2mm;
+      height: 8.2mm;
       display: block;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
     }
     .roll-qr-img {
-      width: 9.8mm;
-      height: 9.8mm;
+      width: 12mm;
+      height: 12mm;
       display: block;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
     }
-    .roll-meta {
+    .roll-right-meta {
+      flex: 1 1 auto;
+      min-width: 0;
       display: flex;
-      align-items: center;
+      flex-direction: column;
       justify-content: space-between;
-      gap: 2px;
-      padding: 0 1mm;
-      line-height: 1.05;
+      align-items: flex-end;
+      height: 12mm;
     }
     .roll-code {
-      font-family: 'Courier New', Courier, monospace;
-      font-size: 7.5px;
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 7.4px;
       font-weight: 700;
-      letter-spacing: 0.3px;
+      letter-spacing: 0.1px;
+      line-height: 1.05;
+      text-align: right;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      max-width: 100%;
+      margin-top: 1.2mm;
+    }
+    .roll-dept-wrap {
+      display: flex;
+      justify-content: flex-end;
+      width: 100%;
     }
     .roll-dept {
       font-family: Arial, Helvetica, sans-serif;
-      font-size: 7.5px;
+      font-size: 7.8px;
       font-weight: 900;
       letter-spacing: 0.4px;
-      border: 1px solid #000;
-      padding: 0 2px;
-      border-radius: 1.5px;
+      border: 1.5px solid #000;
+      padding: 0.4mm 2.2mm;
+      line-height: 1.05;
       white-space: nowrap;
+      text-align: center;
     }
     @media print { html, body { width: 100%; max-width: 46mm; margin: 0; } }
   </style></head><body><table class="roll-table" cellspacing="0" cellpadding="0"><tbody>${rows.join('')}</tbody></table><script>
