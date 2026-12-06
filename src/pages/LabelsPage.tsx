@@ -150,11 +150,11 @@ function encodeCode128BBits(rawValue: string): string {
 function buildBarcodeDataUrl(rawValue: string): string {
   const clean = (rawValue || '0').replace(/[^\x20-\x7E]/g, '').trim() || '0';
   const bits = encodeCode128BBits(clean);
-  const quiet = 8;
+  const quiet = 10;
   const totalModules = bits.length + quiet * 2;
-  const modulePx = 2;
+  const modulePx = 4;
   const width = totalModules * modulePx;
-  const height = 32;
+  const height = 96;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -188,12 +188,15 @@ function getDepartmentAbbr4(department: string | null | undefined): string {
 function buildRollLabelsHtml(params: {
   storeHeader: string;
   logoSrc: string;
-  entries: Array<{ name: string; price: number; code: string; department: string; quantity: number }>;
+  codeMode?: 'code128' | 'qr';
+  entries: Array<{ name: string; price: number; code: string; department: string; quantity: number; qrDataUrl?: string }>;
 }): string {
+  const mode = params.codeMode ?? 'code128';
   const rows: string[] = [];
   for (const entry of params.entries) {
     const copies = Math.max(1, Math.round(Number(entry.quantity) || 1));
-    const barcodeDataUrl = buildBarcodeDataUrl(entry.code);
+    const codeImgSrc = mode === 'qr' && entry.qrDataUrl ? entry.qrDataUrl : buildBarcodeDataUrl(entry.code);
+    const imgClass = mode === 'qr' ? 'roll-qr-img' : 'roll-barcode-img';
     const deptAbbr = getDepartmentAbbr4(entry.department);
     for (let i = 0; i < copies; i++) {
       rows.push(`
@@ -202,7 +205,7 @@ function buildRollLabelsHtml(params: {
             <div class="roll-product">${escapeRollHtml(entry.name.toUpperCase())}</div>
             <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
             <div class="roll-barcode-wrap">
-              <img src="${barcodeDataUrl}" alt="${escapeRollHtml(entry.code)}" class="roll-barcode-img" />
+              <img src="${codeImgSrc}" alt="${escapeRollHtml(entry.code)}" class="${imgClass}" />
             </div>
             <div class="roll-meta">
               <span class="roll-code">${escapeRollHtml(entry.code)}</span>
@@ -229,8 +232,8 @@ function buildRollLabelsHtml(params: {
     }
     .roll-cell {
       width: 100%;
-      height: 26.5mm;
-      min-height: 26.5mm;
+      height: 29.5mm;
+      min-height: 29.5mm;
       border: 1.5px solid #000;
       padding: 1.2mm 1mm;
       text-align: center;
@@ -260,7 +263,7 @@ function buildRollLabelsHtml(params: {
     }
     .roll-barcode-wrap {
       width: 100%;
-      height: 4.5mm;
+      height: 7.5mm;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -269,9 +272,16 @@ function buildRollLabelsHtml(params: {
       overflow: hidden;
     }
     .roll-barcode-img {
-      max-width: 52%;
+      max-width: 96%;
       width: auto;
-      height: 4.2mm;
+      height: 7.2mm;
+      display: block;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+    .roll-qr-img {
+      width: 7.2mm;
+      height: 7.2mm;
       display: block;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
@@ -417,6 +427,7 @@ function LabelsPageContent() {
   const [exporting, setExporting] = useState(false);
   const [printingRoll, setPrintingRoll] = useState(false);
   const [rollHeader, setRollHeader] = useState(() => currentBranch?.name?.trim() || 'OMETEPEC-TIENDA BIENESTAR 280');
+  const [rollCodeMode, setRollCodeMode] = useState<'code128' | 'qr'>('code128');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const productInputRef = useRef<HTMLInputElement>(null);
@@ -731,16 +742,27 @@ function LabelsPageContent() {
         }
       })();
       const headerText = (rollHeader.trim() || currentBranch?.name?.trim() || 'OMETEPEC-TIENDA BIENESTAR 280').toUpperCase();
+      const entriesWithQr = await Promise.all(
+        queue.map(async (item) => {
+          const code = getProductCode(item.product);
+          const qrDataUrl = rollCodeMode === 'qr'
+            ? await QRCode.toDataURL(code, { margin: 1, width: 180, color: { dark: '#000000', light: '#ffffff' } })
+            : undefined;
+          return {
+            name: item.product.name,
+            price: Number(item.product.sale_price ?? 0),
+            code,
+            department: departmentNames[item.product.department ?? ''] ?? item.product.department ?? item.product.category?.name ?? 'GRAL',
+            quantity: item.quantity,
+            qrDataUrl,
+          };
+        }),
+      );
       const html = buildRollLabelsHtml({
         storeHeader: headerText,
         logoSrc,
-        entries: queue.map((item) => ({
-          name: item.product.name,
-          price: Number(item.product.sale_price ?? 0),
-          code: getProductCode(item.product),
-          department: departmentNames[item.product.department ?? ''] ?? item.product.department ?? item.product.category?.name ?? 'GRAL',
-          quantity: item.quantity,
-        })),
+        codeMode: rollCodeMode,
+        entries: entriesWithQr,
       });
 
       const electronAPI = (window as unknown as {
@@ -953,6 +975,17 @@ function LabelsPageContent() {
               onChange={(event) => setRollHeader(event.target.value)}
               placeholder="Ej. OMETEPEC-TIENDA BIENESTAR 280"
             />
+            <label className="mb-1 mt-2.5 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              Tipo de código en rollo
+            </label>
+            <select
+              className={`${fieldClass} w-full`}
+              value={rollCodeMode}
+              onChange={(event) => setRollCodeMode(event.target.value as 'code128' | 'qr')}
+            >
+              <option value="code128">Código de barras (Code 128)</option>
+              <option value="qr">Código QR (sin barras finas)</option>
+            </select>
           </Card>
 
           {error && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}{message && <div className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{message}</div>}
