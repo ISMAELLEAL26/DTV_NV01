@@ -102,59 +102,78 @@ const CODE128_PATTERNS = [
   '11110101110','11010000100','11010010000','11010011100','1100011101011'
 ];
 
-function buildCode128Svg(rawValue: string): string {
-  const clean = (rawValue || '0').replace(/[^\x20-\x7E]/g, '').trim() || '0';
-  const codes: number[] = [];
-  // Usar Code 128C cuando es puramente numérico (2 dígitos por símbolo -> barras el doble de gruesas y lectura instantánea)
-  if (/^\d{4,}$/.test(clean)) {
-    let idx = 0;
-    if (clean.length % 2 === 1) {
-      // Primer dígito en Code B y luego cambio a Code C (99)
-      codes.push(104);
-      codes.push(clean.charCodeAt(0) - 32);
-      codes.push(99);
-      idx = 1;
-    } else {
-      codes.push(105); // Start Code C
-    }
-    while (idx < clean.length) {
-      codes.push(Number(clean.slice(idx, idx + 2)));
-      idx += 2;
-    }
-  } else {
-    codes.push(104); // Start Code B
-    for (let i = 0; i < clean.length; i++) {
-      const code = clean.charCodeAt(i) - 32;
-      codes.push(code >= 0 && code <= 94 ? code : 0);
-    }
-  }
 
-  let checksum = codes[0];
-  for (let i = 1; i < codes.length; i++) {
-    checksum += codes[i] * i;
+const EAN13_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+const EAN13_G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
+const EAN13_R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
+const EAN13_PARITY = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
+
+function encodeEan13Bits(code: string): string | null {
+  if (!/^\d{12,13}$/.test(code)) return null;
+  const digits = code.split('').map(Number);
+  let sum = 0;
+  for (let i = 0; i < 12; i++) {
+    sum += digits[i] * (i % 2 === 0 ? 1 : 3);
+  }
+  const check = (10 - (sum % 10)) % 10;
+  if (digits.length === 13 && digits[12] !== check) return null;
+  const full = digits.length === 13 ? digits : [...digits, check];
+  const parity = EAN13_PARITY[full[0]];
+  let bits = '101'; // Left guard
+  for (let i = 1; i <= 6; i++) {
+    const d = full[i];
+    bits += parity[i - 1] === 'L' ? EAN13_L[d] : EAN13_G[d];
+  }
+  bits += '01010'; // Center guard
+  for (let i = 7; i <= 12; i++) {
+    bits += EAN13_R[full[i]];
+  }
+  bits += '101'; // Right guard
+  return bits;
+}
+
+function encodeCode128BBits(rawValue: string): string {
+  const clean = (rawValue || '0').replace(/[^\x20-\x7E]/g, '').trim() || '0';
+  const codes: number[] = [104]; // Start Code B puro (compatible con 100% de escáneres)
+  let checksum = 104;
+  for (let i = 0; i < clean.length; i++) {
+    const code = clean.charCodeAt(i) - 32;
+    const val = code >= 0 && code <= 94 ? code : 0;
+    codes.push(val);
+    checksum += val * (i + 1);
   }
   codes.push(checksum % 103);
   codes.push(106); // Stop
+  return codes.map((c) => CODE128_PATTERNS[c] ?? '').join('');
+}
 
-  const bits = codes.map((c) => CODE128_PATTERNS[c] ?? '').join('');
-  const quiet = 12; // Zona silenciosa obligatoria (mínimo 10X) para que el láser no se desfase
-  const totalWidth = bits.length + quiet * 2;
-  const rects: string[] = [];
-  let x = quiet;
-  let i = 0;
-  while (i < bits.length) {
+function buildBarcodeDataUrl(rawValue: string): string {
+  const clean = (rawValue || '0').replace(/[^\x20-\x7E]/g, '').trim() || '0';
+  const bits = encodeEan13Bits(clean) ?? encodeCode128BBits(clean);
+  const quiet = 14; // Zona blanca amplia a ambos lados para enganche láser inmediato
+  const totalModules = bits.length + quiet * 2;
+  // Escala entera exacta (2px o 3px por módulo) para evitar cualquier difuminado gris en 203 DPI
+  const modulePx = totalModules <= 120 ? 3 : 2;
+  const width = totalModules * modulePx;
+  const height = 64;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = '#000000';
+
+  for (let i = 0; i < bits.length; i++) {
     if (bits[i] === '1') {
-      let run = 1;
-      while (i + run < bits.length && bits[i + run] === '1') run++;
-      rects.push(`<rect x="${x}" y="0" width="${run}" height="32" fill="#000"/>`);
-      x += run;
-      i += run;
-    } else {
-      x += 1;
-      i += 1;
+      ctx.fillRect((quiet + i) * modulePx, 0, modulePx, height);
     }
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalWidth} 32" preserveAspectRatio="xMidYMid meet" class="roll-barcode-svg">${rects.join('')}</svg>`;
+  return canvas.toDataURL('image/png');
 }
 
 function getDepartmentAbbr4(department: string | null | undefined): string {
@@ -175,7 +194,7 @@ function buildRollLabelsHtml(params: {
   const rows: string[] = [];
   for (const entry of params.entries) {
     const copies = Math.max(1, Math.round(Number(entry.quantity) || 1));
-    const barcodeSvg = buildCode128Svg(entry.code);
+    const barcodeDataUrl = buildBarcodeDataUrl(entry.code);
     const deptAbbr = getDepartmentAbbr4(entry.department);
     for (let i = 0; i < copies; i++) {
       rows.push(`
@@ -183,7 +202,9 @@ function buildRollLabelsHtml(params: {
           <td class="roll-cell">
             <div class="roll-product">${escapeRollHtml(entry.name.toUpperCase())}</div>
             <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
-            <div class="roll-barcode-wrap">${barcodeSvg}</div>
+            <div class="roll-barcode-wrap">
+              <img src="${barcodeDataUrl}" alt="${escapeRollHtml(entry.code)}" class="roll-barcode-img" />
+            </div>
             <div class="roll-meta">
               <span class="roll-code">${escapeRollHtml(entry.code)}</span>
               <span class="roll-dept">${escapeRollHtml(deptAbbr)}</span>
@@ -209,8 +230,8 @@ function buildRollLabelsHtml(params: {
     }
     .roll-cell {
       width: 100%;
-      height: 29.5mm;
-      min-height: 29.5mm;
+      height: 30.5mm;
+      min-height: 30.5mm;
       border: 1.5px solid #000;
       padding: 1.2mm 1mm;
       text-align: center;
@@ -240,18 +261,21 @@ function buildRollLabelsHtml(params: {
     }
     .roll-barcode-wrap {
       width: 100%;
-      height: 7.5mm;
+      height: 8.5mm;
       display: flex;
       align-items: center;
       justify-content: center;
       background: #fff;
       margin: 0 auto 0.5mm;
+      overflow: hidden;
     }
-    .roll-barcode-svg {
-      width: 100%;
-      height: 7.5mm;
+    .roll-barcode-img {
+      max-width: 100%;
+      width: auto;
+      height: 8.5mm;
       display: block;
-      shape-rendering: crispEdges;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
     }
     .roll-meta {
       display: flex;
