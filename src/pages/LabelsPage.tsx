@@ -175,6 +175,48 @@ function buildBarcodeDataUrl(rawValue: string): string {
   return canvas.toDataURL('image/png');
 }
 
+function abbreviateLongProductName(rawName: string, maxLen = 28): string {
+  const upper = (rawName || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (upper.length <= maxLen) return upper;
+
+  const replacements: Array<[RegExp, string]> = [
+    [/\bACEITE\b/g, 'ACT.'],
+    [/\bDE\s+OLIVO\b/g, 'OLIVO'],
+    [/\bPURO\s+DE\s+SOYA\b/g, 'SOYA'],
+    [/\bDE\b/g, ''],
+    [/\bPARA\b/g, 'P/'],
+    [/\bCON\b/g, 'C/'],
+    [/\bNATURAL\b/g, 'NAT.'],
+    [/\bORIGINAL\b/g, 'ORIG.'],
+    [/\bESPECIAL\b/g, 'ESP.'],
+    [/\bPRESENTACION\b/g, 'PRES.'],
+    [/\bBOTELLA\b/g, 'BOT.'],
+    [/\bSOBRE\b/g, 'SOB.'],
+    [/\bPAQUETE\b/g, 'PAQ.'],
+    [/\bREFRESCO\b/g, 'REF.'],
+    [/\bDETERGENTE\b/g, 'DET.'],
+    [/\bSHAMPOO\b/g, 'SHP.'],
+    [/\bJABON\b/g, 'JAB.'],
+    [/\bCHOCOLATE\b/g, 'CHOC.'],
+    [/\bGALLETA(S)?\b/g, 'GAL.'],
+    [/\bMERMELADA\b/g, 'MERM.'],
+    [/\bCONDENSADA\b/g, 'COND.'],
+    [/\bEVAPORADA\b/g, 'EVAP.'],
+  ];
+
+  let candidate = upper;
+  for (const [pattern, short] of replacements) {
+    if (candidate.length <= maxLen) break;
+    candidate = candidate.replace(pattern, short).replace(/\s+/g, ' ').trim();
+  }
+
+  if (candidate.length <= maxLen) return candidate;
+  const sliced = candidate.slice(0, maxLen - 1).trimEnd();
+  const lastSpace = sliced.lastIndexOf(' ');
+  const cleanCut = lastSpace >= Math.floor(maxLen * 0.55) ? sliced.slice(0, lastSpace) : sliced;
+  return `${cleanCut}…`;
+}
+
 function getDepartmentAbbr4(department: string | null | undefined): string {
   const clean = (department ?? '')
     .normalize('NFD')
@@ -198,19 +240,22 @@ function buildRollLabelsHtml(params: {
     const codeImgSrc = mode === 'qr' && entry.qrDataUrl ? entry.qrDataUrl : buildBarcodeDataUrl(entry.code);
     const imgClass = mode === 'qr' ? 'roll-qr-img' : 'roll-barcode-img';
     const deptAbbr = getDepartmentAbbr4(entry.department);
+    const singleLineName = abbreviateLongProductName(entry.name, 28);
     for (let i = 0; i < copies; i++) {
       rows.push(`
         <tr>
           <td class="roll-cell">
-            <div class="roll-product">${escapeRollHtml(entry.name.toUpperCase())}</div>
-            <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
-            <div class="roll-bottom">
-              <div class="roll-barcode-wrap">
-                <img src="${codeImgSrc}" alt="${escapeRollHtml(entry.code)}" class="${imgClass}" />
-              </div>
-              <div class="roll-right-meta">
-                <div class="roll-code">${escapeRollHtml(entry.code)}</div>
+            <div class="roll-product">${escapeRollHtml(singleLineName)}</div>
+            <div class="roll-body">
+              <div class="roll-left">
+                <div class="roll-barcode-wrap">
+                  <img src="${codeImgSrc}" alt="${escapeRollHtml(entry.code)}" class="${imgClass}" />
+                </div>
                 <div class="roll-dept-wrap"><span class="roll-dept">${escapeRollHtml(deptAbbr)}</span></div>
+              </div>
+              <div class="roll-right">
+                <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
+                <div class="roll-code">${escapeRollHtml(entry.code)}</div>
               </div>
             </div>
           </td>
@@ -220,60 +265,65 @@ function buildRollLabelsHtml(params: {
   }
 
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas en Rollo</title><style>
-    @page { size: 46mm auto; margin: 0mm; }
+    @page { size: 55mm 25.4mm; margin: 0mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    html, body { width: 100%; max-width: 46mm; margin: 0; padding: 0; background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; }
-    body { padding: 1.5mm 2mm 2.5mm 1mm; }
+    html, body { width: 55mm; max-width: 55mm; margin: 0; padding: 0; background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; }
     .roll-table {
-      width: 100%;
+      width: 55mm;
       border-collapse: collapse;
-      border: 1.5px solid #000;
+      table-layout: fixed;
     }
     .roll-table tr {
-      page-break-inside: avoid;
+      page-break-after: always;
+      break-after: page;
+    }
+    .roll-table tr:last-child {
+      page-break-after: auto;
+      break-after: auto;
     }
     .roll-cell {
-      width: 100%;
-      height: 31.5mm;
-      min-height: 31.5mm;
-      border: 1.5px solid #000;
-      padding: 1.2mm 1.2mm;
+      width: 55mm;
+      height: 25.4mm;
+      min-height: 25.4mm;
+      max-height: 25.4mm;
+      padding: 1mm 1.5mm 1mm 1.5mm;
       text-align: center;
       vertical-align: top;
+      overflow: hidden;
     }
     .roll-product {
-      font-size: 8px;
+      font-size: 9.2px;
       font-weight: 800;
       text-transform: uppercase;
-      line-height: 1.1;
-      max-height: calc(8px * 1.1 * 2 + 0.5px);
-      overflow: hidden;
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
-      margin-bottom: 0.4mm;
-      text-align: center;
-    }
-    .roll-price {
-      font-size: 42px;
-      font-weight: 900;
-      line-height: 0.92;
-      margin: 0.2mm 0 1.2mm;
-      letter-spacing: -1.3px;
+      line-height: 1.15;
+      height: 11px;
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 0.6mm;
       text-align: center;
-    }
-    .roll-bottom {
-      display: flex;
-      align-items: flex-end;
-      justify-content: space-between;
-      gap: 1.2mm;
       width: 100%;
-      min-height: 12.2mm;
+    }
+    .roll-body {
+      display: flex;
+      align-items: stretch;
+      justify-content: space-between;
+      gap: 1.5mm;
+      width: 100%;
+      height: 21.8mm;
+    }
+    .roll-left {
+      flex: 0 0 15.5mm;
+      width: 15.5mm;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      height: 100%;
     }
     .roll-barcode-wrap {
-      flex: 0 0 auto;
-      height: 12mm;
+      width: 100%;
+      height: 14.5mm;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -281,59 +331,77 @@ function buildRollLabelsHtml(params: {
       overflow: hidden;
     }
     .roll-barcode-img {
-      max-width: 24mm;
+      max-width: 15mm;
       width: auto;
-      height: 8.2mm;
+      height: 9mm;
       display: block;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
     }
     .roll-qr-img {
-      width: 12mm;
-      height: 12mm;
+      width: 14mm;
+      height: 14mm;
       display: block;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
     }
-    .roll-right-meta {
+    .roll-dept-wrap {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 0.4mm;
+    }
+    .roll-dept {
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 8.2px;
+      font-weight: 900;
+      letter-spacing: 0.4px;
+      border: 1.5px solid #000;
+      padding: 0.3mm 2.5mm;
+      line-height: 1.05;
+      white-space: nowrap;
+      text-align: center;
+    }
+    .roll-right {
       flex: 1 1 auto;
       min-width: 0;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      align-items: flex-end;
-      height: 12mm;
+      align-items: center;
+      height: 100%;
+      padding-top: 0.2mm;
+    }
+    .roll-price {
+      font-size: 46px;
+      font-weight: 900;
+      line-height: 0.88;
+      margin-top: -2pt;
+      margin-bottom: 0;
+      letter-spacing: -1.4px;
+      white-space: nowrap;
+      text-align: center;
+      transform: translateY(-2pt);
     }
     .roll-code {
       font-family: Arial, Helvetica, sans-serif;
-      font-size: 7.4px;
+      font-size: 8.2px;
       font-weight: 700;
-      letter-spacing: 0.1px;
-      line-height: 1.05;
-      text-align: right;
+      letter-spacing: 0.2px;
+      line-height: 1.1;
+      text-align: left;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: 100%;
-      margin-top: 1.2mm;
-    }
-    .roll-dept-wrap {
-      display: flex;
-      justify-content: flex-end;
       width: 100%;
+      padding-left: 1mm;
+      margin-bottom: 0.8mm;
     }
-    .roll-dept {
-      font-family: Arial, Helvetica, sans-serif;
-      font-size: 7.8px;
-      font-weight: 900;
-      letter-spacing: 0.4px;
-      border: 1.5px solid #000;
-      padding: 0.4mm 2.2mm;
-      line-height: 1.05;
-      white-space: nowrap;
-      text-align: center;
+    @media print {
+      @page { size: 55mm 25.4mm; margin: 0mm; }
+      html, body { width: 55mm; max-width: 55mm; margin: 0; padding: 0; }
     }
-    @media print { html, body { width: 100%; max-width: 46mm; margin: 0; } }
   </style></head><body><table class="roll-table" cellspacing="0" cellpadding="0"><tbody>${rows.join('')}</tbody></table><script>
     (function () {
       function goPrint() { try { window.print(); } catch (e) {} }
@@ -342,7 +410,6 @@ function buildRollLabelsHtml(params: {
     })();
   <\/script></body></html>`;
 }
-
 
 async function loadAllActiveProducts(): Promise<Product[]> {
   const allProducts: Product[] = [];
