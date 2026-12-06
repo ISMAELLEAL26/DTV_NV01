@@ -150,12 +150,11 @@ function encodeCode128BBits(rawValue: string): string {
 function buildBarcodeDataUrl(rawValue: string): string {
   const clean = (rawValue || '0').replace(/[^\x20-\x7E]/g, '').trim() || '0';
   const bits = encodeCode128BBits(clean);
-  const quiet = 14; // Zona blanca amplia a ambos lados para enganche láser inmediato
+  const quiet = 8;
   const totalModules = bits.length + quiet * 2;
-  // Escala entera exacta (2px o 3px por módulo) para evitar cualquier difuminado gris en 203 DPI
-  const modulePx = totalModules <= 120 ? 3 : 2;
+  const modulePx = 2;
   const width = totalModules * modulePx;
-  const height = 64;
+  const height = 32;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -230,8 +229,8 @@ function buildRollLabelsHtml(params: {
     }
     .roll-cell {
       width: 100%;
-      height: 30.5mm;
-      min-height: 30.5mm;
+      height: 26.5mm;
+      min-height: 26.5mm;
       border: 1.5px solid #000;
       padding: 1.2mm 1mm;
       text-align: center;
@@ -261,7 +260,7 @@ function buildRollLabelsHtml(params: {
     }
     .roll-barcode-wrap {
       width: 100%;
-      height: 8.5mm;
+      height: 4.5mm;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -270,9 +269,9 @@ function buildRollLabelsHtml(params: {
       overflow: hidden;
     }
     .roll-barcode-img {
-      max-width: 100%;
+      max-width: 52%;
       width: auto;
-      height: 8.5mm;
+      height: 4.2mm;
       display: block;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
