@@ -479,6 +479,9 @@ export default function POSPage() {
     setDebouncedSearch('');
   }, [search, presentations, products, currentBranch, stockMap, canSellWithoutStock]);
 
+  const handleScanRef = useRef(handleScan);
+  handleScanRef.current = handleScan;
+
   // En escritorio mantiene el foco en el buscador sin forzar re-enfoque brusco en móvil
   useEffect(() => {
     if (!activeRegister || scannerOpen || checkoutOpen || lastSale) return;
@@ -1138,34 +1141,37 @@ export default function POSPage() {
 
   const openModuleSwitcher = () => {
     setMobileSubMenuOpen(false);
-    const defaultModules: Array<{ label: string; href: string }> = [
-      { label: 'Punto de Venta (POS)', href: '/pos' },
-      { label: 'Productos y Catálogo', href: '/products' },
-      { label: 'Inventario', href: '/inventory' },
-      { label: 'Ventas e Historial', href: '/sales' },
-      { label: 'Clientes', href: '/customers' },
-      { label: 'Proveedores y Compras', href: '/purchases' },
-      { label: 'Corte de Caja y Turnos', href: '/cash-register' },
-      { label: 'Reportes', href: '/reports' },
-      { label: 'Configuración', href: '/settings' },
-    ];
     const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'))
       .map((a) => ({
         label: (a.textContent || '').trim(),
         href: a.getAttribute('href') || '',
       }))
-      .filter((item) => item.label.length > 0 && item.href && !item.href.startsWith('#') && !item.href.startsWith('javascript:'));
+      .filter((item) => {
+        if (!item.label || !item.href) return false;
+        if (item.href.startsWith('#') || item.href.startsWith('javascript:')) return false;
+        if (item.href === '/login' || item.href.startsWith('http')) return false;
+        return true;
+      });
     const unique: Array<{ label: string; href: string }> = [];
     const seen = new Set<string>();
-    for (const item of [...links, ...defaultModules]) {
+    for (const item of links) {
       const key = `${item.label.toLowerCase()}|${item.href}`;
       if (!seen.has(key)) {
         seen.add(key);
         unique.push(item);
       }
     }
-    setAvailableModules(unique);
-    setModuleSwitcherOpen(true);
+    if (unique.length > 0) {
+      setAvailableModules(unique);
+      setModuleSwitcherOpen(true);
+      return;
+    }
+    const existingMenuBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => {
+      if (b.closest('.pos-layout')) return false;
+      const t = (b.textContent || b.getAttribute('aria-label') || b.getAttribute('title') || '').toLowerCase();
+      return t.includes('módulo') || t.includes('modulo') || t.includes('menú') || t.includes('menu') || t.includes('sidebar');
+    });
+    existingMenuBtn?.click();
   };
 
   const openMobilePriceChecker = () => {
@@ -1210,14 +1216,18 @@ export default function POSPage() {
     subMenu.setWelcomeOpen(true);
   };
 
+  const handleCloseScanner = useCallback(() => {
+    setScannerOpen(false);
+  }, []);
+
   const handleCameraDetected = useCallback((code: string) => {
     const clean = code.trim();
     if (!clean) return;
     setScannerOpen(false);
     setDebouncedSearch('');
     setSearch('');
-    void handleScan(clean);
-  }, [handleScan]);
+    void handleScanRef.current(clean);
+  }, []);
 
   return (
     <div className="pos-layout flex h-full flex-col bg-slate-50 lg:bg-white">
@@ -1775,14 +1785,17 @@ export default function POSPage() {
           <div className="space-y-2">
             {availableModules.length > 0 ? (
               availableModules.map((mod) => (
-                <a
+                <button
                   key={`${mod.label}-${mod.href}`}
-                  href={mod.href}
-                  onClick={() => setModuleSwitcherOpen(false)}
-                  className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm font-semibold text-slate-800 transition hover:border-indigo-300 hover:bg-indigo-50/60"
+                  type="button"
+                  onClick={() => {
+                    setModuleSwitcherOpen(false);
+                    window.location.assign(mod.href);
+                  }}
+                  className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-left text-sm font-semibold text-slate-800 transition hover:border-indigo-300 hover:bg-indigo-50/60"
                 >
                   <span>{mod.label}</span>
-                </a>
+                </button>
               ))
             ) : (
               <p className="py-4 text-center text-sm text-slate-500">No se detectaron módulos adicionales en la barra.</p>
@@ -2325,7 +2338,7 @@ export default function POSPage() {
 
         <BarcodeScanner
           open={scannerOpen}
-          onClose={() => setScannerOpen(false)}
+          onClose={handleCloseScanner}
           onDetect={handleCameraDetected}
           title="Escanear producto"
         />
