@@ -462,7 +462,9 @@ function LabelsPageContent() {
   const [rollHeader, setRollHeader] = useState(() => currentBranch?.name?.trim() || 'OMETEPEC-TIENDA BIENESTAR 280');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [scanAlert, setScanAlert] = useState<string | null>(null);
   const productInputRef = useRef<HTMLInputElement>(null);
+  const scanAlertTimerRef = useRef<number | null>(null);
   const loadedRef = useRef(false);
 
   const activeTemplate = useMemo(
@@ -565,7 +567,32 @@ function LabelsPageContent() {
     try { window.localStorage.setItem(LABEL_PRINTER_STORAGE_KEY, value); } catch { /* best effort */ }
   };
 
+  const showScanAlert = useCallback((text: string, durationMs = 2200) => {
+    setScanAlert(text);
+    if (scanAlertTimerRef.current !== null) {
+      window.clearTimeout(scanAlertTimerRef.current);
+      scanAlertTimerRef.current = null;
+    }
+    scanAlertTimerRef.current = window.setTimeout(() => {
+      setScanAlert(null);
+      scanAlertTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scanAlertTimerRef.current !== null) {
+        window.clearTimeout(scanAlertTimerRef.current);
+      }
+    };
+  }, []);
+
   const addProduct = useCallback((product: Product) => {
+    setScanAlert(null);
+    if (scanAlertTimerRef.current !== null) {
+      window.clearTimeout(scanAlertTimerRef.current);
+      scanAlertTimerRef.current = null;
+    }
     setQueue((current) => {
       const existing = current.find((item) => item.product.id === product.id);
       if (existing) {
@@ -618,7 +645,8 @@ function LabelsPageContent() {
       return;
     }
     setMessage(null);
-    setError(`VALIDAR ARTICULO AUN NO ESTA EN SISTEMA (${value})`);
+    setError(null);
+    showScanAlert(`VALIDAR ARTICULO AUN NO ESTA EN SISTEMA (${value})`, 2200);
     setProductInput('');
     window.setTimeout(() => productInputRef.current?.focus(), 0);
   };
@@ -927,6 +955,15 @@ function LabelsPageContent() {
             <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Agregar producto</label>
             <div className="flex gap-2">
               <div className="relative min-w-0 flex-1">
+                {scanAlert && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="pointer-events-none absolute -top-9 left-0 z-30 max-w-full truncate rounded-lg border border-red-300 bg-red-600 px-3 py-1 text-xs font-extrabold tracking-wide text-white shadow-md"
+                  >
+                    {scanAlert}
+                  </div>
+                )}
                 <input
                   ref={productInputRef}
                   className={`${fieldClass} w-full`}
