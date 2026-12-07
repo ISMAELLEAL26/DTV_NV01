@@ -170,18 +170,7 @@ export default function POSPage() {
           [data-top-bar],
           .top-navbar,
           .app-header {
-            min-height: 44px !important;
-            height: 44px !important;
-            max-height: 44px !important;
-            padding-top: 2px !important;
-            padding-bottom: 2px !important;
-            overflow: hidden !important;
-          }
-          header button,
-          header a,
-          header select,
-          header [role="button"] {
-            max-height: 34px !important;
+            display: none !important;
           }
         }
       `;
@@ -1133,25 +1122,37 @@ export default function POSPage() {
 
   return (
     <div className="pos-layout flex h-full flex-col bg-slate-50 lg:bg-white">
-      {/* Desktop top bar */}
-      <div className="hidden items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5 lg:flex">
-        <div className="flex min-w-0 items-center gap-2">
+      {/* Barra superior compacta (1 renglón) con submenú en móvil y controles completos en escritorio */}
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-2.5 lg:h-auto lg:px-4 lg:py-2.5">
+        <div className="flex min-w-0 items-center gap-1.5 lg:gap-2">
           {activeRegister ? (
-            <span className="truncate rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+            <span className="truncate rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 lg:rounded-lg lg:px-2.5 lg:py-1 lg:text-xs">
               Turno: {activeRegister.folio}
             </span>
           ) : (
-            <span className="truncate rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">
+            <span className="truncate rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 lg:rounded-lg lg:px-2.5 lg:py-1 lg:text-xs">
               Sin turno
             </span>
           )}
           {saleStartedAt && (
-            <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-mono text-xs font-bold text-emerald-700">
-              Venta {formatSaleElapsed(saleElapsed)}
+            <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-700 lg:rounded-lg lg:px-2.5 lg:py-1 lg:text-xs">
+              {formatSaleElapsed(saleElapsed)}
             </span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+
+        <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+          <button
+            type="button"
+            onClick={() => setMobileSubMenuOpen(true)}
+            className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 active:bg-slate-200"
+          >
+            <MoreVertical size={14} />
+            <span>Submenú</span>
+          </button>
+        </div>
+
+        <div className="hidden shrink-0 items-center gap-2 lg:flex">
           <button
             type="button"
             onClick={startNewSale}
@@ -1166,12 +1167,6 @@ export default function POSPage() {
         </div>
       </div>
 
-      {/* Hidden desktop action triggers for clean mobile sub-menu delegation */}
-      <div className="hidden" aria-hidden="true">
-        {subMenu.priceButton}
-        {subMenu.menuButton}
-      </div>
-
       <div className={`flex flex-1 overflow-hidden ${mode === 'vertical' ? 'pos-layout-vertical' : 'lg:flex-row'}`}>
         {/* Left: Sale */}
         <div className="pos-sale-panel relative flex w-full flex-col border-r border-slate-200 bg-white lg:w-1/2">
@@ -1180,12 +1175,12 @@ export default function POSPage() {
           </div>
 
           <div className="border-b border-slate-200 p-2 lg:p-4">
-            {/* 1 renglón limpio en móvil: Cliente + Submenú */}
-            <div className="mb-1.5 flex h-9 items-center gap-1.5 lg:mb-3 lg:h-auto lg:rounded-xl lg:border lg:border-blue-100 lg:bg-blue-50/60 lg:px-3 lg:py-2">
+            {/* Cliente en 1 renglón limpio */}
+            <div className="mb-1.5 flex h-9 items-center lg:mb-3 lg:h-auto lg:rounded-xl lg:border lg:border-blue-100 lg:bg-blue-50/60 lg:px-3 lg:py-2">
               <button
                 type="button"
                 onClick={() => { setCustomerSearch(''); setCustomerSearchOpen(true); }}
-                className="flex h-full min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-left transition hover:bg-emerald-50 lg:h-auto lg:border-0 lg:bg-white lg:px-3 lg:py-2 lg:shadow-sm"
+                className="flex h-full w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-left transition hover:bg-emerald-50 lg:h-auto lg:border-0 lg:bg-white lg:px-3 lg:py-2 lg:shadow-sm"
               >
                 <span className="flex min-w-0 items-center gap-2">
                   <UserPlus size={14} className="shrink-0 text-emerald-600" />
@@ -1202,16 +1197,6 @@ export default function POSPage() {
                   </span>
                 )}
               </button>
-
-              <button
-                type="button"
-                onClick={() => setMobileSubMenuOpen(true)}
-                aria-label="Abrir submenú de venta"
-                className="flex h-full shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 active:bg-slate-200 lg:hidden"
-              >
-                <MoreVertical size={14} className="text-slate-600" />
-                <span>Submenú</span>
-              </button>
             </div>
 
             {/* Buscador + Botón de cámara (abre el escáner solo al tocarlo, sin parpadeo) */}
@@ -1224,11 +1209,7 @@ export default function POSPage() {
                 onChange={(e) => {
                   const value = e.target.value;
                   setSearch(value);
-                  setScanAlert(null);
-                  if (scanTimerRef.current !== null) window.clearTimeout(scanTimerRef.current);
-                  if (/^\d{8,14}$/.test(value)) {
-                    scanTimerRef.current = window.setTimeout(() => { void handleScan(value); }, 110);
-                  }
+                  if (scanAlert) setScanAlert(null);
                 }}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleScan(); } }}
                 placeholder="Escanea un código o busca un producto..."
@@ -2154,7 +2135,8 @@ export default function POSPage() {
 
         {scannerOpen && (
           <BarcodeScanner
-            open={scannerOpen}
+            key="pos-camera-scanner"
+            open
             onClose={() => setScannerOpen(false)}
             onDetect={handleCameraDetected}
             title="Escanear producto"
