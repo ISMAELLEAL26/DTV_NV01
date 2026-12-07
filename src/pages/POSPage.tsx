@@ -429,8 +429,7 @@ export default function POSPage() {
   };
 
   const handleScan = useCallback(async (codeArg?: string) => {
-    const code = (codeArg ?? search).replace(/[
-]+/g, '').trim();
+    const code = (codeArg ?? search).replace(/[\r\n]+/g, '').trim();
     if (!code) return;
     if (lastScanRef.current && lastScanRef.current.code === code && Date.now() - lastScanRef.current.time < 900) {
       setSearch('');
@@ -1142,17 +1141,6 @@ export default function POSPage() {
 
   const openModuleSwitcher = () => {
     setMobileSubMenuOpen(false);
-    const fallbackModules: Array<{ label: string; href: string }> = [
-      { label: 'Punto de Venta (POS)', href: '/pos' },
-      { label: 'Productos', href: '/products' },
-      { label: 'Inventario', href: '/inventory' },
-      { label: 'Ventas', href: '/sales' },
-      { label: 'Clientes', href: '/customers' },
-      { label: 'Compras', href: '/purchases' },
-      { label: 'Caja / Turnos', href: '/cash-register' },
-      { label: 'Reportes', href: '/reports' },
-      { label: 'Configuración', href: '/settings' },
-    ];
     const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'))
       .map((a) => ({
         label: (a.textContent || '').trim(),
@@ -1166,7 +1154,7 @@ export default function POSPage() {
       });
     const unique: Array<{ label: string; href: string }> = [];
     const seen = new Set<string>();
-    for (const item of [...links, ...fallbackModules]) {
+    for (const item of links) {
       const key = `${item.label.toLowerCase()}|${item.href}`;
       if (!seen.has(key)) {
         seen.add(key);
@@ -1240,18 +1228,7 @@ export default function POSPage() {
         style={{ backgroundColor: '#002664' }}
       >
         <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
-          {/* 1. Tres rayitas del menú de módulos */}
-          <button
-            type="button"
-            onClick={openModuleSwitcher}
-            title="Menú de módulos"
-            aria-label="Menú de módulos"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-white/25 bg-[#00388c] text-white transition hover:bg-[#00a8ff] hover:text-[#002664] active:scale-95"
-          >
-            <Menu size={16} strokeWidth={2.4} />
-          </button>
-
-          {/* 2. Dato de la sucursal */}
+          {/* Dato de la sucursal */}
           <div className="flex min-w-0 items-center gap-1.5 rounded-md border border-[#38bdf8]/40 bg-[#00337f] px-2 py-1">
             <span className="h-2 w-2 shrink-0 rounded-full bg-[#38bdf8]" />
             <span className="truncate text-xs font-bold tracking-wide text-white">
@@ -1259,20 +1236,24 @@ export default function POSPage() {
             </span>
           </div>
 
-          {/* 3. Tres puntos para abrir el menú de módulos */}
-          <button
-            type="button"
-            onClick={openModuleSwitcher}
-            title="Menú de módulos"
-            aria-label="Abrir menú de módulos"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-emerald-300/60 bg-emerald-600 text-white shadow-2xs transition hover:bg-emerald-500 active:scale-95"
-          >
-            <MoreVertical size={16} strokeWidth={2.4} />
-          </button>
+          {activeRegister ? (
+            <span className="hidden shrink-0 rounded-md bg-emerald-600/90 px-2 py-0.5 text-[11px] font-semibold text-white sm:inline-block">
+              Turno: {activeRegister.folio}
+            </span>
+          ) : (
+            <span className="hidden shrink-0 rounded-md bg-amber-500/90 px-2 py-0.5 text-[11px] font-semibold text-white sm:inline-block">
+              Sin turno
+            </span>
+          )}
         </div>
 
         <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
-          {/* 4. Foto del empleado / cajero */}
+          <div className="flex items-center gap-1 text-slate-800">
+            {subMenu.priceButton}
+            {subMenu.menuButton}
+          </div>
+
+          {/* Foto del empleado / cajero */}
           <div
             title={profile?.full_name ?? user?.email ?? 'Cajero'}
             className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-[#38bdf8] bg-[#00388c]"
@@ -1295,7 +1276,7 @@ export default function POSPage() {
             )}
           </div>
 
-          {/* 5. Flechita de salir */}
+          {/* Flechita de salir */}
           <button
             type="button"
             onClick={() => {
