@@ -161,22 +161,38 @@ export default function POSPage() {
   const subMenu = POSSubMenu({ onTurnChange: () => loadProducts() });
   const activeRegister = subMenu.activeRegister;
 
-  // Compacta barras/controles superiores externos en móvil para mantener la vista de cobro limpia en 1 renglón
+  // En vista celular oculta barras superiores externas duplicadas para dejar solo nuestra barra DRISRED
   useEffect(() => {
-    const styleId = 'pos-mobile-compact-header-style';
+    const styleId = 'pos-mobile-hide-duplicate-topbars';
     if (!document.getElementById(styleId)) {
       const style = document.createElement('style');
       style.id = styleId;
       style.textContent = `
         @media (max-width: 1023px) {
-          header,
-          nav[aria-label*="top"],
-          [data-top-bar],
-          .top-navbar,
-          .app-header {
-            max-height: 44px !important;
-            overflow: hidden !important;
+          .pos-layout:not(.pos-layout-vertical) ~ header,
+          .pos-layout:not(.pos-layout-vertical) ~ nav,
+          body > #root > div > header,
+          body > #root > div > div > header,
+          body > #root > div > nav[aria-label*="top"],
+          body > #root > div > [data-top-bar],
+          body > #root > div > .top-navbar,
+          body > #root > div > .app-header {
+            display: none !important;
           }
+          .pos-layout-vertical ~ header,
+          .pos-layout-vertical ~ nav,
+          header:has(+ .pos-layout),
+          header:has(+ div .pos-layout),
+          nav:has(+ .pos-layout) {
+            display: none !important;
+          }
+        }
+        .pos-layout-vertical header,
+        .pos-layout-vertical nav[aria-label*="top"],
+        .pos-layout-vertical [data-top-bar],
+        .pos-layout-vertical .top-navbar,
+        .pos-layout-vertical .app-header {
+          display: none !important;
         }
       `;
       document.head.appendChild(style);
@@ -451,21 +467,21 @@ export default function POSPage() {
     if (!match) {
       setScanAlert(`ALERTA: Producto no agregado. El código "${code}" no existe.`);
       setSearch('');
+      setDebouncedSearch('');
       return;
     }
     const stock = getAvailableStock(match, stockMap);
     if (stock <= 0 && !canSellWithoutStock) {
       setScanAlert(`ALERTA: Producto no agregado. "${match.name}" sin stock.`);
       setSearch('');
+      setDebouncedSearch('');
       return;
     }
     addToCart(match, stockMap, presentation);
     setSearch('');
+    setDebouncedSearch('');
     if (window.innerWidth < 1024) {
       searchInputRef.current?.blur();
-    }
-    if (match.track_inventory) {
-      void refreshProductStock(match.id);
     }
   }, [search, presentations, products, currentBranch, stockMap, canSellWithoutStock]);
 
@@ -1201,7 +1217,8 @@ export default function POSPage() {
     const clean = code.trim();
     if (!clean) return;
     setScannerOpen(false);
-    setSearch(clean);
+    setDebouncedSearch('');
+    setSearch('');
     void handleScan(clean);
   }, [handleScan]);
 
