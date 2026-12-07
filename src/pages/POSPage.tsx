@@ -21,7 +21,7 @@ import {
   CreditCard, Banknote, ArrowLeftRight, Ticket, WalletCards, FileCheck2,
   UserPlus, CheckCircle2, AlertTriangle, ScanLine, Building2, Upload, Landmark,
   Lock, MessageCircle, Mail, MoreVertical, Clock, RotateCcw,
-  Maximize2, Minimize2, Smartphone, LayoutGrid,
+  Maximize2, Minimize2, Smartphone, LayoutGrid, Menu, LogOut,
 } from 'lucide-react';
 
 interface CartItem extends SaleItem {
@@ -1207,48 +1207,81 @@ export default function POSPage() {
 
   return (
     <div className="pos-layout flex h-full flex-col bg-slate-50 lg:bg-white">
-      {/* Barra superior: en móvil limpia con solo Submenú; en escritorio conserva controles completos */}
-      <div className="flex h-10 shrink-0 items-center justify-end border-b border-slate-200 bg-white px-2.5 lg:h-auto lg:justify-between lg:gap-2 lg:px-4 lg:py-2.5">
-        <div className="hidden min-w-0 items-center gap-2 lg:flex">
-          {activeRegister ? (
-            <span className="truncate rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
-              Turno: {activeRegister.folio}
-            </span>
-          ) : (
-            <span className="truncate rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">
-              Sin turno
-            </span>
-          )}
-          {saleStartedAt && (
-            <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-mono text-xs font-bold text-emerald-700">
-              Venta {formatSaleElapsed(saleElapsed)}
-            </span>
-          )}
-        </div>
+      {/* Barra superior en una sola línea con paleta DRISRED */}
+      <div
+        className="flex h-11 w-full shrink-0 flex-nowrap items-center justify-between gap-1.5 overflow-x-auto border-b border-[#00a8ff]/40 px-2 text-white shadow-xs"
+        style={{ backgroundColor: '#002664' }}
+      >
+        <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
+          {/* 1. Tres rayitas del menú de módulos */}
+          <button
+            type="button"
+            onClick={openModuleSwitcher}
+            title="Menú de módulos"
+            aria-label="Menú de módulos"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-white/25 bg-[#00388c] text-white transition hover:bg-[#00a8ff] hover:text-[#002664] active:scale-95"
+          >
+            <Menu size={16} strokeWidth={2.4} />
+          </button>
 
-        <div className="flex shrink-0 items-center lg:hidden">
+          {/* 2. Dato de la sucursal */}
+          <div className="flex min-w-0 items-center gap-1.5 rounded-md border border-[#38bdf8]/40 bg-[#00337f] px-2 py-1">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-[#38bdf8]" />
+            <span className="truncate text-xs font-bold tracking-wide text-white">
+              {currentBranch?.name ?? 'SUCURSAL DRISRED'}
+            </span>
+          </div>
+
+          {/* 3. Tres puntos del submenú dentro de un cuadrito color verde en esa misma línea */}
           <button
             type="button"
             onClick={() => setMobileSubMenuOpen(true)}
-            className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 active:bg-slate-200"
+            title="Submenú"
+            aria-label="Abrir submenú"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-emerald-300/60 bg-emerald-600 text-white shadow-2xs transition hover:bg-emerald-500 active:scale-95"
           >
-            <MoreVertical size={14} />
-            <span>Submenú</span>
+            <MoreVertical size={16} strokeWidth={2.4} />
           </button>
         </div>
 
-        <div className="hidden shrink-0 items-center gap-2 lg:flex">
+        <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
+          {/* 4. Foto del empleado / cajero */}
+          <div
+            title={profile?.full_name ?? user?.email ?? 'Cajero'}
+            className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-[#38bdf8] bg-[#00388c]"
+          >
+            {(profile as { avatar_url?: string | null; photo_url?: string | null } | null)?.avatar_url ||
+            (profile as { avatar_url?: string | null; photo_url?: string | null } | null)?.photo_url ? (
+              <img
+                src={
+                  ((profile as { avatar_url?: string | null; photo_url?: string | null } | null)?.avatar_url ||
+                    (profile as { avatar_url?: string | null; photo_url?: string | null } | null)?.photo_url) ??
+                  undefined
+                }
+                alt={profile?.full_name ?? 'Cajero'}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <span className="text-xs font-extrabold text-white">
+                {(profile?.full_name || user?.email || 'C').charAt(0).toUpperCase()}
+              </span>
+            )}
+          </div>
+
+          {/* 5. Flechita de salir */}
           <button
             type="button"
-            onClick={startNewSale}
-            className="flex items-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700"
+            onClick={() => {
+              void supabase.auth.signOut().finally(() => {
+                window.location.href = '/login';
+              });
+            }}
+            title="Salir"
+            aria-label="Salir"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-white/25 bg-[#00388c] text-white transition hover:bg-[#00a8ff] hover:text-[#002664] active:scale-95"
           >
-            <Plus size={15} />
-            <span>Nueva venta</span>
-            <span>ESC</span>
+            <LogOut size={15} strokeWidth={2.4} />
           </button>
-          {subMenu.priceButton}
-          {subMenu.menuButton}
         </div>
       </div>
 
@@ -1596,17 +1629,17 @@ export default function POSPage() {
           </div>
         </div>
 
-        {/* Submenú: todas las opciones ocultas/agrupadas para vender limpio */}
+        {/* Submenú: todas las opciones ocultas/agrupadas con colores DRISRED */}
         <Modal open={mobileSubMenuOpen} onClose={() => setMobileSubMenuOpen(false)} title="Submenú" size="sm">
           <div className="space-y-2.5">
             <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
                 onClick={openModuleSwitcher}
-                className="flex items-center justify-between rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-3 text-left text-sm font-semibold text-indigo-900 transition hover:bg-indigo-100"
+                className="flex items-center justify-between rounded-xl border border-[#002664]/20 bg-[#002664] px-3.5 py-3 text-left text-sm font-semibold text-white transition hover:bg-[#00388c]"
               >
                 <span className="flex items-center gap-2.5">
-                  <LayoutGrid size={18} className="text-indigo-600" />
+                  <LayoutGrid size={18} className="text-[#38bdf8]" />
                   <span>Cambiar de módulo</span>
                 </span>
               </button>
@@ -1614,10 +1647,10 @@ export default function POSPage() {
               <button
                 type="button"
                 onClick={toggleMobileDeviceMode}
-                className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-left text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
+                className="flex items-center justify-between rounded-xl border border-[#00a8ff]/40 bg-sky-50/70 px-3.5 py-3 text-left text-sm font-semibold text-[#002664] transition hover:bg-sky-100/80"
               >
                 <span className="flex items-center gap-2.5">
-                  <Smartphone size={18} className="text-slate-700" />
+                  <Smartphone size={18} className="text-[#002664]" />
                   <span>Tipo de dispositivo / Modo celular ({mode === 'vertical' ? 'Celular' : 'Estándar'})</span>
                 </span>
               </button>
@@ -1625,13 +1658,13 @@ export default function POSPage() {
               <button
                 type="button"
                 onClick={() => void toggleFullscreenMode()}
-                className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-left text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
+                className="flex items-center justify-between rounded-xl border border-[#00a8ff]/40 bg-sky-50/70 px-3.5 py-3 text-left text-sm font-semibold text-[#002664] transition hover:bg-sky-100/80"
               >
                 <span className="flex items-center gap-2.5">
                   {isFullscreen ? (
-                    <Minimize2 size={18} className="text-slate-700" />
+                    <Minimize2 size={18} className="text-[#002664]" />
                   ) : (
-                    <Maximize2 size={18} className="text-slate-700" />
+                    <Maximize2 size={18} className="text-[#002664]" />
                   )}
                   <span>{isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}</span>
                 </span>
@@ -1643,22 +1676,22 @@ export default function POSPage() {
                   setMobileSubMenuOpen(false);
                   startNewSale();
                 }}
-                className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-left text-sm font-semibold text-emerald-800 transition hover:bg-emerald-100"
+                className="flex items-center justify-between rounded-xl border border-[#002664]/20 bg-[#00337f] px-3.5 py-3 text-left text-sm font-semibold text-white transition hover:bg-[#002664]"
               >
                 <span className="flex items-center gap-2.5">
-                  <RotateCcw size={18} className="text-emerald-600" />
+                  <RotateCcw size={18} className="text-[#38bdf8]" />
                   <span>Reiniciar venta</span>
                 </span>
-                <span className="rounded bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-700">ESC</span>
+                <span className="rounded bg-white px-2 py-0.5 text-[10px] font-bold text-[#002664]">ESC</span>
               </button>
 
               <button
                 type="button"
                 onClick={openMobilePriceChecker}
-                className="flex items-center justify-between rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-3 text-left text-sm font-semibold text-blue-800 transition hover:bg-blue-100"
+                className="flex items-center justify-between rounded-xl border border-[#00a8ff]/40 bg-white px-3.5 py-3 text-left text-sm font-semibold text-[#002664] transition hover:bg-sky-50"
               >
                 <span className="flex items-center gap-2.5">
-                  <ScanLine size={18} className="text-blue-600" />
+                  <ScanLine size={18} className="text-[#00a8ff]" />
                   <span>Checador de precios</span>
                 </span>
               </button>
@@ -1666,16 +1699,16 @@ export default function POSPage() {
               <button
                 type="button"
                 onClick={openMobileMainPosMenu}
-                className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-left text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+                className="flex items-center justify-between rounded-xl border border-[#00a8ff]/40 bg-white px-3.5 py-3 text-left text-sm font-semibold text-[#002664] transition hover:bg-sky-50"
               >
                 <span className="flex items-center gap-2.5">
-                  <Ticket size={18} className="text-slate-600" />
+                  <Ticket size={18} className="text-[#002664]" />
                   <span>Menú principal POS</span>
                 </span>
               </button>
 
-              <details className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600">
-                <summary className="cursor-pointer font-semibold text-slate-700 select-none">
+              <details className="rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-xs text-slate-600">
+                <summary className="cursor-pointer select-none font-semibold text-[#002664]">
                   Turno y tiempo (oculto)
                 </summary>
                 <div className="mt-2.5 space-y-2 border-t border-slate-200/80 pt-2.5">
@@ -1693,7 +1726,7 @@ export default function POSPage() {
                   <button
                     type="button"
                     onClick={openMobileTurnModal}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-xs font-semibold text-[#002664] hover:bg-sky-50"
                   >
                     {activeRegister ? 'Gestionar turno' : 'Abrir turno'}
                   </button>
@@ -1717,8 +1750,8 @@ export default function POSPage() {
               )}
             </div>
 
-            <div className="pt-1 text-center text-[11px] text-slate-400">
-              {currentBranch?.name ?? 'BIENESTAR'} · VERSION-LEAL-2601
+            <div className="pt-1 text-center text-[11px] font-semibold text-[#002664]/70">
+              {currentBranch?.name ?? 'DRISRED'} · VERSION-LEAL-2601
             </div>
           </div>
         </Modal>
