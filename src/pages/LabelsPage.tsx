@@ -617,7 +617,10 @@ function LabelsPageContent() {
       addProduct(suggestions[0]);
       return;
     }
-    setError(`No se encontró un producto con "${value}". Selecciona una coincidencia o revisa el código.`);
+    setMessage(null);
+    setError(`VALIDAR ARTICULO AUN NO ESTA EN SISTEMA (${value})`);
+    setProductInput('');
+    window.setTimeout(() => productInputRef.current?.focus(), 0);
   };
 
   const setQuantity = (productId: string, quantity: number) => {
