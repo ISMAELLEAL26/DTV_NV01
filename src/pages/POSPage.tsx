@@ -1207,26 +1207,26 @@ export default function POSPage() {
 
   return (
     <div className="pos-layout flex h-full flex-col bg-slate-50 lg:bg-white">
-      {/* Barra superior compacta (1 renglón) con submenú en móvil y controles completos en escritorio */}
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-2.5 lg:h-auto lg:px-4 lg:py-2.5">
-        <div className="flex min-w-0 items-center gap-1.5 lg:gap-2">
+      {/* Barra superior: en móvil limpia con solo Submenú; en escritorio conserva controles completos */}
+      <div className="flex h-10 shrink-0 items-center justify-end border-b border-slate-200 bg-white px-2.5 lg:h-auto lg:justify-between lg:gap-2 lg:px-4 lg:py-2.5">
+        <div className="hidden min-w-0 items-center gap-2 lg:flex">
           {activeRegister ? (
-            <span className="truncate rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 lg:rounded-lg lg:px-2.5 lg:py-1 lg:text-xs">
+            <span className="truncate rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
               Turno: {activeRegister.folio}
             </span>
           ) : (
-            <span className="truncate rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 lg:rounded-lg lg:px-2.5 lg:py-1 lg:text-xs">
+            <span className="truncate rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">
               Sin turno
             </span>
           )}
           {saleStartedAt && (
-            <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-700 lg:rounded-lg lg:px-2.5 lg:py-1 lg:text-xs">
-              {formatSaleElapsed(saleElapsed)}
+            <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-mono text-xs font-bold text-emerald-700">
+              Venta {formatSaleElapsed(saleElapsed)}
             </span>
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+        <div className="flex shrink-0 items-center lg:hidden">
           <button
             type="button"
             onClick={() => setMobileSubMenuOpen(true)}
@@ -1596,23 +1596,9 @@ export default function POSPage() {
           </div>
         </div>
 
-        {/* Mobile Sub-menu modal with all POS actions, modules, cell mode & fullscreen */}
+        {/* Submenú: todas las opciones ocultas/agrupadas para vender limpio */}
         <Modal open={mobileSubMenuOpen} onClose={() => setMobileSubMenuOpen(false)} title="Submenú" size="sm">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs">
-              <div className="flex items-center gap-2">
-                <Clock size={15} className={activeRegister ? 'text-emerald-600' : 'text-amber-600'} />
-                <span className="font-semibold text-slate-700">
-                  {activeRegister ? `Turno: ${activeRegister.folio}` : 'Sin turno abierto'}
-                </span>
-              </div>
-              {saleStartedAt && (
-                <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono font-bold text-emerald-700">
-                  {formatSaleElapsed(saleElapsed)}
-                </span>
-              )}
-            </div>
-
+          <div className="space-y-2.5">
             <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
@@ -1632,7 +1618,7 @@ export default function POSPage() {
               >
                 <span className="flex items-center gap-2.5">
                   <Smartphone size={18} className="text-slate-700" />
-                  <span>Modo celular ({mode === 'vertical' ? 'Activo' : 'Estándar'})</span>
+                  <span>Tipo de dispositivo / Modo celular ({mode === 'vertical' ? 'Celular' : 'Estándar'})</span>
                 </span>
               </button>
 
@@ -1660,8 +1646,8 @@ export default function POSPage() {
                 className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-left text-sm font-semibold text-emerald-800 transition hover:bg-emerald-100"
               >
                 <span className="flex items-center gap-2.5">
-                  <Plus size={18} className="text-emerald-600" />
-                  <span>Nueva venta</span>
+                  <RotateCcw size={18} className="text-emerald-600" />
+                  <span>Reiniciar venta</span>
                 </span>
                 <span className="rounded bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-700">ESC</span>
               </button>
@@ -1679,17 +1665,6 @@ export default function POSPage() {
 
               <button
                 type="button"
-                onClick={openMobileTurnModal}
-                className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-left text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
-              >
-                <span className="flex items-center gap-2.5">
-                  <Clock size={18} className="text-slate-600" />
-                  <span>{activeRegister ? 'Estado / gestión de turno' : 'Abrir turno'}</span>
-                </span>
-              </button>
-
-              <button
-                type="button"
                 onClick={openMobileMainPosMenu}
                 className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-left text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
               >
@@ -1698,6 +1673,32 @@ export default function POSPage() {
                   <span>Menú principal POS</span>
                 </span>
               </button>
+
+              <details className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600">
+                <summary className="cursor-pointer font-semibold text-slate-700 select-none">
+                  Turno y tiempo (oculto)
+                </summary>
+                <div className="mt-2.5 space-y-2 border-t border-slate-200/80 pt-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5">
+                      <Clock size={14} className={activeRegister ? 'text-emerald-600' : 'text-amber-600'} />
+                      <span>{activeRegister ? `Turno: ${activeRegister.folio}` : 'Sin turno abierto'}</span>
+                    </span>
+                    {saleStartedAt && (
+                      <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono font-bold text-emerald-700">
+                        {formatSaleElapsed(saleElapsed)}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openMobileTurnModal}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    {activeRegister ? 'Gestionar turno' : 'Abrir turno'}
+                  </button>
+                </div>
+              </details>
 
               {cart.length > 0 && (
                 <button
@@ -1709,7 +1710,7 @@ export default function POSPage() {
                   className="flex items-center justify-between rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-3 text-left text-sm font-semibold text-red-700 transition hover:bg-red-100"
                 >
                   <span className="flex items-center gap-2.5">
-                    <RotateCcw size={18} className="text-red-600" />
+                    <Trash2 size={18} className="text-red-600" />
                     <span>Vaciar carrito ({totalItemsCount})</span>
                   </span>
                 </button>
