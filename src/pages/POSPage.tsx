@@ -21,6 +21,7 @@ import {
   CreditCard, Banknote, ArrowLeftRight, Ticket, WalletCards, FileCheck2,
   UserPlus, CheckCircle2, AlertTriangle, ScanLine, Building2, Upload, Landmark,
   Lock, MessageCircle, Mail, MoreVertical, Clock, RotateCcw,
+  Maximize2, Minimize2, Smartphone, LayoutGrid,
 } from 'lucide-react';
 
 interface CartItem extends SaleItem {
@@ -128,6 +129,9 @@ export default function POSPage() {
   const [rechargeConfirmation, setRechargeConfirmation] = useState<{ result: RechargeResult; reason: string } | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [mobileSubMenuOpen, setMobileSubMenuOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [moduleSwitcherOpen, setModuleSwitcherOpen] = useState(false);
+  const [availableModules, setAvailableModules] = useState<Array<{ label: string; href: string }>>([]);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const scanTimerRef = useRef<number | null>(null);
   const lastScanRef = useRef<{ code: string; time: number } | null>(null);
@@ -170,12 +174,21 @@ export default function POSPage() {
           [data-top-bar],
           .top-navbar,
           .app-header {
-            display: none !important;
+            max-height: 44px !important;
+            overflow: hidden !important;
           }
         }
       `;
       document.head.appendChild(style);
     }
+  }, []);
+
+  useEffect(() => {
+    const handleFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    return () => document.removeEventListener('fullscreenchange', handleFsChange);
   }, []);
 
   useEffect(() => {
@@ -1070,6 +1083,78 @@ export default function POSPage() {
     c.name.toLowerCase().includes(customerSearch.toLowerCase())
   );
 
+  const toggleFullscreenMode = async () => {
+    setMobileSubMenuOpen(false);
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+        setIsFullscreen(true);
+      } else {
+        await document.exitFullscreen();
+        setIsFullscreen(false);
+      }
+    } catch (err) {
+      console.error('Fullscreen toggle failed:', err);
+      setIsFullscreen((prev) => !prev);
+    }
+  };
+
+  const toggleMobileDeviceMode = () => {
+    setMobileSubMenuOpen(false);
+    const dm = useDeviceMode as unknown as () => {
+      mode?: string;
+      setMode?: (m: string) => void;
+      toggleMode?: () => void;
+    };
+    try {
+      const api = dm();
+      if (typeof api?.toggleMode === 'function') {
+        api.toggleMode();
+        return;
+      }
+      if (typeof api?.setMode === 'function') {
+        api.setMode(api.mode === 'vertical' ? 'horizontal' : 'vertical');
+        return;
+      }
+    } catch {
+      // fallback below
+    }
+    const modeBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button, a')).find((el) => {
+      const t = (el.textContent || el.getAttribute('title') || el.getAttribute('aria-label') || '').toLowerCase();
+      return t.includes('modo celular') || t.includes('celular') || t.includes('móvil') || t.includes('movil');
+    });
+    modeBtn?.click();
+  };
+
+  const openModuleSwitcher = () => {
+    setMobileSubMenuOpen(false);
+    const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'))
+      .map((a) => ({
+        label: (a.textContent || '').trim(),
+        href: a.getAttribute('href') || '',
+      }))
+      .filter((item) => item.label.length > 0 && item.href && !item.href.startsWith('#') && !item.href.startsWith('javascript:'));
+    const unique: Array<{ label: string; href: string }> = [];
+    const seen = new Set<string>();
+    for (const item of links) {
+      const key = `${item.label}|${item.href}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        unique.push(item);
+      }
+    }
+    if (unique.length > 0) {
+      setAvailableModules(unique);
+      setModuleSwitcherOpen(true);
+      return;
+    }
+    const navBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => {
+      const t = (b.textContent || b.getAttribute('aria-label') || '').toLowerCase();
+      return t.includes('módulo') || t.includes('modulo') || t.includes('navegación') || t.includes('navegacion');
+    });
+    navBtn?.click();
+  };
+
   const openMobilePriceChecker = () => {
     setMobileSubMenuOpen(false);
     const priceBtn = document.querySelector<HTMLButtonElement>('[data-pos-price-checker], button[title*="Checador"], button[aria-label*="Checador"]');
@@ -1511,8 +1596,8 @@ export default function POSPage() {
           </div>
         </div>
 
-        {/* Mobile Sub-menu modal with all POS actions */}
-        <Modal open={mobileSubMenuOpen} onClose={() => setMobileSubMenuOpen(false)} title="Submenú de venta" size="sm">
+        {/* Mobile Sub-menu modal with all POS actions, modules, cell mode & fullscreen */}
+        <Modal open={mobileSubMenuOpen} onClose={() => setMobileSubMenuOpen(false)} title="Submenú" size="sm">
           <div className="space-y-3">
             <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs">
               <div className="flex items-center gap-2">
@@ -1529,6 +1614,43 @@ export default function POSPage() {
             </div>
 
             <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={openModuleSwitcher}
+                className="flex items-center justify-between rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-3 text-left text-sm font-semibold text-indigo-900 transition hover:bg-indigo-100"
+              >
+                <span className="flex items-center gap-2.5">
+                  <LayoutGrid size={18} className="text-indigo-600" />
+                  <span>Cambiar de módulo</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleMobileDeviceMode}
+                className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-left text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Smartphone size={18} className="text-slate-700" />
+                  <span>Modo celular ({mode === 'vertical' ? 'Activo' : 'Estándar'})</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void toggleFullscreenMode()}
+                className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-left text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
+              >
+                <span className="flex items-center gap-2.5">
+                  {isFullscreen ? (
+                    <Minimize2 size={18} className="text-slate-700" />
+                  ) : (
+                    <Maximize2 size={18} className="text-slate-700" />
+                  )}
+                  <span>{isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}</span>
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
@@ -1597,6 +1719,26 @@ export default function POSPage() {
             <div className="pt-1 text-center text-[11px] text-slate-400">
               {currentBranch?.name ?? 'BIENESTAR'} · VERSION-LEAL-2601
             </div>
+          </div>
+        </Modal>
+
+        {/* Module switcher modal */}
+        <Modal open={moduleSwitcherOpen} onClose={() => setModuleSwitcherOpen(false)} title="Cambiar de módulo" size="sm">
+          <div className="space-y-2">
+            {availableModules.length > 0 ? (
+              availableModules.map((mod) => (
+                <a
+                  key={`${mod.label}-${mod.href}`}
+                  href={mod.href}
+                  onClick={() => setModuleSwitcherOpen(false)}
+                  className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm font-semibold text-slate-800 transition hover:border-indigo-300 hover:bg-indigo-50/60"
+                >
+                  <span>{mod.label}</span>
+                </a>
+              ))
+            ) : (
+              <p className="py-4 text-center text-sm text-slate-500">No se detectaron módulos adicionales en la barra.</p>
+            )}
           </div>
         </Modal>
 
