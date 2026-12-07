@@ -242,9 +242,10 @@ function buildRollLabelsHtml(params: {
     const deptAbbr = getDepartmentAbbr4(entry.department);
     const singleLineName = abbreviateLongProductName(entry.name, 28);
     for (let i = 0; i < copies; i++) {
+      const isLast = i === copies - 1 && entry === params.entries[params.entries.length - 1];
       rows.push(`
         <tr class="roll-label-row">
-          <td class="roll-cell">
+          <td class="roll-cell ${isLast ? 'roll-cell-last' : ''}">
             <div class="roll-product">${escapeRollHtml(singleLineName)}</div>
             <div class="roll-body">
               <div class="roll-left">
@@ -259,9 +260,6 @@ function buildRollLabelsHtml(params: {
               </div>
             </div>
           </td>
-        </tr>
-        <tr class="roll-sep-row">
-          <td class="roll-sep-cell"><div class="roll-sep-rule"></div></td>
         </tr>
       `);
     }
@@ -284,7 +282,7 @@ function buildRollLabelsHtml(params: {
       border-collapse: collapse;
       table-layout: fixed;
     }
-    .roll-label-row, .roll-sep-row {
+    .roll-label-row {
       break-inside: avoid;
       page-break-inside: avoid;
     }
@@ -293,10 +291,14 @@ function buildRollLabelsHtml(params: {
       height: 50.8mm;
       min-height: 50.8mm;
       max-height: 50.8mm;
-      padding: 2mm 2mm 1.5mm 2mm;
+      padding: 2mm 2mm 2mm 2mm;
+      border-bottom: 1.5px dashed #000;
       text-align: center;
       vertical-align: top;
       overflow: hidden;
+    }
+    .roll-cell-last {
+      border-bottom: none;
     }
     .roll-product {
       font-size: 12.5px;
@@ -402,16 +404,6 @@ function buildRollLabelsHtml(params: {
       text-overflow: ellipsis;
       width: 100%;
       margin-bottom: 0.5mm;
-    }
-    .roll-sep-cell {
-      width: 58mm;
-      padding: 0;
-      line-height: 0;
-    }
-    .roll-sep-rule {
-      width: 100%;
-      height: 0;
-      border-top: 2px dashed #000;
     }
     @media print {
       @page { size: 58mm auto; margin: 0mm; }
