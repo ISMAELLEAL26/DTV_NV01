@@ -463,6 +463,9 @@ function LabelsPageContent() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [scanAlert, setScanAlert] = useState<string | null>(null);
+  const [numpadTarget, setNumpadTarget] = useState<{ productId: string; productName: string; valueStr: string; replaceOnFirstDigit: boolean } | null>(null);
+  const [numpadPos, setNumpadPos] = useState<{ x: number; y: number }>({ x: 24, y: 120 });
+  const draggingNumpadRef = useRef<{ offsetX: number; offsetY: number } | null>(null);
   const productInputRef = useRef<HTMLInputElement>(null);
   const scanAlertTimerRef = useRef<number | null>(null);
   const loadedRef = useRef(false);
@@ -655,6 +658,68 @@ function LabelsPageContent() {
     const value = Math.max(1, Math.min(999, Math.round(quantity) || 1));
     setQueue((current) => current.map((item) => item.product.id === productId ? { ...item, quantity: value } : item));
   };
+
+  useEffect(() => {
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!draggingNumpadRef.current) return;
+      const nextX = Math.max(8, Math.min(window.innerWidth - 230, e.clientX - draggingNumpadRef.current.offsetX));
+      const nextY = Math.max(8, Math.min(window.innerHeight - 310, e.clientY - draggingNumpadRef.current.offsetY));
+      setNumpadPos({ x: nextX, y: nextY });
+    };
+    const handlePointerUp = () => {
+      draggingNumpadRef.current = null;
+    };
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+    };
+  }, []);
+
+  const openFloatingNumpad = (productId: string, productName: string, currentQty: number, anchorEl?: HTMLElement | null) => {
+    if (anchorEl) {
+      const rect = anchorEl.getBoundingClientRect();
+      const x = Math.max(12, Math.min(window.innerWidth - 236, rect.left - 140));
+      const y = Math.max(12, Math.min(window.innerHeight - 320, rect.bottom + 8));
+      setNumpadPos({ x, y });
+    }
+    setNumpadTarget({
+      productId,
+      productName,
+      valueStr: String(currentQty),
+      replaceOnFirstDigit: true,
+    });
+  };
+
+  const applyNumpadValue = (raw: string) => {
+    if (!numpadTarget) return;
+    const parsed = Math.max(1, Math.min(999, parseInt(raw || '1', 10) || 1));
+    setQuantity(numpadTarget.productId, parsed);
+    setNumpadTarget(null);
+    window.setTimeout(() => productInputRef.current?.focus(), 0);
+  };
+
+  const pressNumpadDigit = (digit: string) => {
+    setNumpadTarget((prev) => {
+      if (!prev) return null;
+      if (prev.replaceOnFirstDigit) {
+        return { ...prev, valueStr: digit, replaceOnFirstDigit: false };
+      }
+      const next = `${prev.valueStr}${digit}`.replace(/^0+(?=\d)/, '');
+      if (next.length > 3) return prev;
+      return { ...prev, valueStr: next };
+    });
+  };
+
+  const backspaceNumpad = () => {
+    setNumpadTarget((prev) => {
+      if (!prev) return null;
+      const trimmed = prev.valueStr.slice(0, -1);
+      return { ...prev, valueStr: trimmed || '1', replaceOnFirstDigit: false };
+    });
+  };
+
 
   const removeItem = (productId: string) => setQueue((current) => current.filter((item) => item.product.id !== productId));
 
@@ -1005,7 +1070,23 @@ function LabelsPageContent() {
                     <span className="w-6 flex-shrink-0 text-xs font-semibold text-slate-400">{index + 1}</span>
                     <div className="flex h-12 w-12 flex-shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-100">{item.product.image_url ? <img src={item.product.image_url} alt="" className="h-full w-full object-cover" /> : <ImageIcon size={18} className="text-slate-400" />}</div>
                     <div className="min-w-0"><div className="truncate text-sm font-semibold text-slate-800">{item.product.name}</div><div className="truncate text-xs text-slate-500">{getProductCode(item.product)} · {formatCurrency(Number(item.product.sale_price))} · Departamento: {department}</div></div>
-                    <div className="col-span-3 flex items-center justify-end gap-1 sm:col-auto sm:ml-auto"><button type="button" onClick={() => setQuantity(item.product.id, item.quantity - 1)} className="rounded-lg border border-slate-200 px-2.5 py-1 text-sm font-bold text-slate-600 hover:bg-slate-50" title="Restar"><span aria-hidden="true">−</span></button><input className={`${fieldClass} w-16 text-center`} type="number" min="1" max="999" value={item.quantity} onChange={(event) => setQuantity(item.product.id, Number(event.target.value))} /><button type="button" onClick={() => setQuantity(item.product.id, item.quantity + 1)} className="rounded-lg border border-slate-200 px-2.5 py-1 text-sm font-bold text-slate-600 hover:bg-slate-50" title="Sumar"><Plus size={15} /></button><button type="button" onClick={() => removeItem(item.product.id)} className="ml-2 rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600" title="Quitar"><X size={17} /></button></div>
+                    <div className="col-span-3 flex items-center justify-end gap-1 sm:col-auto sm:ml-auto"><button type="button" onClick={() => setQuantity(item.product.id, item.quantity - 1)} className="rounded-lg border border-slate-200 px-2.5 py-1 text-sm font-bold text-slate-600 hover:bg-slate-50" title="Restar"><span aria-hidden="true">−</span></button><input
+                      className={`${fieldClass} w-16 text-center`}
+                      type="number"
+                      min="1"
+                      max="999"
+                      value={item.quantity}
+                      onFocus={(event) => openFloatingNumpad(item.product.id, item.product.name, item.quantity, event.currentTarget)}
+                      onChange={(event) => setQuantity(item.product.id, Number(event.target.value))}
+                    />
+                    <button
+                      type="button"
+                      onClick={(event) => openFloatingNumpad(item.product.id, item.product.name, item.quantity, event.currentTarget)}
+                      className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-extrabold text-emerald-700 hover:bg-emerald-100"
+                      title="Abrir teclado numérico flotante"
+                    >
+                      123
+                    </button><button type="button" onClick={() => setQuantity(item.product.id, item.quantity + 1)} className="rounded-lg border border-slate-200 px-2.5 py-1 text-sm font-bold text-slate-600 hover:bg-slate-50" title="Sumar"><Plus size={15} /></button><button type="button" onClick={() => removeItem(item.product.id)} className="ml-2 rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600" title="Quitar"><X size={17} /></button></div>
                   </div>;
                 })}
               </div>
@@ -1073,6 +1154,72 @@ function LabelsPageContent() {
           </div>
         </div>
       </div>
+
+
+      {numpadTarget && (
+        <div
+          style={{ left: `${numpadPos.x}px`, top: `${numpadPos.y}px` }}
+          className="fixed z-50 w-56 rounded-xl border border-slate-300 bg-white p-2.5 shadow-2xl select-none"
+        >
+          <div
+            onPointerDown={(e) => {
+              draggingNumpadRef.current = {
+                offsetX: e.clientX - numpadPos.x,
+                offsetY: e.clientY - numpadPos.y,
+              };
+            }}
+            className="mb-2 flex cursor-grab items-center justify-between rounded-lg bg-slate-800 px-2.5 py-1.5 text-white active:cursor-grabbing"
+          >
+            <span className="truncate text-[11px] font-bold tracking-wide">CANTIDAD · ARRASTRAR</span>
+            <button
+              type="button"
+              onClick={() => setNumpadTarget(null)}
+              className="rounded p-0.5 text-slate-300 hover:bg-slate-700 hover:text-white"
+              title="Cerrar teclado"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="mb-2 truncate text-[11px] font-medium text-slate-500">{numpadTarget.productName}</div>
+          <div className="mb-2.5 flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+            <span className="text-[11px] font-semibold uppercase text-slate-400">Copias</span>
+            <span className="text-xl font-black text-slate-900">{numpadTarget.valueStr || '1'}</span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {['7', '8', '9', '4', '5', '6', '1', '2', '3'].map((digit) => (
+              <button
+                key={digit}
+                type="button"
+                onClick={() => pressNumpadDigit(digit)}
+                className="rounded-lg border border-slate-200 bg-white py-2 text-base font-extrabold text-slate-800 hover:bg-slate-100 active:bg-emerald-100"
+              >
+                {digit}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={backspaceNumpad}
+              className="rounded-lg border border-amber-200 bg-amber-50 py-2 text-xs font-extrabold text-amber-800 hover:bg-amber-100"
+            >
+              BORRAR
+            </button>
+            <button
+              type="button"
+              onClick={() => pressNumpadDigit('0')}
+              className="rounded-lg border border-slate-200 bg-white py-2 text-base font-extrabold text-slate-800 hover:bg-slate-100 active:bg-emerald-100"
+            >
+              0
+            </button>
+            <button
+              type="button"
+              onClick={() => applyNumpadValue(numpadTarget.valueStr)}
+              className="rounded-lg bg-emerald-600 py-2 text-xs font-extrabold text-white hover:bg-emerald-700"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
 
       <BarcodeScanner open={scannerOpen} onClose={() => setScannerOpen(false)} onDetect={(code) => { void handleProductInput(code); }} title="Escanear producto para etiquetas" />
       <LabelDesignerModal open={designerOpen} onClose={() => setDesignerOpen(false)} product={queue[0]?.product ?? null} template={activeTemplate ?? { id: 'fallback', name: 'Estándar 37.5 × 30 mm (Sin logo)', layout: defaultLabelTemplates()[0].layout, builtin: true }} onSaveTemplate={handleSaveTemplate} departmentNames={departmentNames} />
