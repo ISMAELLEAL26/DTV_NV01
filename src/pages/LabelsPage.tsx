@@ -105,167 +105,132 @@ function buildRollLabelsHtml(params: {
         <tr>
           <td class="roll-cell">
             <div class="roll-product">${escapeRollHtml(entry.name.toUpperCase())}</div>
-            <div class="roll-body">
-              <div class="roll-left">
-                ${qrSrc ? `<img src="${qrSrc}" alt="${escapeRollHtml(entry.code)}" class="roll-qr" />` : `<div class="roll-qr-placeholder"></div>`}
-                <div class="roll-dept-box">${escapeRollHtml(deptAbbr)}</div>
-              </div>
-              <div class="roll-right">
-                <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
-                <div class="roll-code">${escapeRollHtml(entry.code)}</div>
-              </div>
+            <div class="roll-top-row">
+              ${qrSrc ? `<img src="${qrSrc}" alt="${escapeRollHtml(entry.code)}" class="roll-qr" />` : `<div class="roll-qr-empty"></div>`}
+              <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
             </div>
+            <div class="roll-bottom-row">
+              <div class="roll-dept-box">${escapeRollHtml(deptAbbr)}</div>
+              <div class="roll-code">${escapeRollHtml(entry.code)}</div>
+            </div>
+            <div class="roll-cut-line"></div>
           </td>
-        </tr>
-        <tr>
-          <td class="roll-sep"><div class="roll-sep-line"></div></td>
         </tr>
       `);
     }
   }
 
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas en Rollo</title><style>
-    @page { size: 58mm auto; margin: 0mm; }
+    @page { size: 46mm auto; margin: 0mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     html, body {
-      width: 58mm;
-      max-width: 58mm;
+      width: 100%;
+      max-width: 46mm;
       margin: 0;
       padding: 0;
       background: #fff;
       color: #000;
       font-family: Arial, Helvetica, sans-serif;
     }
+    body { padding: 1mm 1.5mm 1mm 1mm; }
     .roll-table {
-      width: 58mm;
+      width: 100%;
       border-collapse: collapse;
-      table-layout: fixed;
     }
     .roll-table tr {
       page-break-inside: avoid;
       break-inside: avoid;
     }
     .roll-cell {
-      width: 58mm;
-      height: 50.8mm;
-      min-height: 50.8mm;
-      max-height: 50.8mm;
-      padding: 2mm 2mm 1.5mm 2mm;
+      width: 100%;
+      padding: 1mm 1mm 0.5mm 1mm;
       text-align: center;
-      vertical-align: top;
-      overflow: hidden;
+      vertical-align: middle;
     }
     .roll-product {
-      font-size: 12.5px;
+      font-size: 9px;
       font-weight: 900;
       text-transform: uppercase;
-      line-height: 1.15;
-      max-height: calc(12.5px * 1.15 * 2 + 0.5px);
+      line-height: 1.08;
+      max-height: calc(9px * 1.08 * 2 + 0.5px);
       overflow: hidden;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
-      margin-bottom: 1.5mm;
+      margin-bottom: 1mm;
       text-align: center;
-      width: 100%;
     }
-    .roll-body {
+    .roll-top-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 2mm;
-      width: 100%;
-      height: 40.5mm;
-    }
-    .roll-left {
-      flex: 0 0 21mm;
-      width: 21mm;
-      height: 100%;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: space-between;
+      gap: 1.5mm;
+      margin-bottom: 1.2mm;
     }
     .roll-qr {
-      width: 20mm;
-      height: 20mm;
+      width: 14.5mm;
+      height: 14.5mm;
+      flex-shrink: 0;
       display: block;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
     }
-    .roll-qr-placeholder {
-      width: 20mm;
-      height: 20mm;
-    }
-    .roll-dept-box {
-      width: 20mm;
-      border: 2px solid #000;
-      padding: 0.8mm 1mm;
-      font-family: Arial, Helvetica, sans-serif;
-      font-size: 11px;
-      font-weight: 900;
-      letter-spacing: 0.5px;
-      line-height: 1.05;
-      text-align: center;
-      text-transform: uppercase;
-      white-space: nowrap;
-    }
-    .roll-right {
-      flex: 1 1 auto;
-      min-width: 0;
-      height: 100%;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: space-between;
-      padding-top: 0.5mm;
+    .roll-qr-empty {
+      width: 14.5mm;
+      height: 14.5mm;
+      flex-shrink: 0;
     }
     .roll-price {
-      font-size: 56px;
+      font-size: 40px;
       font-weight: 900;
-      line-height: 0.92;
-      margin: 0;
-      letter-spacing: -1.4px;
+      line-height: 0.95;
+      letter-spacing: -1.2px;
       white-space: nowrap;
       text-align: center;
-      transform: translateY(-2pt);
+      flex: 1 1 auto;
+    }
+    .roll-bottom-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1.5mm;
+      margin-bottom: 1.2mm;
+    }
+    .roll-dept-box {
+      border: 1.5px solid #000;
+      padding: 0.4mm 2mm;
+      font-size: 8.5px;
+      font-weight: 900;
+      letter-spacing: 0.4px;
+      line-height: 1.05;
+      text-transform: uppercase;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
     .roll-code {
       font-family: 'Courier New', Courier, monospace;
-      font-size: 11.5px;
+      font-size: 8.5px;
       font-weight: 800;
       letter-spacing: 0.3px;
-      line-height: 1.15;
+      line-height: 1.1;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      text-align: center;
-      width: 100%;
+      text-align: right;
+      flex: 1 1 auto;
     }
-    .roll-sep {
-      width: 58mm;
-      padding: 0;
-      line-height: 0;
-    }
-    .roll-sep-line {
+    .roll-cut-line {
       width: 100%;
       height: 0;
-      border-top: 2px dashed #000;
+      border-top: 1.5px dashed #000;
+      margin-top: 0.8mm;
     }
-    @media print {
-      @page { size: 58mm auto; margin: 0mm; }
-      html, body { width: 58mm; max-width: 58mm; margin: 0; padding: 0; }
-    }
+    @media print { html, body { width: 100%; max-width: 46mm; margin: 0; } }
   </style></head><body><table class="roll-table" cellspacing="0" cellpadding="0"><tbody>${rows.join('')}</tbody></table><script>
     (function () {
-      var printed = false;
-      function goPrint() {
-        if (printed) return;
-        printed = true;
-        try { window.print(); } catch (e) {}
-      }
+      function goPrint() { try { window.print(); } catch (e) {} }
       if (document.readyState === 'complete') { setTimeout(goPrint, 200); }
-      else { window.addEventListener('load', function () { setTimeout(goPrint, 200); }, { once: true }); }
+      else { window.addEventListener('load', function () { setTimeout(goPrint, 200); }); }
     })();
   <\/script></body></html>`;
 }
@@ -691,8 +656,8 @@ function LabelsPageContent() {
         queue.map(async (item) => {
           const code = getProductCode(item.product);
           const qrDataUrl = await QRCode.toDataURL(code, {
-            margin: 1,
-            width: 220,
+            margin: 0,
+            width: 200,
             color: { dark: '#000000', light: '#ffffff' },
           });
           const department =
