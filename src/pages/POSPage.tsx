@@ -429,19 +429,20 @@ export default function POSPage() {
   };
 
   const handleScan = useCallback(async (codeArg?: string) => {
-    const code = (codeArg ?? search).trim();
+    const code = (codeArg ?? search).replace(/[
+]+/g, '').trim();
     if (!code) return;
-    if (lastScanRef.current && lastScanRef.current.code === code && Date.now() - lastScanRef.current.time < 1200) {
+    if (lastScanRef.current && lastScanRef.current.code === code && Date.now() - lastScanRef.current.time < 900) {
       setSearch('');
       setDebouncedSearch('');
       return;
     }
     lastScanRef.current = { code, time: Date.now() };
-    const presentation = presentations.find((pr) => pr.code.toLowerCase() === code.toLowerCase()) ?? null;
+    const presentation = presentations.find((pr) => pr.code.trim().toLowerCase() === code.toLowerCase()) ?? null;
     let match = presentation
       ? products.find((p) => p.id === presentation.product_id)
       : products.find(
-        (p) => (p.barcode ?? '').toLowerCase() === code.toLowerCase() || (p.barcode_2 ?? '').toLowerCase() === code.toLowerCase() || (p.sku ?? '').toLowerCase() === code.toLowerCase() || p.name.toLowerCase() === code.toLowerCase()
+        (p) => (p.barcode ?? '').trim().toLowerCase() === code.toLowerCase() || (p.barcode_2 ?? '').trim().toLowerCase() === code.toLowerCase() || (p.sku ?? '').trim().toLowerCase() === code.toLowerCase() || p.name.trim().toLowerCase() === code.toLowerCase()
       );
     if (!match) {
       const { data: dbProduct } = await supabase
@@ -1141,6 +1142,17 @@ export default function POSPage() {
 
   const openModuleSwitcher = () => {
     setMobileSubMenuOpen(false);
+    const fallbackModules: Array<{ label: string; href: string }> = [
+      { label: 'Punto de Venta (POS)', href: '/pos' },
+      { label: 'Productos', href: '/products' },
+      { label: 'Inventario', href: '/inventory' },
+      { label: 'Ventas', href: '/sales' },
+      { label: 'Clientes', href: '/customers' },
+      { label: 'Compras', href: '/purchases' },
+      { label: 'Caja / Turnos', href: '/cash-register' },
+      { label: 'Reportes', href: '/reports' },
+      { label: 'Configuración', href: '/settings' },
+    ];
     const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'))
       .map((a) => ({
         label: (a.textContent || '').trim(),
@@ -1154,24 +1166,15 @@ export default function POSPage() {
       });
     const unique: Array<{ label: string; href: string }> = [];
     const seen = new Set<string>();
-    for (const item of links) {
+    for (const item of [...links, ...fallbackModules]) {
       const key = `${item.label.toLowerCase()}|${item.href}`;
       if (!seen.has(key)) {
         seen.add(key);
         unique.push(item);
       }
     }
-    if (unique.length > 0) {
-      setAvailableModules(unique);
-      setModuleSwitcherOpen(true);
-      return;
-    }
-    const existingMenuBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => {
-      if (b.closest('.pos-layout')) return false;
-      const t = (b.textContent || b.getAttribute('aria-label') || b.getAttribute('title') || '').toLowerCase();
-      return t.includes('módulo') || t.includes('modulo') || t.includes('menú') || t.includes('menu') || t.includes('sidebar');
-    });
-    existingMenuBtn?.click();
+    setAvailableModules(unique);
+    setModuleSwitcherOpen(true);
   };
 
   const openMobilePriceChecker = () => {
