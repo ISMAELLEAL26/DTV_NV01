@@ -80,165 +80,33 @@ function formatRollPrice(value: number): string {
   return Number.isInteger(num) ? `$${num}` : `$${num.toFixed(2)}`;
 }
 
-const CODE128_PATTERNS = [
-  '11011001100','11001101100','11001100110','10010011000','10010001100','10001001100',
-  '10011001000','10011000100','10001100100','11001001000','11001000100','11000100100',
-  '10110011100','10011011100','10011001110','10111001100','10011101100','10011100110',
-  '11001110010','11001011100','11001001110','11011100100','11001110100','11101101110',
-  '11101001100','11100101100','11100100110','11101100100','11100110100','11100110010',
-  '11011011000','11011000110','11000110110','10100011000','10001011000','10001000110',
-  '10110001000','10001101000','10001100010','11010001000','11000101000','11000100010',
-  '10110111000','10110001110','10001101110','10111011000','10111000110','10001110110',
-  '11101110110','11010001110','11000101110','11011101000','11011100010','11011101110',
-  '11101011000','11101000110','11100010110','11101101000','11101100010','11100011010',
-  '11101111010','11001000010','11110001010','10100110000','10100001100','10010110000',
-  '10010000110','10000101100','10000100110','10110010000','10110000100','10011010000',
-  '10011000010','10000110100','10000110010','11000010010','11001010000','11110111010',
-  '11000010100','10001111010','10100111100','10010111100','10010011110','10111100100',
-  '10011110100','10011110010','11110100100','11110010100','11110010010','11011011110',
-  '11011110110','11110110110','10101111000','10100011110','10001011110','10111101000',
-  '10111100010','11110101000','11110100010','10111011110','10111101110','11101011110',
-  '11110101110','11010000100','11010010000','11010011100','1100011101011'
-];
-
-function encodeCode128BBits(rawValue: string): string {
-  const clean = (rawValue || '0').replace(/[^\x20-\x7E]/g, '').trim() || '0';
-  const codes: number[] = [104];
-  let checksum = 104;
-  for (let i = 0; i < clean.length; i++) {
-    const code = clean.charCodeAt(i) - 32;
-    const val = code >= 0 && code <= 94 ? code : 0;
-    codes.push(val);
-    checksum += val * (i + 1);
-  }
-  codes.push(checksum % 103);
-  codes.push(106);
-  return codes.map((c) => CODE128_PATTERNS[c] ?? '').join('');
-}
-
-function buildBarcodeDataUrl(rawValue: string): string {
-  const clean = (rawValue || '0').replace(/[^\x20-\x7E]/g, '').trim() || '0';
-  const bits = encodeCode128BBits(clean);
-  const quiet = 10;
-  const totalModules = bits.length + quiet * 2;
-  const modulePx = 4;
-  const width = totalModules * modulePx;
-  const height = 96;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
-
-  ctx.imageSmoothingEnabled = false;
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = '#000000';
-
-  for (let i = 0; i < bits.length; i++) {
-    if (bits[i] === '1') {
-      ctx.fillRect((quiet + i) * modulePx, 0, modulePx, height);
-    }
-  }
-  return canvas.toDataURL('image/png');
-}
-
-function abbreviateLongProductName(rawName: string, maxLen = 28): string {
-  const upper = (rawName || '').trim().toUpperCase().replace(/\s+/g, ' ');
-  if (upper.length <= maxLen) return upper;
-
-  const replacements: Array<[RegExp, string]> = [
-    [/\bACEITE\b/g, 'ACT.'],
-    [/\bDE\s+OLIVO\b/g, 'OLIVO'],
-    [/\bPURO\s+DE\s+SOYA\b/g, 'SOYA'],
-    [/\bDE\b/g, ''],
-    [/\bPARA\b/g, 'P/'],
-    [/\bCON\b/g, 'C/'],
-    [/\bNATURAL\b/g, 'NAT.'],
-    [/\bORIGINAL\b/g, 'ORIG.'],
-    [/\bESPECIAL\b/g, 'ESP.'],
-    [/\bPRESENTACION\b/g, 'PRES.'],
-    [/\bBOTELLA\b/g, 'BOT.'],
-    [/\bSOBRE\b/g, 'SOB.'],
-    [/\bPAQUETE\b/g, 'PAQ.'],
-    [/\bREFRESCO\b/g, 'REF.'],
-    [/\bDETERGENTE\b/g, 'DET.'],
-    [/\bSHAMPOO\b/g, 'SHP.'],
-    [/\bJABON\b/g, 'JAB.'],
-    [/\bCHOCOLATE\b/g, 'CHOC.'],
-    [/\bGALLETA(S)?\b/g, 'GAL.'],
-    [/\bMERMELADA\b/g, 'MERM.'],
-    [/\bCONDENSADA\b/g, 'COND.'],
-    [/\bEVAPORADA\b/g, 'EVAP.'],
-  ];
-
-  let candidate = upper;
-  for (const [pattern, short] of replacements) {
-    if (candidate.length <= maxLen) break;
-    candidate = candidate.replace(pattern, short).replace(/\s+/g, ' ').trim();
-  }
-
-  if (candidate.length <= maxLen) return candidate;
-  const sliced = candidate.slice(0, maxLen - 1).trimEnd();
-  const lastSpace = sliced.lastIndexOf(' ');
-  const cleanCut = lastSpace >= Math.floor(maxLen * 0.55) ? sliced.slice(0, lastSpace) : sliced;
-  return `${cleanCut}…`;
-}
-
-function getDepartmentAbbr4(department: string | null | undefined): string {
-  const clean = (department ?? '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9]/g, '')
-    .toUpperCase();
-  if (!clean) return 'GRAL';
-  return clean.slice(0, 4).padEnd(4, 'X');
-}
-
 function buildRollLabelsHtml(params: {
   storeHeader: string;
   logoSrc: string;
-  codeMode?: 'code128' | 'qr';
-  entries: Array<{ name: string; price: number; code: string; department: string; quantity: number; qrDataUrl?: string }>;
+  entries: Array<{ name: string; price: number; code: string; quantity: number }>;
 }): string {
-  const mode = params.codeMode ?? 'qr';
   const rows: string[] = [];
   for (const entry of params.entries) {
     const copies = Math.max(1, Math.round(Number(entry.quantity) || 1));
-    const codeImgSrc = mode === 'qr' && entry.qrDataUrl ? entry.qrDataUrl : buildBarcodeDataUrl(entry.code);
-    const imgClass = mode === 'qr' ? 'roll-qr-img' : 'roll-barcode-img';
-    const deptAbbr = getDepartmentAbbr4(entry.department);
-    const singleLineName = abbreviateLongProductName(entry.name, 28);
     for (let i = 0; i < copies; i++) {
       rows.push(`
-        <tr class="roll-row">
+        <tr class="roll-item-row">
           <td class="roll-cell">
-            <div class="roll-product">${escapeRollHtml(singleLineName)}</div>
-            <div class="roll-body">
-              <div class="roll-left">
-                <div class="roll-code-wrap">
-                  <img src="${codeImgSrc}" alt="${escapeRollHtml(entry.code)}" class="${imgClass}" />
-                </div>
-                <div class="roll-dept-box">${escapeRollHtml(deptAbbr)}</div>
-              </div>
-              <div class="roll-right">
-                <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
-                <div class="roll-code-text">${escapeRollHtml(entry.code)}</div>
-              </div>
-            </div>
+            <div class="roll-product">${escapeRollHtml(entry.name.toUpperCase())}</div>
+            <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
+            <div class="roll-code">${escapeRollHtml(entry.code)}</div>
           </td>
         </tr>
-        <tr class="roll-sep-row">
-          <td class="roll-sep-cell">
-            <div class="roll-sep-line"><span>✂ CORTE / SEPARADOR ✂</span></div>
+        <tr class="roll-divider-row">
+          <td class="roll-divider-cell">
+            <div class="roll-divider-line">✂ - - - - - - - - - - - - - - - - - - - - - ✂</div>
           </td>
         </tr>
       `);
     }
   }
 
-  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas en Rollo (2 pulg)</title><style>
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas en Rollo</title><style>
     @page { size: auto; margin: 0mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     html, body {
@@ -253,7 +121,7 @@ function buildRollLabelsHtml(params: {
       width: 100%;
       border-collapse: collapse;
     }
-    .roll-row, .roll-sep-row {
+    .roll-item-row, .roll-divider-row {
       break-inside: avoid;
       page-break-inside: avoid;
     }
@@ -261,10 +129,11 @@ function buildRollLabelsHtml(params: {
       width: 100%;
       height: 50.8mm;
       min-height: 50.8mm;
-      padding: 2mm 2.5mm 2mm 2.5mm;
+      padding: 2mm 2.5mm;
       border-top: 2px solid #000;
       border-bottom: 2px solid #000;
-      vertical-align: top;
+      text-align: center;
+      vertical-align: middle;
       overflow: hidden;
     }
     .roll-product {
@@ -272,109 +141,46 @@ function buildRollLabelsHtml(params: {
       font-weight: 900;
       text-transform: uppercase;
       line-height: 1.15;
-      white-space: nowrap;
+      max-height: calc(13px * 1.15 * 2 + 1px);
       overflow: hidden;
-      text-overflow: ellipsis;
-      text-align: center;
-      width: 100%;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
       margin-bottom: 1.5mm;
-    }
-    .roll-body {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 3mm;
-      width: 100%;
-      height: 41mm;
-    }
-    .roll-left {
-      flex: 0 0 26mm;
-      width: 26mm;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: space-between;
-      height: 100%;
-    }
-    .roll-code-wrap {
-      width: 100%;
-      flex: 1 1 auto;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      overflow: hidden;
-    }
-    .roll-qr-img {
-      width: 24mm;
-      height: 24mm;
-      display: block;
-      image-rendering: pixelated;
-      image-rendering: crisp-edges;
-    }
-    .roll-barcode-img {
-      max-width: 25mm;
-      width: auto;
-      height: 16mm;
-      display: block;
-      image-rendering: pixelated;
-      image-rendering: crisp-edges;
-    }
-    .roll-dept-box {
-      width: 100%;
-      border: 2px solid #000;
-      padding: 1mm 1.5mm;
-      font-family: Arial, Helvetica, sans-serif;
-      font-size: 12px;
-      font-weight: 900;
-      letter-spacing: 0.6px;
-      line-height: 1.1;
       text-align: center;
-      text-transform: uppercase;
-      white-space: nowrap;
-    }
-    .roll-right {
-      flex: 1 1 auto;
-      min-width: 0;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: space-between;
-      height: 100%;
-      padding-top: 0.5mm;
     }
     .roll-price {
-      font-size: 64px;
+      font-size: 62px;
       font-weight: 900;
-      line-height: 0.9;
+      line-height: 0.95;
+      margin: 1mm 0 1.5mm;
       letter-spacing: -1.5px;
       white-space: nowrap;
       text-align: center;
-      transform: translateY(-2pt);
     }
-    .roll-code-text {
-      font-family: Arial, Helvetica, sans-serif;
-      font-size: 13px;
+    .roll-code {
+      font-family: 'Courier New', Courier, monospace;
+      font-size: 12px;
       font-weight: 800;
-      letter-spacing: 0.4px;
+      letter-spacing: 0.5px;
       line-height: 1.15;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
       text-align: center;
-      width: 100%;
     }
-    .roll-sep-cell {
+    .roll-divider-cell {
       width: 100%;
-      padding: 1.5mm 0;
+      padding: 2mm 0;
       text-align: center;
     }
-    .roll-sep-line {
+    .roll-divider-line {
       width: 100%;
-      border-top: 1.5px dashed #000;
-      font-size: 8.5px;
+      font-size: 10px;
       font-weight: 800;
-      letter-spacing: 0.8px;
-      padding-top: 0.8mm;
+      line-height: 1.1;
+      white-space: nowrap;
+      overflow: hidden;
       text-align: center;
     }
     @media print {
@@ -815,31 +621,12 @@ function LabelsPageContent() {
       const html = buildRollLabelsHtml({
         storeHeader: headerText,
         logoSrc,
-        codeMode: 'qr',
-        entries: await Promise.all(
-          queue.map(async (item) => {
-            const code = getProductCode(item.product);
-            const qrDataUrl = await QRCode.toDataURL(code, {
-              margin: 1,
-              width: 240,
-              errorCorrectionLevel: 'M',
-              color: { dark: '#000000', light: '#ffffff' },
-            });
-            const dept =
-              departmentNames[item.product.department ?? ''] ??
-              item.product.department ??
-              item.product.category?.name ??
-              'GRAL';
-            return {
-              name: item.product.name,
-              price: Number(item.product.sale_price ?? 0),
-              code,
-              department: dept,
-              quantity: item.quantity,
-              qrDataUrl,
-            };
-          }),
-        ),
+        entries: queue.map((item) => ({
+          name: item.product.name,
+          price: Number(item.product.sale_price ?? 0),
+          code: getProductCode(item.product),
+          quantity: item.quantity,
+        })),
       });
 
       const electronAPI = (window as unknown as {
