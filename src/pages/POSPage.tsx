@@ -431,12 +431,12 @@ export default function POSPage() {
   const handleScan = useCallback(async (codeArg?: string) => {
     const code = (codeArg ?? search).trim();
     if (!code) return;
-    if (lastScanRef.current && lastScanRef.current.code === code && Date.now() - lastScanRef.current.time < 900) {
+    if (lastScanRef.current && lastScanRef.current.code === code && Date.now() - lastScanRef.current.time < 1200) {
       setSearch('');
+      setDebouncedSearch('');
       return;
     }
     lastScanRef.current = { code, time: Date.now() };
-    setScanAlert(null);
     const presentation = presentations.find((pr) => pr.code.toLowerCase() === code.toLowerCase()) ?? null;
     let match = presentation
       ? products.find((p) => p.id === presentation.product_id)
@@ -458,10 +458,6 @@ export default function POSPage() {
           .eq('branch_id', currentBranch.id)
           .maybeSingle();
         match = { ...(dbProduct as Product), ...effectivePrices(dbProduct as Product, (branchPrice as ProductBranchPrice | null) ?? undefined) };
-        setProducts((prev) => {
-          if (prev.some((p) => p.id === match!.id)) return prev;
-          return [...prev, { ...match!, sale_price: Number(match!.sale_price) }];
-        });
       }
     }
     if (!match) {
@@ -477,20 +473,18 @@ export default function POSPage() {
       setDebouncedSearch('');
       return;
     }
+    setScanAlert(null);
     addToCart(match, stockMap, presentation);
     setSearch('');
     setDebouncedSearch('');
-    if (window.innerWidth < 1024) {
-      searchInputRef.current?.blur();
-    }
   }, [search, presentations, products, currentBranch, stockMap, canSellWithoutStock]);
 
-  // Evita enfocar/desenfocar el input en bucle cuando el escáner está abierto o en móvil
+  // En escritorio mantiene el foco en el buscador sin forzar re-enfoque brusco en móvil
   useEffect(() => {
     if (!activeRegister || scannerOpen || checkoutOpen || lastSale) return;
     if (window.innerWidth < 1024) return;
-    const frame = window.requestAnimationFrame(() => searchInputRef.current?.focus());
-    return () => window.cancelAnimationFrame(frame);
+    const timer = window.setTimeout(() => searchInputRef.current?.focus(), 120);
+    return () => window.clearTimeout(timer);
   }, [activeRegister, scannerOpen, checkoutOpen, lastSale]);
 
   const openBulkQuantity = (product: Product) => {
@@ -1144,6 +1138,17 @@ export default function POSPage() {
 
   const openModuleSwitcher = () => {
     setMobileSubMenuOpen(false);
+    const defaultModules: Array<{ label: string; href: string }> = [
+      { label: 'Punto de Venta (POS)', href: '/pos' },
+      { label: 'Productos y Catálogo', href: '/products' },
+      { label: 'Inventario', href: '/inventory' },
+      { label: 'Ventas e Historial', href: '/sales' },
+      { label: 'Clientes', href: '/customers' },
+      { label: 'Proveedores y Compras', href: '/purchases' },
+      { label: 'Corte de Caja y Turnos', href: '/cash-register' },
+      { label: 'Reportes', href: '/reports' },
+      { label: 'Configuración', href: '/settings' },
+    ];
     const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'))
       .map((a) => ({
         label: (a.textContent || '').trim(),
@@ -1152,23 +1157,15 @@ export default function POSPage() {
       .filter((item) => item.label.length > 0 && item.href && !item.href.startsWith('#') && !item.href.startsWith('javascript:'));
     const unique: Array<{ label: string; href: string }> = [];
     const seen = new Set<string>();
-    for (const item of links) {
-      const key = `${item.label}|${item.href}`;
+    for (const item of [...links, ...defaultModules]) {
+      const key = `${item.label.toLowerCase()}|${item.href}`;
       if (!seen.has(key)) {
         seen.add(key);
         unique.push(item);
       }
     }
-    if (unique.length > 0) {
-      setAvailableModules(unique);
-      setModuleSwitcherOpen(true);
-      return;
-    }
-    const navBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => {
-      const t = (b.textContent || b.getAttribute('aria-label') || '').toLowerCase();
-      return t.includes('módulo') || t.includes('modulo') || t.includes('navegación') || t.includes('navegacion');
-    });
-    navBtn?.click();
+    setAvailableModules(unique);
+    setModuleSwitcherOpen(true);
   };
 
   const openMobilePriceChecker = () => {
@@ -1249,12 +1246,12 @@ export default function POSPage() {
             </span>
           </div>
 
-          {/* 3. Tres puntos del submenú dentro de un cuadrito color verde en esa misma línea */}
+          {/* 3. Tres puntos para abrir el menú de módulos */}
           <button
             type="button"
-            onClick={() => setMobileSubMenuOpen(true)}
-            title="Submenú"
-            aria-label="Abrir submenú"
+            onClick={openModuleSwitcher}
+            title="Menú de módulos"
+            aria-label="Abrir menú de módulos"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-emerald-300/60 bg-emerald-600 text-white shadow-2xs transition hover:bg-emerald-500 active:scale-95"
           >
             <MoreVertical size={16} strokeWidth={2.4} />
@@ -2326,15 +2323,12 @@ export default function POSPage() {
 
         {subMenu.modals}
 
-        {scannerOpen && (
-          <BarcodeScanner
-            key="pos-camera-scanner"
-            open
-            onClose={() => setScannerOpen(false)}
-            onDetect={handleCameraDetected}
-            title="Escanear producto"
-          />
-        )}
+        <BarcodeScanner
+          open={scannerOpen}
+          onClose={() => setScannerOpen(false)}
+          onDetect={handleCameraDetected}
+          title="Escanear producto"
+        />
       </div>
     </div>
   );
