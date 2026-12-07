@@ -80,7 +80,6 @@ function formatRollPrice(value: number): string {
   return Number.isInteger(num) ? `$${num}` : `$${num.toFixed(2)}`;
 }
 
-
 const CODE128_PATTERNS = [
   '11011001100','11001101100','11001100110','10010011000','10010001100','10001001100',
   '10011001000','10011000100','10001100100','11001001000','11001000100','11000100100',
@@ -102,39 +101,9 @@ const CODE128_PATTERNS = [
   '11110101110','11010000100','11010010000','11010011100','1100011101011'
 ];
 
-
-const EAN13_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
-const EAN13_G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
-const EAN13_R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
-const EAN13_PARITY = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
-
-function encodeEan13Bits(code: string): string | null {
-  if (!/^\d{12,13}$/.test(code)) return null;
-  const digits = code.split('').map(Number);
-  let sum = 0;
-  for (let i = 0; i < 12; i++) {
-    sum += digits[i] * (i % 2 === 0 ? 1 : 3);
-  }
-  const check = (10 - (sum % 10)) % 10;
-  if (digits.length === 13 && digits[12] !== check) return null;
-  const full = digits.length === 13 ? digits : [...digits, check];
-  const parity = EAN13_PARITY[full[0]];
-  let bits = '101'; // Left guard
-  for (let i = 1; i <= 6; i++) {
-    const d = full[i];
-    bits += parity[i - 1] === 'L' ? EAN13_L[d] : EAN13_G[d];
-  }
-  bits += '01010'; // Center guard
-  for (let i = 7; i <= 12; i++) {
-    bits += EAN13_R[full[i]];
-  }
-  bits += '101'; // Right guard
-  return bits;
-}
-
 function encodeCode128BBits(rawValue: string): string {
   const clean = (rawValue || '0').replace(/[^\x20-\x7E]/g, '').trim() || '0';
-  const codes: number[] = [104]; // Start Code B puro (compatible con 100% de escáneres)
+  const codes: number[] = [104];
   let checksum = 104;
   for (let i = 0; i < clean.length; i++) {
     const code = clean.charCodeAt(i) - 32;
@@ -143,7 +112,7 @@ function encodeCode128BBits(rawValue: string): string {
     checksum += val * (i + 1);
   }
   codes.push(checksum % 103);
-  codes.push(106); // Stop
+  codes.push(106);
   return codes.map((c) => CODE128_PATTERNS[c] ?? '').join('');
 }
 
@@ -243,170 +212,185 @@ function buildRollLabelsHtml(params: {
     const singleLineName = abbreviateLongProductName(entry.name, 28);
     for (let i = 0; i < copies; i++) {
       rows.push(`
-        <tr>
+        <tr class="roll-row">
           <td class="roll-cell">
             <div class="roll-product">${escapeRollHtml(singleLineName)}</div>
             <div class="roll-body">
               <div class="roll-left">
-                <div class="roll-barcode-wrap">
+                <div class="roll-code-wrap">
                   <img src="${codeImgSrc}" alt="${escapeRollHtml(entry.code)}" class="${imgClass}" />
                 </div>
-                <div class="roll-dept-wrap"><span class="roll-dept">${escapeRollHtml(deptAbbr)}</span></div>
+                <div class="roll-dept-box">${escapeRollHtml(deptAbbr)}</div>
               </div>
               <div class="roll-right">
                 <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
-                <div class="roll-code">${escapeRollHtml(entry.code)}</div>
+                <div class="roll-code-text">${escapeRollHtml(entry.code)}</div>
               </div>
             </div>
+          </td>
+        </tr>
+        <tr class="roll-sep-row">
+          <td class="roll-sep-cell">
+            <div class="roll-sep-line"><span>✂ CORTE / SEPARADOR ✂</span></div>
           </td>
         </tr>
       `);
     }
   }
 
-  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas en Rollo</title><style>
-    @page { size: 55mm 25.4mm; margin: 0mm; }
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas en Rollo (2 pulg)</title><style>
+    @page { size: auto; margin: 0mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    html, body { width: 55mm; max-width: 55mm; margin: 0; padding: 0; background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; }
+    html, body {
+      width: 100%;
+      margin: 0;
+      padding: 0;
+      background: #fff;
+      color: #000;
+      font-family: Arial, Helvetica, sans-serif;
+    }
     .roll-table {
-      width: 55mm;
+      width: 100%;
       border-collapse: collapse;
-      table-layout: fixed;
     }
-    .roll-table tr {
-      page-break-after: always;
-      break-after: page;
-    }
-    .roll-table tr:last-child {
-      page-break-after: auto;
-      break-after: auto;
+    .roll-row, .roll-sep-row {
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
     .roll-cell {
-      width: 55mm;
-      height: 25.4mm;
-      min-height: 25.4mm;
-      max-height: 25.4mm;
-      padding: 1mm 1.5mm 1mm 1.5mm;
-      text-align: center;
+      width: 100%;
+      height: 50.8mm;
+      min-height: 50.8mm;
+      padding: 2mm 2.5mm 2mm 2.5mm;
+      border-top: 2px solid #000;
+      border-bottom: 2px solid #000;
       vertical-align: top;
       overflow: hidden;
     }
     .roll-product {
-      font-size: 9.2px;
-      font-weight: 800;
+      font-size: 13px;
+      font-weight: 900;
       text-transform: uppercase;
       line-height: 1.15;
-      height: 11px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      margin-bottom: 0.6mm;
       text-align: center;
       width: 100%;
+      margin-bottom: 1.5mm;
     }
     .roll-body {
       display: flex;
-      align-items: stretch;
+      align-items: center;
       justify-content: space-between;
-      gap: 1.5mm;
+      gap: 3mm;
       width: 100%;
-      height: 21.8mm;
+      height: 41mm;
     }
     .roll-left {
-      flex: 0 0 15.5mm;
-      width: 15.5mm;
+      flex: 0 0 26mm;
+      width: 26mm;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: space-between;
       height: 100%;
     }
-    .roll-barcode-wrap {
+    .roll-code-wrap {
       width: 100%;
-      height: 14.5mm;
+      flex: 1 1 auto;
       display: flex;
       align-items: center;
       justify-content: center;
-      background: #fff;
       overflow: hidden;
     }
-    .roll-barcode-img {
-      max-width: 15mm;
-      width: auto;
-      height: 9mm;
-      display: block;
-      image-rendering: pixelated;
-      image-rendering: crisp-edges;
-    }
     .roll-qr-img {
-      width: 14mm;
-      height: 14mm;
+      width: 24mm;
+      height: 24mm;
       display: block;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
     }
-    .roll-dept-wrap {
-      width: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      margin-top: 0.4mm;
+    .roll-barcode-img {
+      max-width: 25mm;
+      width: auto;
+      height: 16mm;
+      display: block;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
     }
-    .roll-dept {
+    .roll-dept-box {
+      width: 100%;
+      border: 2px solid #000;
+      padding: 1mm 1.5mm;
       font-family: Arial, Helvetica, sans-serif;
-      font-size: 8.2px;
+      font-size: 12px;
       font-weight: 900;
-      letter-spacing: 0.4px;
-      border: 1.5px solid #000;
-      padding: 0.3mm 2.5mm;
-      line-height: 1.05;
-      white-space: nowrap;
+      letter-spacing: 0.6px;
+      line-height: 1.1;
       text-align: center;
+      text-transform: uppercase;
+      white-space: nowrap;
     }
     .roll-right {
       flex: 1 1 auto;
       min-width: 0;
       display: flex;
       flex-direction: column;
-      justify-content: space-between;
       align-items: center;
+      justify-content: space-between;
       height: 100%;
-      padding-top: 0.2mm;
+      padding-top: 0.5mm;
     }
     .roll-price {
-      font-size: 46px;
+      font-size: 64px;
       font-weight: 900;
-      line-height: 0.88;
-      margin-top: -2pt;
-      margin-bottom: 0;
-      letter-spacing: -1.4px;
+      line-height: 0.9;
+      letter-spacing: -1.5px;
       white-space: nowrap;
       text-align: center;
       transform: translateY(-2pt);
     }
-    .roll-code {
+    .roll-code-text {
       font-family: Arial, Helvetica, sans-serif;
-      font-size: 8.2px;
-      font-weight: 700;
-      letter-spacing: 0.2px;
-      line-height: 1.1;
-      text-align: left;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.4px;
+      line-height: 1.15;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      text-align: center;
       width: 100%;
-      padding-left: 1mm;
-      margin-bottom: 0.8mm;
+    }
+    .roll-sep-cell {
+      width: 100%;
+      padding: 1.5mm 0;
+      text-align: center;
+    }
+    .roll-sep-line {
+      width: 100%;
+      border-top: 1.5px dashed #000;
+      font-size: 8.5px;
+      font-weight: 800;
+      letter-spacing: 0.8px;
+      padding-top: 0.8mm;
+      text-align: center;
     }
     @media print {
-      @page { size: 55mm 25.4mm; margin: 0mm; }
-      html, body { width: 55mm; max-width: 55mm; margin: 0; padding: 0; }
+      @page { size: auto; margin: 0mm; }
+      html, body { width: 100%; margin: 0; padding: 0; }
     }
   </style></head><body><table class="roll-table" cellspacing="0" cellpadding="0"><tbody>${rows.join('')}</tbody></table><script>
     (function () {
-      function goPrint() { try { window.print(); } catch (e) {} }
-      if (document.readyState === 'complete') { setTimeout(goPrint, 200); }
-      else { window.addEventListener('load', function () { setTimeout(goPrint, 200); }); }
+      var printed = false;
+      function goPrint() {
+        if (printed) return;
+        printed = true;
+        try { window.print(); } catch (e) {}
+      }
+      if (document.readyState === 'complete') { setTimeout(goPrint, 250); }
+      else { window.addEventListener('load', function () { setTimeout(goPrint, 250); }, { once: true }); }
     })();
   <\/script></body></html>`;
 }
@@ -514,7 +498,6 @@ function LabelsPageContent() {
   const [exporting, setExporting] = useState(false);
   const [printingRoll, setPrintingRoll] = useState(false);
   const [rollHeader, setRollHeader] = useState(() => currentBranch?.name?.trim() || 'OMETEPEC-TIENDA BIENESTAR 280');
-  const [rollCodeMode, setRollCodeMode] = useState<'code128' | 'qr'>('qr');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const productInputRef = useRef<HTMLInputElement>(null);
@@ -829,27 +812,34 @@ function LabelsPageContent() {
         }
       })();
       const headerText = (rollHeader.trim() || currentBranch?.name?.trim() || 'OMETEPEC-TIENDA BIENESTAR 280').toUpperCase();
-      const entriesWithQr = await Promise.all(
-        queue.map(async (item) => {
-          const code = getProductCode(item.product);
-          const qrDataUrl = rollCodeMode === 'qr'
-            ? await QRCode.toDataURL(code, { margin: 2, width: 240, errorCorrectionLevel: 'M', color: { dark: '#000000', light: '#ffffff' } })
-            : undefined;
-          return {
-            name: item.product.name,
-            price: Number(item.product.sale_price ?? 0),
-            code,
-            department: departmentNames[item.product.department ?? ''] ?? item.product.department ?? item.product.category?.name ?? 'GRAL',
-            quantity: item.quantity,
-            qrDataUrl,
-          };
-        }),
-      );
       const html = buildRollLabelsHtml({
         storeHeader: headerText,
         logoSrc,
-        codeMode: rollCodeMode,
-        entries: entriesWithQr,
+        codeMode: 'qr',
+        entries: await Promise.all(
+          queue.map(async (item) => {
+            const code = getProductCode(item.product);
+            const qrDataUrl = await QRCode.toDataURL(code, {
+              margin: 1,
+              width: 240,
+              errorCorrectionLevel: 'M',
+              color: { dark: '#000000', light: '#ffffff' },
+            });
+            const dept =
+              departmentNames[item.product.department ?? ''] ??
+              item.product.department ??
+              item.product.category?.name ??
+              'GRAL';
+            return {
+              name: item.product.name,
+              price: Number(item.product.sale_price ?? 0),
+              code,
+              department: dept,
+              quantity: item.quantity,
+              qrDataUrl,
+            };
+          }),
+        ),
       });
 
       const electronAPI = (window as unknown as {
@@ -1062,17 +1052,6 @@ function LabelsPageContent() {
               onChange={(event) => setRollHeader(event.target.value)}
               placeholder="Ej. OMETEPEC-TIENDA BIENESTAR 280"
             />
-            <label className="mb-1 mt-2.5 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Tipo de código en rollo
-            </label>
-            <select
-              className={`${fieldClass} w-full`}
-              value={rollCodeMode}
-              onChange={(event) => setRollCodeMode(event.target.value as 'code128' | 'qr')}
-            >
-              <option value="code128">Código de barras (Code 128)</option>
-              <option value="qr">Código QR (sin barras finas)</option>
-            </select>
           </Card>
 
           {error && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}{message && <div className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{message}</div>}
