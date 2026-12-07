@@ -80,6 +80,126 @@ function formatRollPrice(value: number): string {
   return Number.isInteger(num) ? `$${num}` : `$${num.toFixed(2)}`;
 }
 
+function getRollPriceFontSize(priceText: string): number {
+  const len = priceText.length;
+  if (len <= 3) return 50; // ej. $4, $45
+  if (len === 4) return 44; // ej. $120
+  if (len === 5) return 38; // ej. $4.50, $1250
+  return 32; // ej. $125.50
+}
+
+function abbreviateRollProductName(rawName: string, maxLen = 28): string {
+  const normalized = (rawName ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+  if (normalized.length <= maxLen) return normalized;
+
+  const abbrMap: Record<string, string> = {
+    ACEITE: 'ACT.',
+    ACONDICIONADOR: 'ACOND.',
+    AGUA: 'AG.',
+    ALIMENTO: 'ALIM.',
+    AMARILLO: 'AMAR.',
+    ARROZ: 'ARR.',
+    ARTICULO: 'ART.',
+    ATUN: 'AT.',
+    AZUCAR: 'AZUC.',
+    BEBIDA: 'BEB.',
+    BLANCO: 'BLCO.',
+    BOLSA: 'BSA.',
+    BOTELLA: 'BOT.',
+    CAFE: 'CAF.',
+    CAJA: 'CJA.',
+    CHOCOLATE: 'CHOC.',
+    CLASICO: 'CLAS.',
+    CLASICA: 'CLAS.',
+    CON: 'C/',
+    CREMA: 'CRM.',
+    CREMATIZADO: 'CREMAT.',
+    CREMATIZADA: 'CREMAT.',
+    CUADRADO: 'CUAD.',
+    DE: 'D/',
+    DESINFECTANTE: 'DESINF.',
+    DETERGENTE: 'DET.',
+    DULCE: 'DLC.',
+    EMPAQUE: 'EMP.',
+    ESPECIAL: 'ESP.',
+    EXTRA: 'EXT.',
+    FAMILIAR: 'FAM.',
+    FRESA: 'FRS.',
+    FRIJOL: 'FRJ.',
+    GALLETA: 'GALL.',
+    GALLETAS: 'GALL.',
+    GRANDE: 'GDE.',
+    HARINA: 'HAR.',
+    INSTANTANEO: 'INST.',
+    INSTANTANEA: 'INST.',
+    JABON: 'JAB.',
+    JUGO: 'JGO.',
+    KILOGRAMO: 'KG',
+    KILOGRAMOS: 'KG',
+    LATA: 'LTA.',
+    LECHE: 'LCH.',
+    LIMON: 'LIM.',
+    LIMPIADOR: 'LIMP.',
+    LIQUIDO: 'LIQ.',
+    LIQUIDA: 'LIQ.',
+    LITRO: 'LT',
+    LITROS: 'LT',
+    MANTECA: 'MANT.',
+    MANZANA: 'MANZ.',
+    MAYONESA: 'MAY.',
+    MEDIANO: 'MED.',
+    MEDIANA: 'MED.',
+    MILILITROS: 'ML',
+    NATURAL: 'NAT.',
+    NEGRO: 'NGO.',
+    ORIGINAL: 'ORIG.',
+    PAQUETE: 'PAQ.',
+    PASTA: 'PST.',
+    PEQUENO: 'PEQ.',
+    PEQUENA: 'PEQ.',
+    PIEZA: 'PZA.',
+    PIEZAS: 'PZAS.',
+    POLVO: 'PLV.',
+    PROTECCION: 'PROT.',
+    PURO: 'PRO.',
+    PURA: 'PRA.',
+    REFRESCO: 'REF.',
+    ROLLO: 'RLL.',
+    SABOR: 'SAB.',
+    SALSA: 'SLS.',
+    SHAMPOO: 'SHAMP.',
+    SIN: 'S/',
+    SUAVIZANTE: 'SUAV.',
+    TRADICIONAL: 'TRAD.',
+    VAINILLA: 'VAIN.',
+    VEGETAL: 'VEG.',
+    VERDE: 'VDE.',
+  };
+
+  const words = normalized.split(' ');
+  const abbreviated = words.map((word) => {
+    const plain = word.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return abbrMap[plain] ?? word;
+  });
+
+  let joined = abbreviated.join(' ');
+  if (joined.length <= maxLen) return joined;
+
+  // Segunda pasada: acortar palabras largas restantes a 4 letras + punto
+  joined = abbreviated
+    .map((word) => {
+      if (word.endsWith('.') || word.endsWith('/') || word.length <= 5) return word;
+      return `${word.slice(0, 4)}.`;
+    })
+    .join(' ');
+
+  if (joined.length <= maxLen) return joined;
+  return `${joined.slice(0, maxLen - 1).trimEnd()}.`;
+}
+
 function getDepartmentAbbr4(department: string | null | undefined): string {
   const clean = (department ?? '')
     .normalize('NFD')
@@ -100,14 +220,17 @@ function buildRollLabelsHtml(params: {
     const copies = Math.max(1, Math.round(Number(entry.quantity) || 1));
     const deptAbbr = getDepartmentAbbr4(entry.department);
     const qrSrc = entry.qrDataUrl || '';
+    const displayProductName = abbreviateRollProductName(entry.name, 28);
+    const priceText = formatRollPrice(entry.price);
+    const priceFontPx = getRollPriceFontSize(priceText);
     for (let i = 0; i < copies; i++) {
       rows.push(`
         <tr>
           <td class="roll-cell">
-            <div class="roll-product">${escapeRollHtml(entry.name.toUpperCase())}</div>
+            <div class="roll-product">${escapeRollHtml(displayProductName)}</div>
             <div class="roll-top-row">
               ${qrSrc ? `<img src="${qrSrc}" alt="${escapeRollHtml(entry.code)}" class="roll-qr" />` : `<div class="roll-qr-empty"></div>`}
-              <div class="roll-price">${escapeRollHtml(formatRollPrice(entry.price))}</div>
+              <div class="roll-price" style="font-size:${priceFontPx}px">${escapeRollHtml(priceText)}</div>
             </div>
             <div class="roll-bottom-row">
               <div class="roll-dept-box">${escapeRollHtml(deptAbbr)}</div>
@@ -148,43 +271,42 @@ function buildRollLabelsHtml(params: {
       vertical-align: middle;
     }
     .roll-product {
-      font-size: 9px;
+      font-size: 8.8px;
       font-weight: 900;
       text-transform: uppercase;
-      line-height: 1.08;
-      max-height: calc(9px * 1.08 * 2 + 0.5px);
+      line-height: 1.1;
+      white-space: nowrap;
       overflow: hidden;
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
+      text-overflow: clip;
       margin-bottom: 1mm;
       text-align: center;
+      width: 100%;
     }
     .roll-top-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 1.5mm;
-      margin-bottom: 1.2mm;
+      gap: 1.2mm;
+      margin-bottom: 1.1mm;
     }
     .roll-qr {
-      width: 14.5mm;
-      height: 14.5mm;
+      width: 11.5mm;
+      height: 11.5mm;
       flex-shrink: 0;
       display: block;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
     }
     .roll-qr-empty {
-      width: 14.5mm;
-      height: 14.5mm;
+      width: 11.5mm;
+      height: 11.5mm;
       flex-shrink: 0;
     }
     .roll-price {
-      font-size: 40px;
+      font-size: 50px;
       font-weight: 900;
-      line-height: 0.95;
-      letter-spacing: -1.2px;
+      line-height: 0.92;
+      letter-spacing: -1.5px;
       white-space: nowrap;
       text-align: center;
       flex: 1 1 auto;
