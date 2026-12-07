@@ -157,6 +157,38 @@ export default function POSPage() {
   const subMenu = POSSubMenu({ onTurnChange: () => loadProducts() });
   const activeRegister = subMenu.activeRegister;
 
+  // Compacta barras/controles superiores externos en móvil para mantener la vista de cobro limpia en 1 renglón
+  useEffect(() => {
+    const styleId = 'pos-mobile-compact-header-style';
+    if (!document.getElementById(styleId)) {
+      const style = document.createElement('style');
+      style.id = styleId;
+      style.textContent = `
+        @media (max-width: 1023px) {
+          header,
+          nav[aria-label*="top"],
+          [data-top-bar],
+          .top-navbar,
+          .app-header {
+            min-height: 44px !important;
+            height: 44px !important;
+            max-height: 44px !important;
+            padding-top: 2px !important;
+            padding-bottom: 2px !important;
+            overflow: hidden !important;
+          }
+          header button,
+          header a,
+          header select,
+          header [role="button"] {
+            max-height: 34px !important;
+          }
+        }
+      `;
+      document.head.appendChild(style);
+    }
+  }, []);
+
   useEffect(() => {
     if (!subMenu.loadingTurn && activeRegister && !saleStartedAt && !subMenu.welcomeOpen) {
       setSaleElapsed(0);
@@ -378,10 +410,10 @@ export default function POSPage() {
     return nextStockMap;
   };
 
-  const handleScan = async (codeArg?: string) => {
+  const handleScan = useCallback(async (codeArg?: string) => {
     const code = (codeArg ?? search).trim();
     if (!code) return;
-    if (lastScanRef.current && lastScanRef.current.code === code && Date.now() - lastScanRef.current.time < 800) {
+    if (lastScanRef.current && lastScanRef.current.code === code && Date.now() - lastScanRef.current.time < 900) {
       setSearch('');
       return;
     }
@@ -433,8 +465,9 @@ export default function POSPage() {
     if (match.track_inventory) {
       void refreshProductStock(match.id);
     }
-  };
+  }, [search, presentations, products, currentBranch, stockMap, canSellWithoutStock]);
 
+  // Evita enfocar/desenfocar el input en bucle cuando el escáner está abierto o en móvil
   useEffect(() => {
     if (!activeRegister || scannerOpen || checkoutOpen || lastSale) return;
     if (window.innerWidth < 1024) return;
@@ -1090,6 +1123,14 @@ export default function POSPage() {
     subMenu.setWelcomeOpen(true);
   };
 
+  const handleCameraDetected = useCallback((code: string) => {
+    const clean = code.trim();
+    if (!clean) return;
+    setScannerOpen(false);
+    setSearch(clean);
+    void handleScan(clean);
+  }, [handleScan]);
+
   return (
     <div className="pos-layout flex h-full flex-col bg-slate-50 lg:bg-white">
       {/* Desktop top bar */}
@@ -1138,16 +1179,16 @@ export default function POSPage() {
             <ExtensionBridgeTest onChargeRequest={beginRechargeCharge} executeRecharge={executeRecharge} onRechargeResult={handleRechargeResult} />
           </div>
 
-          <div className="border-b border-slate-200 p-2.5 lg:p-4">
-            {/* Compact single row on mobile: Cliente + Submenú */}
-            <div className="mb-2 flex items-center gap-1.5 lg:mb-3 lg:rounded-xl lg:border lg:border-blue-100 lg:bg-blue-50/60 lg:px-3 lg:py-2">
+          <div className="border-b border-slate-200 p-2 lg:p-4">
+            {/* 1 renglón limpio en móvil: Cliente + Submenú */}
+            <div className="mb-1.5 flex h-9 items-center gap-1.5 lg:mb-3 lg:h-auto lg:rounded-xl lg:border lg:border-blue-100 lg:bg-blue-50/60 lg:px-3 lg:py-2">
               <button
                 type="button"
                 onClick={() => { setCustomerSearch(''); setCustomerSearchOpen(true); }}
-                className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-left transition hover:bg-emerald-50 lg:border-0 lg:bg-white lg:px-3 lg:py-2 lg:shadow-sm"
+                className="flex h-full min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-left transition hover:bg-emerald-50 lg:h-auto lg:border-0 lg:bg-white lg:px-3 lg:py-2 lg:shadow-sm"
               >
                 <span className="flex min-w-0 items-center gap-2">
-                  <UserPlus size={15} className="shrink-0 text-emerald-600" />
+                  <UserPlus size={14} className="shrink-0 text-emerald-600" />
                   <span className="min-w-0">
                     <span className="hidden text-[10px] font-semibold uppercase tracking-wide text-slate-400 lg:block">Cliente</span>
                     <span className="block truncate text-xs font-semibold text-slate-700 lg:text-sm">
@@ -1157,7 +1198,7 @@ export default function POSPage() {
                 </span>
                 {selectedCustomer && Number(selectedCustomer.saldo_monedero) > 0 && (
                   <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                    Monedero: {formatCurrency(selectedCustomer.saldo_monedero, currencySymbol)}
+                    {formatCurrency(selectedCustomer.saldo_monedero, currencySymbol)}
                   </span>
                 )}
               </button>
@@ -1166,15 +1207,16 @@ export default function POSPage() {
                 type="button"
                 onClick={() => setMobileSubMenuOpen(true)}
                 aria-label="Abrir submenú de venta"
-                className="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 active:bg-slate-200 lg:hidden"
+                className="flex h-full shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 active:bg-slate-200 lg:hidden"
               >
-                <MoreVertical size={15} className="text-slate-600" />
+                <MoreVertical size={14} className="text-slate-600" />
                 <span>Submenú</span>
               </button>
             </div>
 
+            {/* Buscador + Botón de cámara (abre el escáner solo al tocarlo, sin parpadeo) */}
             <div className="relative">
-              <ScanLine size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-blue-600" />
+              <ScanLine size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-blue-600" />
               <input
                 ref={searchInputRef}
                 type="text"
@@ -1185,27 +1227,27 @@ export default function POSPage() {
                   setScanAlert(null);
                   if (scanTimerRef.current !== null) window.clearTimeout(scanTimerRef.current);
                   if (/^\d{8,14}$/.test(value)) {
-                    scanTimerRef.current = window.setTimeout(() => { void handleScan(value); }, 90);
+                    scanTimerRef.current = window.setTimeout(() => { void handleScan(value); }, 110);
                   }
                 }}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleScan(); } }}
                 placeholder="Escanea un código o busca un producto..."
-                className="w-full rounded-lg border border-slate-300 py-2.5 pl-10 pr-12 text-sm text-slate-800 placeholder-slate-400 transition focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 lg:py-3"
+                className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-11 text-sm text-slate-800 placeholder-slate-400 transition focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 lg:py-3 lg:pl-10 lg:pr-12"
               />
               <button
                 type="button"
                 onClick={() => setScannerOpen(true)}
-                title="Escanear con la cámara"
-                aria-label="Escanear con la cámara"
-                className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md bg-blue-600 text-white transition hover:bg-blue-700"
+                title="Abrir cámara para escanear"
+                aria-label="Abrir cámara para escanear"
+                className="absolute right-1 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md bg-blue-600 text-white transition hover:bg-blue-700 active:bg-blue-800"
               >
-                <ScanLine size={17} />
+                <ScanLine size={16} />
               </button>
             </div>
 
             {scanAlert && (
-              <div className="mt-2.5 flex items-center gap-2 rounded-lg border-2 border-red-500 bg-red-50 px-3 py-2 text-red-700">
-                <AlertTriangle size={18} className="shrink-0 text-red-600" />
+              <div className="mt-2 flex items-center gap-2 rounded-lg border-2 border-red-500 bg-red-50 px-3 py-2 text-red-700">
+                <AlertTriangle size={17} className="shrink-0 text-red-600" />
                 <span className="text-xs font-bold lg:text-sm">{scanAlert}</span>
                 <button
                   type="button"
@@ -1488,7 +1530,7 @@ export default function POSPage() {
           </div>
         </div>
 
-        {/* Mobile Sub-menu drawer/modal with all POS actions */}
+        {/* Mobile Sub-menu modal with all POS actions */}
         <Modal open={mobileSubMenuOpen} onClose={() => setMobileSubMenuOpen(false)} title="Submenú de venta" size="sm">
           <div className="space-y-3">
             <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs">
@@ -2110,12 +2152,14 @@ export default function POSPage() {
 
         {subMenu.modals}
 
-        <BarcodeScanner
-          open={scannerOpen}
-          onClose={() => setScannerOpen(false)}
-          onDetect={(code) => { setSearch(code); handleScan(code); }}
-          title="Escanear producto"
-        />
+        {scannerOpen && (
+          <BarcodeScanner
+            open={scannerOpen}
+            onClose={() => setScannerOpen(false)}
+            onDetect={handleCameraDetected}
+            title="Escanear producto"
+          />
+        )}
       </div>
     </div>
   );
