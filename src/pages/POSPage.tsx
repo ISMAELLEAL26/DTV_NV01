@@ -34,6 +34,30 @@ interface CartItem extends SaleItem {
   barcode: string | null;
 }
 
+const playScanBeep = () => {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(2650, ctx.currentTime);
+    gain.gain.setValueAtTime(0.001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.22, ctx.currentTime + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.095);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.1);
+    osc.onended = () => {
+      void ctx.close().catch(() => {});
+    };
+  } catch {
+    // Ignorar si el navegador bloquea el audio
+  }
+};
+
 const calculateLineTotal = (quantity: number, unitPrice: number, discount = 0): number => {
   const safeDiscount = Math.min(100, Math.max(0, discount));
   return quantity * unitPrice * (1 - safeDiscount / 100);
@@ -312,6 +336,7 @@ export default function POSPage() {
               const found = list.find((item) => item.rawValue && item.rawValue.trim())?.rawValue?.trim();
               if (found && !cameraDetectedRef.current) {
                 cameraDetectedRef.current = true;
+                playScanBeep();
                 stopCamera();
                 setScannerOpen(false);
                 void handleScan(found, true);
@@ -579,6 +604,7 @@ export default function POSPage() {
       focusScanInput(!fromCamera);
       return;
     }
+    if (!fromCamera) playScanBeep();
     addToCart(match, stockMap, presentation);
     setSearch('');
     focusScanInput(!fromCamera);
