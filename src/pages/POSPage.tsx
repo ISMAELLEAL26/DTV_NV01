@@ -34,12 +34,20 @@ interface CartItem extends SaleItem {
   barcode: string | null;
 }
 
-const openAndPrintTicket = (data: TicketData, popupRef: { current: Window | null }) => {
-  const prevWin = popupRef.current;
-  if (prevWin && !prevWin.closed) {
-    try { prevWin.close(); } catch {}
+const forceCloseTicketPopup = (popupRef: { current: Window | null }) => {
+  const win = popupRef.current;
+  if (win) {
+    try {
+      if (!win.closed) {
+        try { win.close(); } catch {}
+      }
+    } catch {}
   }
   popupRef.current = null;
+};
+
+const openAndPrintTicket = (data: TicketData, popupRef: { current: Window | null }) => {
+  forceCloseTicketPopup(popupRef);
   const origOpen = window.open;
   const openedWins: Window[] = [];
   window.open = function (...args: Parameters<typeof window.open>) {
@@ -56,12 +64,17 @@ const openAndPrintTicket = (data: TicketData, popupRef: { current: Window | null
       try {
         w.addEventListener('afterprint', () => {
           try { w.close(); } catch {}
+          if (popupRef.current === w) popupRef.current = null;
         });
       } catch {}
     }
+    // Intentar cerrar tras dar tiempo a que se lance el diálogo de impresión
     window.setTimeout(() => {
+      for (const w of openedWins) {
+        try { w.close(); } catch {}
+      }
       try { window.focus(); } catch {}
-    }, 200);
+    }, 1200);
   });
 };
 
@@ -253,17 +266,21 @@ export default function POSPage() {
   }, [subMenu.loadingTurn, activeRegister, saleStartedAt, subMenu.welcomeOpen]);
 
   const closeSaleCompletedAndFocus = useCallback(() => {
-    const win = ticketPopupRef.current;
-    if (win) {
-      try { win.close(); } catch {}
-    }
-    ticketPopupRef.current = null;
+    forceCloseTicketPopup(ticketPopupRef);
     setLastSale(null);
     setSendStatus(null);
     window.setTimeout(() => {
       try { window.focus(); } catch {}
       searchInputRef.current?.focus();
-    }, 60);
+    }, 40);
+  }, []);
+
+  useEffect(() => {
+    const onAfterPrint = () => {
+      forceCloseTicketPopup(ticketPopupRef);
+    };
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => window.removeEventListener('afterprint', onAfterPrint);
   }, []);
 
   useEffect(() => {
