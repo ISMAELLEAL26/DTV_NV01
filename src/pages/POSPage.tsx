@@ -1035,31 +1035,29 @@ export default function POSPage() {
   );
 
   return (
-    <div className="pos-layout flex h-full flex-col">
+    <div className="pos-layout flex min-h-[100dvh] flex-col lg:min-h-0 lg:h-full">
       <div ref={realMenuBtnRef} className="hidden" aria-hidden="true">
         {subMenu.menuButton}
       </div>
 
       <div className={`flex flex-1 overflow-hidden ${mode === 'vertical' ? 'pos-layout-vertical' : 'lg:flex-row'}`}>
       {/* Left: Sale */}
-      <div className="pos-sale-panel relative flex w-full flex-col border-r border-slate-200 bg-white lg:w-1/2">
+      <div className="pos-sale-panel relative flex min-h-[100dvh] w-full flex-col justify-between border-r border-slate-200 bg-white lg:min-h-0 lg:h-full lg:w-1/2">
 
-        <div className="border-b border-slate-200 p-4">
-          <div className="mb-3 flex items-center gap-2 rounded-xl border border-blue-100 bg-blue-50/60 px-3 py-2">
+        <div className="border-b border-slate-200 px-3 py-2">
+          <div className="mb-2 flex items-center gap-1.5 rounded-lg border border-blue-100 bg-blue-50/60 px-1.5 py-1">
             <button
               type="button"
               onClick={() => { setCustomerSearch(''); setCustomerSearchOpen(true); }}
-              className="flex flex-1 items-center gap-2 rounded-lg bg-white px-3 py-2 text-left shadow-sm transition hover:bg-emerald-50"
+              className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md bg-white px-2 py-1 text-left shadow-xs transition hover:bg-emerald-50"
             >
-              <UserPlus size={16} className="flex-shrink-0 text-emerald-600" />
-              <span className="min-w-0 flex-1">
-                <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-400">Cliente</span>
-                <span className="flex items-center gap-2">
-                  <span className="block truncate text-sm font-semibold text-slate-700">{selectedCustomer?.name ?? 'Público en General'}</span>
-                  {selectedCustomer && Number(selectedCustomer.saldo_monedero) > 0 && (
-                    <span className="flex-shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">Monedero: {formatCurrency(selectedCustomer.saldo_monedero, currencySymbol)}</span>
-                  )}
-                </span>
+              <UserPlus size={12} className="flex-shrink-0 text-emerald-600" />
+              <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate">
+                <span className="text-[9px] font-semibold uppercase tracking-wide text-slate-400">Cliente:</span>
+                <span className="truncate text-[11px] font-semibold text-slate-700">{selectedCustomer?.name ?? 'Público en General'}</span>
+                {selectedCustomer && Number(selectedCustomer.saldo_monedero) > 0 && (
+                  <span className="flex-shrink-0 rounded-full bg-emerald-100 px-1.5 py-0.2 text-[9px] font-bold text-emerald-700">{formatCurrency(selectedCustomer.saldo_monedero, currencySymbol)}</span>
+                )}
               </span>
             </button>
             <button
@@ -1067,7 +1065,7 @@ export default function POSPage() {
               onClick={() => {
                 realMenuBtnRef.current?.querySelector('button')?.click();
               }}
-              className="flex-shrink-0 rounded-lg bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 active:scale-[0.99]"
+              className="flex-shrink-0 rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white shadow-xs transition hover:bg-emerald-700 active:scale-[0.99]"
             >
               Menú
             </button>
