@@ -60,21 +60,36 @@ const openAndPrintTicket = (data: TicketData, popupRef: { current: Window | null
   };
   void Promise.resolve(printTicket(data)).finally(() => {
     window.open = origOpen;
-    for (const w of openedWins) {
-      try {
-        w.addEventListener('afterprint', () => {
-          try { w.close(); } catch {}
-          if (popupRef.current === w) popupRef.current = null;
-        });
-      } catch {}
-    }
-    // Intentar cerrar tras dar tiempo a que se lance el diálogo de impresión
-    window.setTimeout(() => {
+    const closeAllOpened = () => {
       for (const w of openedWins) {
         try { w.close(); } catch {}
       }
+      if (openedWins.includes(popupRef.current as Window)) {
+        popupRef.current = null;
+      }
+    };
+    for (const w of openedWins) {
+      try {
+        w.addEventListener('afterprint', () => {
+          closeAllOpened();
+          try { window.focus(); } catch {}
+        });
+      } catch {}
+    }
+    // Cuando el usuario da Enter en el diálogo de impresión, el foco regresa a la ventana principal
+    const onReturnFocus = () => {
+      closeAllOpened();
+      window.removeEventListener('focus', onReturnFocus);
+    };
+    window.addEventListener('focus', onReturnFocus);
+    window.setTimeout(() => {
+      window.removeEventListener('focus', onReturnFocus);
+    }, 15000);
+    // Reintento escalonado tras disparar la impresión
+    window.setTimeout(() => {
+      closeAllOpened();
       try { window.focus(); } catch {}
-    }, 1200);
+    }, 800);
   });
 };
 
