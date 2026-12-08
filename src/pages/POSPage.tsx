@@ -1,360 +1,384 @@
-import React, { useState, useEffect } from 'react';
+import { type ReactNode } from 'react';
+import { useAuth } from '@/lib/auth';
+import { useChat } from '@/lib/chat';
+import { useDeviceMode } from '@/lib/deviceMode';
 import {
-  X,
-  Smartphone,
-  ShoppingCart,
-  Calculator,
-  ArrowDownUp,
-  History,
-  UserPlus,
-  ScanBarcode,
-  Search,
-  UserCheck,
+  ShoppingCart, Package, Users, UserCog, Clock, BarChart3, TrendingUp,
+  Wallet, ClipboardList, Settings, LogOut, Store, ChevronDown,
+  ClipboardCheck, Smartphone, Monitor, Menu, Maximize, Minimize,
+  ShieldCheck, History, Truck, Calculator, RefreshCw, Boxes, Image as ImageIcon,
+  MessageCircle, Tags,
 } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { PROGRAM_LOGO } from '@/lib/branding';
 import { supabase } from '@/lib/supabase';
 
-interface CartItem {
-  id: string;
-  name: string;
-  price: number;
-  qty: number;
+export type ModuleKey =
+  | 'pos' | 'products' | 'customers' | 'users' | 'attendance'
+  | 'reports' | 'advanced-stats' | 'cash' | 'purchases' | 'supplier-orders' | 'payroll'
+  | 'queries' | 'settings' | 'advertising' | 'authorizations' | 'inventory-history' | 'suppliers' | 'inventory-transfers' | 'labels';
+
+interface NavItem {
+  key: ModuleKey;
+  label: string;
+  icon: ReactNode;
+  permission: string;
 }
 
-interface CustomerOption {
-  id: string;
-  name: string;
-  phone?: string | null;
+const navItems: NavItem[] = [
+  { key: 'pos', label: 'Punto de Venta', icon: <ShoppingCart size={18} />, permission: 'sales' },
+  { key: 'products', label: 'Productos', icon: <Package size={18} />, permission: 'products' },
+  { key: 'labels', label: 'Etiquetas', icon: <Tags size={18} />, permission: 'products' },
+  { key: 'customers', label: 'Clientes', icon: <Users size={18} />, permission: 'customers' },
+  { key: 'purchases', label: 'Compras', icon: <ClipboardList size={18} />, permission: 'purchases' },
+  { key: 'supplier-orders', label: 'Pedidos a Proveedor', icon: <ClipboardCheck size={18} />, permission: 'purchases' },
+  { key: 'suppliers', label: 'Proveedores', icon: <Truck size={18} />, permission: 'purchases' },
+  { key: 'inventory-transfers', label: 'Inventario y Traspasos', icon: <Boxes size={18} />, permission: 'products' },
+  { key: 'cash', label: 'Arqueo de Cajas', icon: <Wallet size={18} />, permission: 'cash_balance' },
+  { key: 'attendance', label: 'Asistencia', icon: <Clock size={18} />, permission: 'attendance' },
+  { key: 'payroll', label: 'Nómina', icon: <Calculator size={18} />, permission: 'settings' },
+  { key: 'users', label: 'Usuarios y Roles', icon: <UserCog size={18} />, permission: 'settings' },
+  { key: 'reports', label: 'Reportes', icon: <BarChart3 size={18} />, permission: 'reports' },
+  { key: 'advanced-stats', label: 'Estadísticas Avanzadas', icon: <TrendingUp size={18} />, permission: 'queries' },
+  { key: 'queries', label: 'Consultas', icon: <Store size={18} />, permission: 'queries' },
+  { key: 'authorizations', label: 'Centro de Autorizaciones', icon: <ShieldCheck size={18} />, permission: 'settings' },
+  { key: 'inventory-history', label: 'Historial de Inventarios', icon: <History size={18} />, permission: 'reports' },
+  { key: 'advertising', label: 'Publicidad', icon: <ImageIcon size={18} />, permission: 'settings' },
+  { key: 'settings', label: 'Configuración', icon: <Settings size={18} />, permission: 'settings' },
+];
+
+interface LayoutProps {
+  active: ModuleKey;
+  onNavigate: (k: ModuleKey) => void;
+  children: ReactNode;
 }
 
-export default function POSPage() {
-  const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [cart] = useState<CartItem[]>([]);
-
-  // Estado y modal funcional para Seleccionar Cliente
-  const [selectedCustomer, setSelectedCustomer] = useState<CustomerOption | null>(null);
-  const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
-  const [customerSearch, setCustomerSearch] = useState('');
-  const [customers, setCustomers] = useState<CustomerOption[]>([]);
-  const [loadingCustomers, setLoadingCustomers] = useState(false);
-
-  const total = cart.reduce((acc, item) => acc + item.price * item.qty, 0);
+export default function Layout({ active, onNavigate, children }: LayoutProps) {
+  const { user, profile, branches, currentBranch, setCurrentBranchId, signOut, hasPermission, canSwitchBranch } = useAuth();
+  const { unreadCount, setOpenChat } = useChat();
+  const { mode, isMobile, setMode } = useDeviceMode();
+  const [branchOpen, setBranchOpen] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [activeBoxName, setActiveBoxName] = useState<string | null>(null);
+  const [hasOpenTurn, setHasOpenTurn] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenError, setFullscreenError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
-    if (!isCustomerModalOpen) return;
-    let active = true;
-    async function fetchCustomers() {
-      setLoadingCustomers(true);
-      let query = supabase
-        .from('customers')
-        .select('id, name, phone')
-        .order('name', { ascending: true })
-        .limit(30);
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
-      const term = customerSearch.trim();
-      if (term) {
-        query = query.ilike('name', `%${term}%`);
-      }
-
-      const { data } = await query;
-      if (active) {
-        setCustomers((data as CustomerOption[]) ?? []);
-        setLoadingCustomers(false);
+  useEffect(() => {
+    if (!user) { setActiveBoxName(null); setHasOpenTurn(false); return; }
+    let cancelled = false;
+    const channel = supabase
+      .channel('layout-active-turn')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_registers', filter: `user_id=eq.${user.id}` }, () => { loadActiveTurn(); })
+      .subscribe();
+    async function loadActiveTurn() {
+      const { data } = await supabase
+        .from('cash_registers')
+        .select('id, status, cash_box_id')
+        .eq('user_id', user!.id)
+        .eq('status', 'abierta')
+        .order('opened_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (cancelled) return;
+      const row = data as { id: string; status: string; cash_box_id: string | null } | null;
+      const hasTurn = !!row;
+      setHasOpenTurn(hasTurn);
+      if (row?.cash_box_id) {
+        const { data: box } = await supabase
+          .from('cash_boxes')
+          .select('name')
+          .eq('id', row.cash_box_id)
+          .maybeSingle();
+        if (!cancelled) setActiveBoxName((box as { name: string } | null)?.name ?? null);
+      } else {
+        setActiveBoxName(null);
       }
     }
-    fetchCustomers();
+    loadActiveTurn();
+    const onTurnChanged = () => loadActiveTurn();
+    window.addEventListener('cash-turn-changed', onTurnChanged);
     return () => {
-      active = false;
+      cancelled = true;
+      supabase.removeChannel(channel);
+      window.removeEventListener('cash-turn-changed', onTurnChanged);
     };
-  }, [isCustomerModalOpen, customerSearch]);
+  }, [user]);
 
-  const handleOpenRecargas = () => {
-    setIsMenuOpen(false);
+  useEffect(() => {
+    const handleFullscreenChange = () => setIsFullscreen(document.fullscreenElement !== null);
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  }, []);
+
+  const toggleFullscreen = async () => {
+    setFullscreenError(null);
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await document.documentElement.requestFullscreen();
+      }
+    } catch {
+      setFullscreenError('El navegador bloqueó la pantalla completa. Usa el menú del navegador para activarla.');
+    }
   };
 
-  const handleOpenCorte = () => {
-    setIsMenuOpen(false);
-  };
-
-  const handleOpenMovimientos = () => {
-    setIsMenuOpen(false);
-  };
-
-  const handleOpenHistorial = () => {
-    setIsMenuOpen(false);
-  };
-
-  const handleCheckout = () => {};
+  const initials = (profile?.full_name ?? '?')
+    .split(' ')
+    .map((s) => s[0])
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
 
   return (
-    <div className="h-full min-h-0 w-full flex flex-col bg-slate-100 overflow-hidden select-none">
-      {/* ÁREA CENTRAL: CLIENTE ULTRA COMPACTO, BUSCADOR Y CARRITO */}
-      <main className="flex-1 w-full min-h-0 flex flex-col gap-1.5 px-2.5 pt-1.5 pb-1.5 overflow-hidden">
-        {/* Seleccionar Cliente súper compacto y clickable */}
-        <div
-          onClick={() => setIsCustomerModalOpen(true)}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') setIsCustomerModalOpen(true);
-          }}
-          className="shrink-0 bg-white border border-blue-200 hover:border-blue-400 active:bg-blue-50/40 rounded-md px-2 py-0.5 flex items-center justify-between gap-1.5 cursor-pointer transition"
-        >
-          <div className="flex items-center gap-1 min-w-0 leading-tight">
-            <UserPlus className="w-3 h-3 text-emerald-600 shrink-0" />
-            <span className="text-[9px] font-medium text-slate-400 uppercase shrink-0">
-              Cliente:
-            </span>
-            <span className="text-[11px] font-semibold text-slate-800 truncate">
-              {selectedCustomer ? selectedCustomer.name : 'Público en General'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setIsCustomerModalOpen(true);
-            }}
-            className="text-[10px] font-bold text-blue-600 hover:text-blue-700 px-1.5 py-0.5 rounded hover:bg-blue-50 shrink-0"
-          >
-            Cambiar
-          </button>
-        </div>
-
-        {/* Buscador / Escáner */}
-        <div className="shrink-0 flex items-center gap-1.5 bg-white border-2 border-blue-500 rounded-xl pl-3 pr-1.5 py-1">
-          <ScanBarcode className="w-4 h-4 text-blue-600 shrink-0" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Escanea un código o busca un producto..."
-            className="w-full min-w-0 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none bg-transparent"
+    <div className="flex h-[100dvh] overflow-hidden bg-slate-50">
+      {/* Sidebar */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] transform flex-col bg-white text-slate-700 shadow-xl transition-transform duration-200 ${
+          mobileOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="flex h-16 items-center justify-between border-b border-slate-200 px-4">
+          <img
+            src={PROGRAM_LOGO}
+            alt="DRISRED Operadora"
+            className="h-11 max-w-[70%] object-contain"
           />
           <button
-            type="button"
-            className="p-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg shrink-0 transition"
-            aria-label="Escanear código"
+            onClick={() => setMobileOpen(false)}
+            className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            aria-label="Cerrar menú"
           >
-            <ScanBarcode className="w-4 h-4" />
+            <ChevronDown size={20} className="rotate-90" />
           </button>
         </div>
+        <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-3">
+          {navItems.filter((item) => hasPermission(item.permission)).map((item) => (
+            <button
+              key={item.key}
+              onClick={() => { onNavigate(item.key); setMobileOpen(false); }}
+              className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm font-medium transition ${
+                active === item.key
+                  ? 'bg-blue-50 text-[#0b347d] shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-[#0b347d]'
+              }`}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="border-t border-slate-200 p-3">
+          <div className="mb-2 px-3 text-center text-[10px] font-semibold uppercase tracking-wide text-slate-400">Versión: VERSION-LEAL-2601</div>
+          <button
+            onClick={() => signOut()}
+            className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-[#0b347d] transition"
+          >
+            <LogOut size={18} />
+            <span>Cerrar sesión</span>
+          </button>
+        </div>
+      </aside>
 
-        {/* Carrito que ocupa todo el espacio restante */}
-        <section className="flex-1 min-h-0 bg-white border border-slate-200 rounded-xl p-2.5 flex flex-col overflow-hidden">
-          <div className="shrink-0 flex items-center justify-between pb-1.5 border-b border-slate-100">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-              <ShoppingCart className="w-3.5 h-3.5 text-slate-700" />
-              <span>Carrito ({cart.length})</span>
-            </div>
-          </div>
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-slate-900/40 backdrop-blur-[2px]"
+          onClick={() => setMobileOpen(false)}
+        />
+      )}
 
-          <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center text-center py-4">
-            {cart.length === 0 ? (
-              <div className="flex flex-col items-center justify-center text-slate-400">
-                <ShoppingCart className="w-9 h-9 mb-1.5 stroke-[1.75]" />
-                <p className="text-xs font-medium text-slate-400">
-                  Agrega productos al carrito
-                </p>
-              </div>
-            ) : (
-              <ul className="w-full divide-y divide-slate-100 text-left">
-                {cart.map((item) => (
-                  <li key={item.id} className="py-2 flex items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-medium text-slate-800">{item.name}</p>
-                      <p className="text-xs text-slate-500">
-                        {item.qty} x ${item.price.toFixed(2)}
-                      </p>
-                    </div>
-                    <span className="text-sm font-bold text-slate-800">
-                      ${(item.qty * item.price).toFixed(2)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+      {/* Main */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* FILA 1: BARRA SUPERIOR LIMPIA */}
+        <header className="flex h-11 shrink-0 items-center justify-between gap-1.5 border-b border-slate-200 bg-white px-2.5 lg:h-16 lg:px-6">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <button
+              onClick={() => setMobileOpen(true)}
+              className="flex-shrink-0 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 lg:p-2"
+              aria-label="Abrir menú"
+            >
+              <Menu size={20} />
+            </button>
+            <img
+              src={PROGRAM_LOGO}
+              alt="DRISRED Operadora"
+              className="h-6 w-24 flex-shrink-0 object-contain sm:w-28 lg:h-9 lg:w-auto"
+            />
+            {hasPermission('sales') && (
+              activeBoxName ? (
+                <span className="hidden items-center gap-1.5 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-bold uppercase tracking-wide text-white shadow-sm md:inline-flex">
+                  <Wallet size={14} /> {isMobile ? activeBoxName : `CAJA: ${activeBoxName}`}
+                </span>
+              ) : (
+                <span className="hidden items-center gap-1.5 rounded-md bg-amber-50 px-2.5 py-1 text-xs font-semibold uppercase tracking-wide text-amber-700 md:inline-flex">
+                  <Wallet size={14} /> Sin caja
+                </span>
+              )
             )}
           </div>
-        </section>
-      </main>
 
-      {/* BOTÓN COBRAR SIEMPRE ANCLADO AL FONDO DEL DISPOSITIVO */}
-      <footer className="shrink-0 w-full bg-white border-t border-slate-200 px-2.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] z-20">
-        <button
-          type="button"
-          onClick={handleCheckout}
-          className="w-full bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-bold py-3 px-4 rounded-xl shadow-sm flex items-center justify-center gap-2 text-base transition"
-        >
-          <span>Cobrar</span>
-          <span>•</span>
-          <span>${total.toFixed(2)}</span>
-        </button>
-      </footer>
-
-      {/* MODAL DE SELECCIÓN DE CLIENTE */}
-      {isCustomerModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3">
-          <div
-            className="fixed inset-0 bg-slate-900/45 backdrop-blur-[1px]"
-            onClick={() => setIsCustomerModalOpen(false)}
-          />
-          <div className="relative z-10 w-full max-w-md bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden flex flex-col max-h-[80dvh]">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100">
-              <h3 className="text-sm font-bold text-slate-800">Seleccionar Cliente</h3>
+          <div className="flex flex-shrink-0 items-center gap-1 sm:gap-2">
+            <button
+              onClick={() => setOpenChat(true)}
+              title="Mensajes"
+              aria-label="Mensajes"
+              className="relative flex-shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 transition hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-700 sm:p-2"
+            >
+              <MessageCircle size={16} />
+              {unreadCount > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-500 px-1 text-[10px] font-bold text-white">
+                  {unreadCount > 9 ? '9+' : unreadCount}
+                </span>
+              )}
+            </button>
+            <button
+              onClick={() => {
+                setRefreshing(true);
+                window.location.reload();
+              }}
+              title="Actualizar aplicación"
+              aria-label="Actualizar aplicación"
+              disabled={refreshing}
+              className="flex-shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-wait disabled:opacity-70 sm:p-2"
+            >
+              <RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />
+            </button>
+            {active === 'pos' && (
               <button
-                type="button"
-                onClick={() => setIsCustomerModalOpen(false)}
-                className="p-1 text-slate-400 hover:bg-slate-100 rounded-lg"
-                aria-label="Cerrar selector de cliente"
+                onClick={toggleFullscreen}
+                title={isFullscreen ? 'Salir de pantalla completa (Esc)' : 'Mostrar punto de venta en pantalla completa'}
+                aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Mostrar punto de venta en pantalla completa'}
+                className="flex-shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 sm:p-2"
               >
-                <X className="w-4 h-4" />
+                {isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
               </button>
-            </div>
-
-            <div className="p-3 border-b border-slate-100">
-              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
-                <Search className="w-4 h-4 text-slate-400 shrink-0" />
-                <input
-                  type="text"
-                  value={customerSearch}
-                  onChange={(e) => setCustomerSearch(e.target.value)}
-                  placeholder="Buscar cliente por nombre..."
-                  autoFocus
-                  className="w-full text-sm bg-transparent focus:outline-none text-slate-800"
-                />
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+            )}
+            <div className="flex flex-shrink-0 items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
               <button
-                type="button"
-                onClick={() => {
-                  setSelectedCustomer(null);
-                  setIsCustomerModalOpen(false);
-                }}
-                className={`w-full px-4 py-2.5 text-left flex items-center justify-between text-xs hover:bg-slate-50 ${
-                  !selectedCustomer ? 'bg-emerald-50/70 font-bold text-emerald-700' : 'text-slate-700'
+                onClick={() => setMode('mobile')}
+                title="Modo tableta/móvil"
+                aria-label="Modo tableta/móvil"
+                className={`rounded-md p-1 transition sm:p-1.5 ${
+                  mode === 'mobile' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-100'
                 }`}
               >
-                <span>Público en General</span>
-                {!selectedCustomer && <UserCheck className="w-4 h-4 text-emerald-600" />}
+                <Smartphone size={15} />
               </button>
+              <button
+                onClick={() => setMode('desktop')}
+                title="Modo PC horizontal"
+                aria-label="Modo PC horizontal"
+                className={`rounded-md p-1 transition sm:p-1.5 ${
+                  mode === 'desktop' || (mode === 'auto' && !isMobile) ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-100'
+                }`}
+              >
+                <Monitor size={15} />
+              </button>
+              <button
+                onClick={() => setMode('vertical')}
+                title="Modo PC vertical: publicidad abajo"
+                aria-label="Modo PC vertical: publicidad abajo"
+                className={`hidden rounded-md p-1 transition sm:block sm:p-1.5 ${
+                  mode === 'vertical' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-100'
+                }`}
+              >
+                <Monitor size={15} className="rotate-90" />
+              </button>
+            </div>
+            <div className="hidden border-l border-slate-200 pl-3 text-right md:block">
+              <div className="text-sm font-bold tabular-nums text-slate-700">{now.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</div>
+              <div className="text-[10px] capitalize text-slate-400">{now.toLocaleDateString('es-MX', { weekday: 'short', day: '2-digit', month: 'short' })}</div>
+            </div>
+            <div className="hidden text-right sm:block">
+              <div className="text-sm font-medium text-slate-700">{profile?.full_name}</div>
+              <div className="text-xs text-slate-400">{profile?.position ?? profile?.role?.name ?? '—'}</div>
+            </div>
+            <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-semibold text-emerald-700 sm:h-9 sm:w-9 sm:text-sm">
+              {initials}
+            </div>
+            <button
+              onClick={() => signOut()}
+              title="Cerrar sesión"
+              aria-label="Cerrar sesión"
+              className="flex-shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 sm:p-2"
+            >
+              <LogOut size={16} />
+            </button>
+          </div>
+        </header>
 
-              {loadingCustomers ? (
-                <div className="py-6 text-center text-xs text-slate-400">Cargando clientes...</div>
-              ) : customers.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400">No se encontraron clientes</div>
-              ) : (
-                customers.map((c) => {
-                  const isSelected = selectedCustomer?.id === c.id;
-                  return (
+        {/* FILA 2: MICRO-TIRA DE SUCURSAL Y CAJA (MITAD DE ALTO/ANCHO) */}
+        <div className="flex h-[18px] shrink-0 items-center justify-between gap-1.5 border-b border-slate-200/80 bg-slate-100 px-2 text-[9px] leading-none">
+          <div className="relative flex min-w-0 items-center">
+            <button
+              type="button"
+              onClick={() => canSwitchBranch && !hasOpenTurn && setBranchOpen((o) => !o)}
+              disabled={!canSwitchBranch || hasOpenTurn}
+              title={hasOpenTurn ? 'Cierra tu turno (corte de caja) para cambiar de sucursal' : currentBranch?.name}
+              className="inline-flex max-w-[165px] sm:max-w-[260px] items-center gap-0.5 rounded bg-white/90 px-1 py-[1px] text-[9px] leading-none text-slate-700 transition disabled:cursor-not-allowed disabled:opacity-85 hover:bg-white"
+            >
+              <Store size={9} className="flex-shrink-0 text-emerald-600" />
+              <span className="truncate font-semibold text-slate-700">
+                {currentBranch?.name ?? 'Sucursal'}
+              </span>
+              {canSwitchBranch && !hasOpenTurn && (
+                <ChevronDown size={9} className="flex-shrink-0 text-slate-400" />
+              )}
+            </button>
+
+            {canSwitchBranch && !hasOpenTurn && branchOpen && (
+              <>
+                <div className="fixed inset-0 z-10" onClick={() => setBranchOpen(false)} />
+                <div className="absolute left-0 top-full z-20 mt-1 w-60 max-w-[85vw] rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+                  {branches.map((b) => (
                     <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedCustomer(c);
-                        setIsCustomerModalOpen(false);
-                      }}
-                      className={`w-full px-4 py-2.5 text-left flex items-center justify-between text-xs hover:bg-slate-50 ${
-                        isSelected ? 'bg-emerald-50/70 font-bold text-emerald-700' : 'text-slate-700'
+                      key={b.id}
+                      onClick={() => { setCurrentBranchId(b.id); setBranchOpen(false); }}
+                      className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] transition ${
+                        b.id === currentBranch?.id
+                          ? 'bg-emerald-50 font-semibold text-emerald-700'
+                          : 'text-slate-700 hover:bg-slate-50'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <p className="truncate font-medium">{c.name}</p>
-                        {c.phone && <p className="text-[10px] text-slate-400">{c.phone}</p>}
-                      </div>
-                      {isSelected && <UserCheck className="w-4 h-4 text-emerald-600 shrink-0" />}
+                      <Store size={12} className="flex-shrink-0" />
+                      <span className="truncate">{b.name}</span>
                     </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MENÚ LATERAL CON RECARGAS Y CORTE */}
-      {isMenuOpen && (
-        <div className="fixed inset-0 z-50 flex">
-          <div
-            className="fixed inset-0 bg-slate-900/45 backdrop-blur-[1px]"
-            onClick={() => setIsMenuOpen(false)}
-          />
-
-          <aside className="relative w-72 max-w-[82vw] bg-white h-full shadow-2xl flex flex-col justify-between p-4 z-10">
-            <div className="space-y-4 overflow-y-auto">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <p className="text-sm font-bold text-slate-800">Menú PDV-DRISRED</p>
-                <button
-                  type="button"
-                  onClick={() => setIsMenuOpen(false)}
-                  className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"
-                  aria-label="Cerrar menú"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <nav className="space-y-1 text-sm">
-                <button
-                  type="button"
-                  onClick={() => setIsMenuOpen(false)}
-                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-emerald-50 text-emerald-700 font-semibold"
-                >
-                  <ShoppingCart className="w-4 h-4" />
-                  <span>Punto de Venta</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleOpenRecargas}
-                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-slate-700 hover:bg-slate-100 font-medium transition"
-                >
-                  <Smartphone className="w-4 h-4 text-blue-600" />
-                  <span>Recargas</span>
-                </button>
-
-                <div className="pt-3 mt-2 border-t border-slate-100 space-y-1">
-                  <p className="px-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Corte y Caja
-                  </p>
-
-                  <button
-                    type="button"
-                    onClick={handleOpenCorte}
-                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-slate-700 hover:bg-slate-100 font-medium transition"
-                  >
-                    <Calculator className="w-4 h-4 text-amber-600" />
-                    <span>Corte de Caja</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleOpenMovimientos}
-                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-slate-700 hover:bg-slate-100 font-medium transition"
-                  >
-                    <ArrowDownUp className="w-4 h-4 text-slate-500" />
-                    <span>Entradas y Salidas</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleOpenHistorial}
-                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-slate-700 hover:bg-slate-100 font-medium transition"
-                  >
-                    <History className="w-4 h-4 text-slate-500" />
-                    <span>Historial de Ventas</span>
-                  </button>
+                  ))}
                 </div>
-              </nav>
-            </div>
+              </>
+            )}
+          </div>
 
-            <div className="pt-3 border-t border-slate-100 text-[11px] text-slate-400 flex items-center justify-between">
-              <span>PDV-DRISRED</span>
-            </div>
-          </aside>
+          {hasPermission('sales') && (
+            <span
+              className={`flex-shrink-0 rounded px-1 py-[1px] text-[8px] font-bold uppercase tracking-tight leading-none ${
+                activeBoxName
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-amber-100 text-amber-800'
+              }`}
+            >
+              {activeBoxName ? activeBoxName : 'Sin caja'}
+            </span>
+          )}
         </div>
-      )}
+
+        {fullscreenError && active === 'pos' && (
+          <div className="flex items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800">
+            <span>{fullscreenError}</span>
+            <button onClick={() => setFullscreenError(null)} className="font-semibold hover:underline">Cerrar</button>
+          </div>
+        )}
+
+        <main className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain">{children}</main>
+      </div>
     </div>
   );
 }
