@@ -234,10 +234,16 @@ export default function POSPage() {
         tagName === 'TEXTAREA' ||
         tagName === 'SELECT' ||
         Boolean(target?.isContentEditable);
-      if (isFormField) return;
+      if (isFormField) {
+        if (checkoutOpen && tagName === 'INPUT' && (target as HTMLInputElement)?.id !== 'pos-amount-received') {
+          event.preventDefault();
+          if (!processing && !walletPinSending) void attemptSale();
+        }
+        return;
+      }
       event.preventDefault();
       if (checkoutOpen) {
-        if (!processing) void attemptSale();
+        if (!processing && !walletPinSending) void attemptSale();
         return;
       }
       if (!saleStartedAt) {
