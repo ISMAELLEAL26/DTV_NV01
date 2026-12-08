@@ -377,18 +377,19 @@ export default function POSPage() {
     return nextStockMap;
   };
 
-  const focusScanInput = () => {
+  const focusScanInput = (openKeyboard = true) => {
+    if (!openKeyboard) return;
     window.requestAnimationFrame(() => {
       searchInputRef.current?.focus();
     });
   };
 
-  const handleScan = async (codeArg?: string) => {
+  const handleScan = async (codeArg?: string, fromCamera = false) => {
     const rawCode = codeArg !== undefined ? codeArg : search;
     if (!rawCode.trim()) return;
     if (lastScanRef.current && lastScanRef.current.code === rawCode && Date.now() - lastScanRef.current.time < 800) {
       setSearch('');
-      focusScanInput();
+      focusScanInput(!fromCamera);
       return;
     }
     lastScanRef.current = { code: rawCode, time: Date.now() };
@@ -423,20 +424,20 @@ export default function POSPage() {
     if (!match) {
       setScanAlert(`ALERTA: Producto no encontrado. El código "${rawCode}" no existe.`);
       setSearch('');
-      focusScanInput();
+      focusScanInput(!fromCamera);
       return;
     }
     const stock = getAvailableStock(match, stockMap);
     if (stock <= 0 && !canSellWithoutStock) {
       setScanAlert(`ALERTA: Producto no agregado. "${match.name}" (${rawCode}) sin stock.`);
       setSearch('');
-      focusScanInput();
+      focusScanInput(!fromCamera);
       return;
     }
     addToCart(match, stockMap, presentation);
     setSearch('');
-    focusScanInput();
-    if (match.track_inventory) {
+    focusScanInput(!fromCamera);
+    if (match.track_inventory && !fromCamera) {
       void refreshProductStock(match.id);
     }
   };
@@ -1841,10 +1842,10 @@ export default function POSPage() {
 
       <BarcodeScanner
         open={scannerOpen}
-        onClose={() => { setScannerOpen(false); focusScanInput(); }}
+        onClose={() => { setScannerOpen(false); focusScanInput(false); }}
         onDetect={(code) => {
           setScannerOpen(false);
-          void handleScan(code);
+          void handleScan(code, true);
         }}
         title="Escanear producto"
       />
