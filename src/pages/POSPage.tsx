@@ -6,7 +6,6 @@ import { formatCurrency, generateFolio } from '@/lib/format';
 import { PROGRAM_LOGO } from '@/lib/branding';
 import { printTicket, buildTicketText, buildWhatsAppUrl, generateQrDataUrl, generateTicketPdfBase64, type TicketData } from '@/components/TicketPrint';
 import POSSubMenu from '@/components/POSSubMenu';
-import BarcodeScanner from '@/components/BarcodeScanner';
 import PhoneDigitsInput from '@/components/PhoneDigitsInput';
 import type { Product, ProductBranchPrice, ProductPresentation, SaleItem, Customer, Ad, BankAccount, WalletSaleResult } from '@/lib/types';
 import { effectivePrices } from '@/lib/branchPrices';
@@ -20,7 +19,7 @@ import {
   Plus, Minus, Trash2, ShoppingCart, X, Image as ImageIcon,
   CreditCard, Banknote, ArrowLeftRight, Ticket, WalletCards, FileCheck2,
   UserPlus, CheckCircle2, AlertTriangle, ScanLine, Building2, Upload, Landmark,
-  Lock, MessageCircle, Mail,
+  Lock, MessageCircle, Mail, Camera,
 } from 'lucide-react';
 
 interface CartItem extends SaleItem {
@@ -128,6 +127,11 @@ export default function POSPage() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const realMenuBtnRef = useRef<HTMLDivElement | null>(null);
   const scanTimerRef = useRef<number | null>(null);
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraFrameRef = useRef<number | null>(null);
+  const cameraDetectedRef = useRef(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
   const lastScanRef = useRef<{ code: string; time: number } | null>(null);
   const [bulkProduct, setBulkProduct] = useState<Product | null>(null);
   const [bulkQuantity, setBulkQuantity] = useState('1');
@@ -202,6 +206,108 @@ export default function POSPage() {
   useEffect(() => () => {
     if (scanTimerRef.current !== null) window.clearTimeout(scanTimerRef.current);
   }, []);
+
+  useEffect(() => {
+    if (!scannerOpen) return;
+
+    let cancelled = false;
+    cameraDetectedRef.current = false;
+    setCameraError(null);
+
+    const stopCamera = () => {
+      if (cameraFrameRef.current !== null) {
+        window.cancelAnimationFrame(cameraFrameRef.current);
+        cameraFrameRef.current = null;
+      }
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+        cameraStreamRef.current = null;
+      }
+    };
+
+    const runCamera = async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          setCameraError('Este dispositivo no permite acceder a la cámara.');
+          return;
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        cameraStreamRef.current = stream;
+        const videoEl = cameraVideoRef.current;
+        if (!videoEl) return;
+        videoEl.srcObject = stream;
+        await videoEl.play();
+
+        const DetectorCtor = (window as unknown as {
+          BarcodeDetector?: new (opts?: { formats?: string[] }) => {
+            detect: (src: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
+          };
+        }).BarcodeDetector;
+
+        if (!DetectorCtor) {
+          setCameraError('El lector de códigos no es compatible con este navegador.');
+          return;
+        }
+
+        let detector: InstanceType<NonNullable<typeof DetectorCtor>>;
+        try {
+          detector = new DetectorCtor({
+            formats: ['qr_code', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'code_93', 'codabar', 'itf', 'data_matrix'],
+          });
+        } catch {
+          detector = new DetectorCtor();
+        }
+
+        let busy = false;
+        const step = async () => {
+          if (cancelled || cameraDetectedRef.current) return;
+          const el = cameraVideoRef.current;
+          if (el && !busy && el.readyState >= 2) {
+            busy = true;
+            try {
+              const list = await detector.detect(el);
+              const found = list.find((item) => item.rawValue && item.rawValue.trim())?.rawValue?.trim();
+              if (found && !cameraDetectedRef.current) {
+                cameraDetectedRef.current = true;
+                stopCamera();
+                setScannerOpen(false);
+                void handleScan(found, true);
+                return;
+              }
+            } catch {
+              // Ignorar cuadros sin código
+            } finally {
+              busy = false;
+            }
+          }
+          if (!cancelled && !cameraDetectedRef.current) {
+            cameraFrameRef.current = window.requestAnimationFrame(step);
+          }
+        };
+
+        cameraFrameRef.current = window.requestAnimationFrame(step);
+      } catch {
+        if (!cancelled) {
+          setCameraError('No se pudo abrir la cámara. Revisa los permisos.');
+        }
+      }
+    };
+
+    void runCamera();
+
+    return () => {
+      cancelled = true;
+      stopCamera();
+    };
+  }, [scannerOpen]);
+
 
   useEffect(() => {
     if (!subMenu.loadingTurn && !turnChecked && !subMenu.welcomeOpen) {
@@ -1846,15 +1952,43 @@ export default function POSPage() {
 
       {subMenu.modals}
 
-      <BarcodeScanner
-        open={scannerOpen}
-        onClose={() => { setScannerOpen(false); focusScanInput(false); }}
-        onDetect={(code) => {
-          setScannerOpen(false);
-          void handleScan(code, true);
-        }}
-        title="Escanear producto"
-      />
+      {scannerOpen && (
+        <div className="fixed inset-0 z-50 flex flex-col bg-black">
+          <div className="flex items-center justify-between bg-black/80 px-4 py-3 text-white">
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <Camera size={18} />
+              <span>Escanear producto</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => { setScannerOpen(false); focusScanInput(false); }}
+              aria-label="Cerrar cámara"
+              className="rounded-lg bg-white/15 p-2 text-white hover:bg-white/25"
+            >
+              <X size={20} />
+            </button>
+          </div>
+          <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-black">
+            <video
+              ref={cameraVideoRef}
+              playsInline
+              muted
+              autoPlay
+              className="h-full w-full object-cover"
+            />
+            {!cameraError && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div className="h-56 w-64 rounded-2xl border-2 border-white/80" />
+              </div>
+            )}
+            {cameraError && (
+              <div className="mx-4 rounded-xl bg-red-950/90 px-4 py-3 text-center text-sm text-red-100">
+                {cameraError}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       </div>
     </div>
   );
