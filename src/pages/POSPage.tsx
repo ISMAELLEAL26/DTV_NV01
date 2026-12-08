@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Menu,
   X,
   Smartphone,
   ShoppingCart,
@@ -9,7 +8,6 @@ import {
   History,
   UserPlus,
   ScanBarcode,
-  MapPin,
 } from 'lucide-react';
 
 interface CartItem {
@@ -24,7 +22,6 @@ export default function POSPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [cart] = useState<CartItem[]>([]);
 
-  const branchName = '280 - TIENDA COL. EMILIANO ZAPATA';
   const total = cart.reduce((acc, item) => acc + item.price * item.qty, 0);
 
   const handleOpenRecargas = () => {
@@ -46,39 +43,30 @@ export default function POSPage() {
   const handleCheckout = () => {};
 
   return (
-    <div className="min-h-[100dvh] h-[100dvh] w-full flex flex-col bg-slate-100 overflow-hidden select-none">
-      {/* FRANJA PEQUEÑA Y APARTE PARA LA SUCURSAL (SIN HEADER DUPLICADO ARRIBA) */}
-      <div className="shrink-0 w-full bg-slate-50 border-b border-slate-200 px-3 py-1 flex items-center justify-between gap-2 text-[11px] text-slate-600">
-        <div className="flex items-center gap-1 min-w-0">
-          <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-          <span className="truncate">
-            Sucursal: <strong className="font-semibold text-slate-800">{branchName}</strong>
-          </span>
-        </div>
-        <span className="text-emerald-600 font-semibold shrink-0">● Activa</span>
-      </div>
-
-      {/* ÁREA CENTRAL: CLIENTE, BUSCADOR Y CARRITO */}
-      <main className="flex-1 w-full min-h-0 flex flex-col gap-2 px-3 pt-2 pb-2 overflow-hidden">
-        <div className="shrink-0 bg-white border border-blue-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <UserPlus className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span className="text-[11px] font-medium text-slate-400 uppercase shrink-0">
+    <div className="h-full min-h-0 w-full flex flex-col bg-slate-100 overflow-hidden select-none">
+      {/* ÁREA CENTRAL: CLIENTE COMPACTO, BUSCADOR Y CARRITO */}
+      <main className="flex-1 w-full min-h-0 flex flex-col gap-1.5 px-2.5 pt-2 pb-1.5 overflow-hidden">
+        {/* Seleccionar Cliente más compacto */}
+        <div className="shrink-0 bg-white border border-blue-200 rounded-lg px-2.5 py-1 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <UserPlus className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span className="text-[10px] font-medium text-slate-400 uppercase shrink-0">
               Cliente:
             </span>
-            <span className="text-sm font-semibold text-slate-800 truncate">
+            <span className="text-xs font-semibold text-slate-800 truncate">
               Público en General
             </span>
           </div>
           <button
             type="button"
-            className="text-xs font-semibold text-blue-600 hover:text-blue-700 shrink-0"
+            className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 shrink-0"
           >
             Cambiar
           </button>
         </div>
 
-        <div className="shrink-0 flex items-center gap-1.5 bg-white border-2 border-blue-500 rounded-xl pl-3 pr-1.5 py-1.5">
+        {/* Buscador / Escáner */}
+        <div className="shrink-0 flex items-center gap-1.5 bg-white border-2 border-blue-500 rounded-xl pl-3 pr-1.5 py-1">
           <ScanBarcode className="w-4 h-4 text-blue-600 shrink-0" />
           <input
             type="text"
@@ -89,26 +77,27 @@ export default function POSPage() {
           />
           <button
             type="button"
-            className="p-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg shrink-0 transition"
+            className="p-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg shrink-0 transition"
             aria-label="Escanear código"
           >
             <ScanBarcode className="w-4 h-4" />
           </button>
         </div>
 
-        <section className="flex-1 min-h-0 bg-white border border-slate-200 rounded-xl p-3 flex flex-col overflow-hidden">
-          <div className="shrink-0 flex items-center justify-between pb-2 border-b border-slate-100">
-            <div className="flex items-center gap-1.5 text-sm font-bold text-slate-800">
-              <ShoppingCart className="w-4 h-4 text-slate-700" />
+        {/* Carrito que ocupa todo el espacio restante */}
+        <section className="flex-1 min-h-0 bg-white border border-slate-200 rounded-xl p-2.5 flex flex-col overflow-hidden">
+          <div className="shrink-0 flex items-center justify-between pb-1.5 border-b border-slate-100">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+              <ShoppingCart className="w-3.5 h-3.5 text-slate-700" />
               <span>Carrito ({cart.length})</span>
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center text-center py-6">
+          <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center text-center py-4">
             {cart.length === 0 ? (
               <div className="flex flex-col items-center justify-center text-slate-400">
-                <ShoppingCart className="w-10 h-10 mb-2 stroke-[1.75]" />
-                <p className="text-sm font-medium text-slate-400">
+                <ShoppingCart className="w-9 h-9 mb-1.5 stroke-[1.75]" />
+                <p className="text-xs font-medium text-slate-400">
                   Agrega productos al carrito
                 </p>
               </div>
@@ -133,12 +122,12 @@ export default function POSPage() {
         </section>
       </main>
 
-      {/* SOLO BOTÓN COBRAR PEGADO ABAJO EN CELULAR */}
-      <footer className="shrink-0 w-full bg-white border-t border-slate-200 px-3 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] z-20">
+      {/* BOTÓN COBRAR SIEMPRE ANCLADO AL FONDO DEL DISPOSITIVO */}
+      <footer className="shrink-0 w-full bg-white border-t border-slate-200 px-2.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] z-20">
         <button
           type="button"
           onClick={handleCheckout}
-          className="w-full bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-bold py-3.5 px-4 rounded-xl shadow-sm flex items-center justify-center gap-2 text-base transition"
+          className="w-full bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-bold py-3 px-4 rounded-xl shadow-sm flex items-center justify-center gap-2 text-base transition"
         >
           <span>Cobrar</span>
           <span>•</span>
@@ -157,10 +146,7 @@ export default function POSPage() {
           <aside className="relative w-72 max-w-[82vw] bg-white h-full shadow-2xl flex flex-col justify-between p-4 z-10">
             <div className="space-y-4 overflow-y-auto">
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div>
-                  <p className="text-sm font-bold text-slate-800">Menú PDV-DRISRED</p>
-                  <p className="text-[11px] text-slate-500 truncate">{branchName}</p>
-                </div>
+                <p className="text-sm font-bold text-slate-800">Menú PDV-DRISRED</p>
                 <button
                   type="button"
                   onClick={() => setIsMenuOpen(false)}
@@ -227,7 +213,6 @@ export default function POSPage() {
 
             <div className="pt-3 border-t border-slate-100 text-[11px] text-slate-400 flex items-center justify-between">
               <span>PDV-DRISRED</span>
-              <span>Suc. 280</span>
             </div>
           </aside>
         </div>
