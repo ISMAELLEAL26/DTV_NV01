@@ -231,10 +231,46 @@ export default function POSPage() {
           setCameraError('Este dispositivo no permite acceder a la cámara.');
           return;
         }
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
-          audio: false,
-        });
+        let chosenDeviceId: string | undefined;
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+          const backCams = videoInputs.filter((d) =>
+            /back|rear|environment|trasera|principal|main/i.test(d.label) &&
+            !/ultra|wide|gran angular|0\.5|macro|depth/i.test(d.label)
+          );
+          const candidate = backCams[backCams.length - 1] ?? videoInputs.find((d) => /back|rear|environment|trasera/i.test(d.label)) ?? videoInputs[videoInputs.length - 1];
+          if (candidate?.deviceId) {
+            chosenDeviceId = candidate.deviceId;
+          }
+        } catch {
+          // Si enumerateDevices no expone labels aún, usar facingMode environment
+        }
+
+        const videoConstraints: MediaTrackConstraints = chosenDeviceId
+          ? {
+              deviceId: { exact: chosenDeviceId },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+            }
+          : {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+            };
+
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: videoConstraints,
+            audio: false,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'environment' } },
+            audio: false,
+          });
+        }
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
