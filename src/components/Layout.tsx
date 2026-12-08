@@ -342,29 +342,29 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
           </div>
         </header>
 
-        {/* FILA 2: SOLO CONTENIDO DE SUCURSAL SIN CAJA NI FONDO EXTRA */}
-        <div className="flex shrink-0 items-center justify-between gap-1.5 px-2.5 py-1 text-[9.5px] leading-none">
+        {/* FILA 2: RENGLÓN DE SUCURSAL SÚPER REDUCIDO */}
+        <div className="flex h-3.5 shrink-0 items-center justify-between gap-1 px-2 text-[8px] leading-none">
           <div className="relative flex min-w-0 items-center">
             <button
               type="button"
               onClick={() => canSwitchBranch && !hasOpenTurn && setBranchOpen((o) => !o)}
               disabled={!canSwitchBranch || hasOpenTurn}
               title={hasOpenTurn ? 'Cierra tu turno (corte de caja) para cambiar de sucursal' : currentBranch?.name}
-              className="inline-flex min-w-0 max-w-full items-center gap-1 bg-transparent p-0 text-[9.5px] font-bold uppercase tracking-tight leading-none text-slate-700 transition disabled:cursor-not-allowed disabled:opacity-90"
+              className="inline-flex h-3 min-w-0 max-w-full items-center gap-0.5 bg-transparent p-0 text-[8px] font-bold uppercase tracking-tight leading-none text-slate-700 transition disabled:cursor-not-allowed disabled:opacity-90"
             >
-              <Store size={10} className="flex-shrink-0 text-emerald-600" />
-              <span className="truncate">
+              <Store size={8} className="flex-shrink-0 text-emerald-600" />
+              <span className="truncate leading-none">
                 {currentBranch?.name ?? 'Sucursal'}
               </span>
               {canSwitchBranch && !hasOpenTurn && (
-                <ChevronDown size={10} className="flex-shrink-0 text-slate-400" />
+                <ChevronDown size={8} className="flex-shrink-0 text-slate-400" />
               )}
             </button>
 
             {canSwitchBranch && !hasOpenTurn && branchOpen && (
               <>
                 <div className="fixed inset-0 z-10" onClick={() => setBranchOpen(false)} />
-                <div className="absolute left-0 top-full z-20 mt-1 w-60 max-w-[85vw] rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+                <div className="absolute left-0 top-full z-20 mt-0.5 w-60 max-w-[85vw] rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
                   {branches.map((b) => (
                     <button
                       key={b.id}
@@ -386,7 +386,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
 
           {hasPermission('sales') && (
             <span
-              className={`flex-shrink-0 rounded-[3px] px-1.5 py-[2px] text-[8.5px] font-bold uppercase tracking-tight leading-none ${
+              className={`inline-flex h-3 flex-shrink-0 items-center rounded-[2px] px-1 text-[7.5px] font-bold uppercase tracking-tight leading-none ${
                 activeBoxName
                   ? 'bg-emerald-100 text-emerald-800'
                   : 'bg-amber-100 text-amber-800'
