@@ -226,7 +226,15 @@ export default function POSPage() {
         startNewSale();
         return;
       }
-      if (event.key !== 'F3' || lastSale) return;
+      if (event.key !== 'Enter' || lastSale) return;
+      const target = event.target as HTMLElement | null;
+      const tagName = target?.tagName?.toUpperCase() ?? '';
+      const isFormField =
+        tagName === 'INPUT' ||
+        tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+      if (isFormField) return;
       event.preventDefault();
       if (checkoutOpen) {
         if (!processing) void attemptSale();
@@ -240,7 +248,7 @@ export default function POSPage() {
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  });
+  }, [checkoutOpen, lastSale, processing, saleStartedAt, cart.length]);
 
   useEffect(() => {
     if (!checkoutOpen) return;
