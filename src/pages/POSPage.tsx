@@ -379,6 +379,9 @@ export default function POSPage() {
 
   const focusScanInput = (openKeyboard = true) => {
     if (!openKeyboard) return;
+    if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+      return;
+    }
     window.requestAnimationFrame(() => {
       searchInputRef.current?.focus();
     });
@@ -444,6 +447,9 @@ export default function POSPage() {
 
   useEffect(() => {
     if (!activeRegister || scannerOpen || checkoutOpen || lastSale) return;
+    if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+      return;
+    }
     const frame = window.requestAnimationFrame(() => searchInputRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
   }, [activeRegister, scannerOpen, checkoutOpen, lastSale]);
