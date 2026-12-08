@@ -186,6 +186,7 @@ export default function POSPage() {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const lastScanRef = useRef<{ code: string; time: number } | null>(null);
   const [bulkProduct, setBulkProduct] = useState<Product | null>(null);
+  const [selectedCartKey, setSelectedCartKey] = useState<string | null>(null);
   const [bulkQuantity, setBulkQuantity] = useState('1');
   const [bulkAmount, setBulkAmount] = useState('');
   const [allowAdminSellWithoutStock, setAllowAdminSellWithoutStock] = useState(false);
@@ -668,29 +669,30 @@ export default function POSPage() {
     }
     setCart((prev) => {
       const existing = prev.find((item) => cartLineKey(item) === bulkProduct.id);
-      if (existing) {
-        const nextQuantity = existing.quantity + quantity;
-        return prev.map((item) => cartLineKey(item) === bulkProduct.id
-          ? { ...item, quantity: nextQuantity, line_total: calculateLineTotal(nextQuantity, item.unit_price, item.discount ?? 0) }
-          : item);
-      }
-      return [...prev, {
-        product_id: bulkProduct.id,
-        product_name: bulkProduct.name,
-        quantity,
-        unit_price: Number(bulkProduct.sale_price),
-        discount: 0,
-        line_total: amount,
-        stock,
-        image_url: bulkProduct.image_url,
-        sku: bulkProduct.sku,
-        barcode: bulkProduct.barcode,
-        tax_rate: Number(bulkProduct.tax_rate ?? 0),
-        ieps_rate: Number(bulkProduct.ieps_rate ?? 0),
-        bulk: true,
-        presentation_id: null,
-        pieces_per_unit: 1,
-      }];
+      const nextQuantity = existing ? existing.quantity + quantity : quantity;
+      const nextLineTotal = existing
+        ? calculateLineTotal(nextQuantity, existing.unit_price, existing.discount ?? 0)
+        : amount;
+      const bulkItem: CartItem = existing
+        ? { ...existing, quantity: nextQuantity, line_total: nextLineTotal }
+        : {
+            product_id: bulkProduct.id,
+            product_name: bulkProduct.name,
+            quantity,
+            unit_price: Number(bulkProduct.sale_price),
+            discount: 0,
+            line_total: amount,
+            stock,
+            image_url: bulkProduct.image_url,
+            sku: bulkProduct.sku,
+            barcode: bulkProduct.barcode,
+            tax_rate: Number(bulkProduct.tax_rate ?? 0),
+            ieps_rate: Number(bulkProduct.ieps_rate ?? 0),
+            bulk: true,
+            presentation_id: null,
+            pieces_per_unit: 1,
+          };
+      return [bulkItem, ...prev.filter((item) => cartLineKey(item) !== bulkProduct.id)];
     });
     setBulkProduct(null);
     setBulkQuantity('1');
@@ -709,33 +711,27 @@ export default function POSPage() {
       const qty = existing ? existing.quantity + 1 : 1;
       const pieces = presentation?.pieces ?? 1;
       if (!canSellWithoutStock && piecesInCart(prev, product.id, key) + qty * pieces > stock) return prev;
-      if (existing) {
-        return prev.map((i) =>
-          cartLineKey(i) === key
-            ? { ...i, quantity: qty, line_total: calculateLineTotal(qty, i.unit_price, i.discount ?? 0) }
-            : i
-        );
-      }
-      return [
-        ...prev,
-        {
-          product_id: product.id,
-          presentation_id: presentation?.id ?? null,
-          pieces_per_unit: pieces,
-          product_name: presentation ? `${product.name} - ${presentation.name}` : product.name,
-          quantity: 1,
-          unit_price: Number(presentation ? presentation.sale_price : product.sale_price),
-          discount: 0,
-          line_total: Number(presentation ? presentation.sale_price : product.sale_price),
-          stock,
-          image_url: presentation?.image_url ?? product.image_url,
-          sku: product.sku,
-          barcode: product.barcode,
-          tax_rate: Number(product.tax_rate ?? 0),
-          ieps_rate: Number(product.ieps_rate ?? 0),
-          bulk: false,
-        },
-      ];
+      const updatedItem: CartItem = existing
+        ? { ...existing, quantity: qty, line_total: calculateLineTotal(qty, existing.unit_price, existing.discount ?? 0) }
+        : {
+            product_id: product.id,
+            presentation_id: presentation?.id ?? null,
+            pieces_per_unit: pieces,
+            product_name: presentation ? `${product.name} - ${presentation.name}` : product.name,
+            quantity: 1,
+            unit_price: Number(presentation ? presentation.sale_price : product.sale_price),
+            discount: 0,
+            line_total: Number(presentation ? presentation.sale_price : product.sale_price),
+            stock,
+            image_url: presentation?.image_url ?? product.image_url,
+            sku: product.sku,
+            barcode: product.barcode,
+            tax_rate: Number(product.tax_rate ?? 0),
+            ieps_rate: Number(product.ieps_rate ?? 0),
+            bulk: false,
+          };
+      const others = prev.filter((i) => cartLineKey(i) !== key);
+      return [updatedItem, ...others];
     });
   };
 
@@ -1384,81 +1380,120 @@ export default function POSPage() {
         </div>
 
         {/* Cart */}
-        <div className="flex-1 overflow-y-auto p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-700">
-              <ShoppingCart size={16} /> Carrito ({cart.length})
+        <div className="flex-1 overflow-y-auto px-2 py-1.5">
+          <div className="mb-1 flex items-center justify-between px-0.5">
+            <h2 className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+              <ShoppingCart size={14} /> Carrito ({cart.reduce((sum, i) => sum + i.quantity, 0)})
             </h2>
             {cart.length > 0 && (
-              <button onClick={clearCart} className="text-xs text-red-600 hover:underline">
+              <button onClick={() => { clearCart(); setSelectedCartKey(null); }} className="text-[11px] font-medium text-red-600 hover:underline">
                 Vaciar
               </button>
             )}
           </div>
           {cart.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-16 text-center text-slate-400">
-              <ShoppingCart size={40} className="mb-2" />
-              <p className="text-sm">Agrega productos al carrito</p>
+            <div className="flex flex-col items-center justify-center py-12 text-center text-slate-400">
+              <ShoppingCart size={32} className="mb-1.5" />
+              <p className="text-xs">Agrega productos al carrito</p>
             </div>
           ) : (
-            <div className="space-y-2">
-              {cart.map((item) => (
-                <div key={cartLineKey(item)} className="rounded-lg border border-slate-200 p-3">
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center overflow-hidden rounded-md bg-slate-100">
-                      {item.image_url ? <img src={item.image_url} alt={item.product_name} className="h-full w-full object-cover" /> : <ImageIcon size={16} className="text-slate-400" />}
+            <div className="divide-y divide-slate-200 rounded border border-slate-200 bg-white">
+              {cart.map((item, idx) => {
+                const lineKey = cartLineKey(item);
+                const isSelected = selectedCartKey === lineKey;
+                return (
+                  <div
+                    key={lineKey}
+                    onClick={() => setSelectedCartKey((cur) => (cur === lineKey ? null : lineKey))}
+                    className={`cursor-pointer px-2 py-1.5 transition ${
+                      idx === 0 ? 'bg-blue-50/40' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center overflow-hidden rounded bg-slate-100">
+                        {item.image_url ? (
+                          <img src={item.image_url} alt={item.product_name} className="h-full w-full object-contain" />
+                        ) : (
+                          <ImageIcon size={14} className="text-slate-400" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 leading-tight">
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-xs font-extrabold text-slate-900">{item.quantity} PZA</span>
+                          <span className="truncate text-[10px] font-medium text-slate-400">
+                            {item.barcode ?? item.sku ?? ''}
+                          </span>
+                        </div>
+                        <div className="truncate text-[11px] font-semibold uppercase text-slate-800">
+                          {item.product_name}
+                        </div>
+                      </div>
+                      <div className="flex-shrink-0 text-right leading-tight">
+                        <div className="text-[11px] font-medium text-slate-500">
+                          {formatCurrency(item.unit_price, currencySymbol)}
+                        </div>
+                        <div className="text-xs font-extrabold text-slate-900">
+                          {formatCurrency(item.line_total, currencySymbol)}
+                        </div>
+                      </div>
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold text-slate-800">{item.product_name}</div>
-                      <div className="truncate text-[11px] text-slate-500">{item.sku ?? 'Sin código'} · {formatCurrency(item.unit_price, currencySymbol)} · Stock: {Number.isFinite(item.stock) ? item.stock : 'Sin control'}</div>
-                    </div>
-                    <div className="text-right text-sm font-bold text-slate-800">{formatCurrency(item.line_total, currencySymbol)}</div>
-                    <button
-                      onClick={() => removeItem(cartLineKey(item))}
-                      className="text-slate-400 hover:text-red-600"
-                      aria-label={`Eliminar ${item.product_name}`}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                  <div className="mt-2 flex flex-col gap-2 border-t border-slate-100 pt-2 sm:flex-row sm:flex-wrap sm:items-center">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        onClick={() => changeQty(cartLineKey(item), -1)}
-                        className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50"
+
+                    {isSelected && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-1.5"
                       >
-                        <Minus size={14} />
-                      </button>
-                      <span className="w-8 text-center text-sm font-semibold">{item.quantity}</span>
-                      <button
-                        onClick={() => changeQty(cartLineKey(item), 1)}
-                        disabled={item.quantity >= item.stock && !canSellWithoutStock}
-                        className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
-                      >
-                        <Plus size={14} />
-                      </button>
-                    </div>
-                    <label className="flex items-center gap-1.5 text-xs text-slate-500">
-                      Desc
-                      <input
-                        type="number"
-                        min="0"
-                        max="100"
-                        step="1"
-                        value={item.discount ?? 0}
-                        onChange={(e) => updateItemDiscount(cartLineKey(item), e.target.value)}
-                        className="h-8 w-16 rounded-md border border-slate-200 px-2 text-center text-xs text-slate-800 focus:border-blue-500 focus:outline-none"
-                        aria-label={`Descuento para ${item.product_name}`}
-                      />
-                      %
-                    </label>
-                    <div className="ml-auto text-right">
-                      <div className="text-[10px] uppercase text-slate-400">Subtotal</div>
-                      <div className="text-sm font-bold text-slate-800">{formatCurrency(item.line_total, currencySymbol)}</div>
-                    </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => changeQty(lineKey, -1)}
+                            className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                            aria-label={`Restar cantidad de ${item.product_name}`}
+                          >
+                            <Minus size={13} />
+                          </button>
+                          <span className="min-w-[24px] text-center text-xs font-bold text-slate-900">
+                            {item.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => changeQty(lineKey, 1)}
+                            disabled={item.quantity >= item.stock && !canSellWithoutStock}
+                            className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                            aria-label={`Sumar cantidad de ${item.product_name}`}
+                          >
+                            <Plus size={13} />
+                          </button>
+                        </div>
+
+                        <label className="flex items-center gap-1 text-[11px] text-slate-600">
+                          Desc
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            step="1"
+                            value={item.discount ?? 0}
+                            onChange={(e) => updateItemDiscount(lineKey, e.target.value)}
+                            className="h-7 w-12 rounded border border-slate-300 px-1.5 text-center text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                            aria-label={`Descuento para ${item.product_name}`}
+                          />
+                          %
+                        </label>
+
+                        <button
+                          type="button"
+                          onClick={() => removeItem(lineKey)}
+                          className="inline-flex h-7 items-center gap-1 rounded border border-red-200 bg-red-50 px-2 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                          aria-label={`Eliminar ${item.product_name}`}
+                        >
+                          <Trash2 size={12} /> Quitar
+                        </button>
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
