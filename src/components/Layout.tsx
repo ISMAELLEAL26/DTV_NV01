@@ -315,22 +315,22 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
           </div>
         </header>
 
-        {/* FILA 2: FRANJA DE SUCURSAL MINIMIZADA AL MÁXIMO */}
-        <div className="flex h-[15px] shrink-0 items-center justify-between gap-1 border-b border-slate-200/70 bg-slate-100/90 px-1.5 text-[8.5px] leading-none">
-          <div className="relative flex min-w-0 items-center">
+        {/* FILA 2: FRANJA DE SUCURSAL RELLENA Y CONTINUA */}
+        <div className="flex h-5 shrink-0 items-center justify-between gap-1.5 border-b border-slate-200 bg-white px-2 text-[9.5px] leading-none">
+          <div className="relative flex min-w-0 flex-1 items-center">
             <button
               type="button"
               onClick={() => canSwitchBranch && !hasOpenTurn && setBranchOpen((o) => !o)}
               disabled={!canSwitchBranch || hasOpenTurn}
               title={hasOpenTurn ? 'Cierra tu turno (corte de caja) para cambiar de sucursal' : currentBranch?.name}
-              className="inline-flex max-w-[140px] sm:max-w-[220px] items-center gap-0.5 rounded bg-white px-1 py-[1px] text-[8.5px] leading-none text-slate-700 transition disabled:cursor-not-allowed disabled:opacity-85 hover:bg-slate-50"
+              className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-[3px] bg-amber-50 px-1.5 py-[2px] text-[9.5px] leading-none text-amber-950 transition disabled:cursor-not-allowed disabled:opacity-90 hover:bg-amber-100/80"
             >
-              <Store size={8} className="flex-shrink-0 text-emerald-600" />
-              <span className="truncate font-semibold text-slate-700">
+              <Store size={10} className="flex-shrink-0 text-amber-700" />
+              <span className="truncate font-semibold text-amber-950">
                 {currentBranch?.name ?? 'Sucursal'}
               </span>
               {canSwitchBranch && !hasOpenTurn && (
-                <ChevronDown size={8} className="flex-shrink-0 text-slate-400" />
+                <ChevronDown size={10} className="flex-shrink-0 text-amber-700/80" />
               )}
             </button>
 
@@ -359,7 +359,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
 
           {hasPermission('sales') && (
             <span
-              className={`flex-shrink-0 rounded-[2px] px-1 py-[1px] text-[8px] font-bold uppercase tracking-tight leading-none ${
+              className={`flex-shrink-0 rounded-[3px] px-1.5 py-[2px] text-[8.5px] font-bold uppercase tracking-tight leading-none ${
                 activeBoxName
                   ? 'bg-emerald-100 text-emerald-800'
                   : 'bg-amber-100 text-amber-800'
