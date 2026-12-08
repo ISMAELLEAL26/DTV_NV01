@@ -377,27 +377,34 @@ export default function POSPage() {
     return nextStockMap;
   };
 
+  const focusScanInput = () => {
+    window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
+  };
+
   const handleScan = async (codeArg?: string) => {
-    const code = (codeArg ?? search).trim();
-    if (!code) return;
-    if (lastScanRef.current && lastScanRef.current.code === code && Date.now() - lastScanRef.current.time < 800) {
+    const rawCode = codeArg !== undefined ? codeArg : search;
+    if (!rawCode.trim()) return;
+    if (lastScanRef.current && lastScanRef.current.code === rawCode && Date.now() - lastScanRef.current.time < 800) {
       setSearch('');
+      focusScanInput();
       return;
     }
-    lastScanRef.current = { code, time: Date.now() };
+    lastScanRef.current = { code: rawCode, time: Date.now() };
     setScanAlert(null);
-    const presentation = presentations.find((pr) => pr.code.toLowerCase() === code.toLowerCase()) ?? null;
+    const presentation = presentations.find((pr) => pr.code === rawCode || pr.code.toLowerCase() === rawCode.toLowerCase()) ?? null;
     let match = presentation
       ? products.find((p) => p.id === presentation.product_id)
       : products.find(
-        (p) => (p.barcode ?? '').toLowerCase() === code.toLowerCase() || (p.barcode_2 ?? '').toLowerCase() === code.toLowerCase() || (p.sku ?? '').toLowerCase() === code.toLowerCase() || p.name.toLowerCase() === code.toLowerCase()
+        (p) => p.barcode === rawCode || p.barcode_2 === rawCode || p.sku === rawCode || (p.barcode ?? '').toLowerCase() === rawCode.toLowerCase() || (p.barcode_2 ?? '').toLowerCase() === rawCode.toLowerCase() || (p.sku ?? '').toLowerCase() === rawCode.toLowerCase() || p.name.toLowerCase() === rawCode.toLowerCase()
       );
     if (!match) {
       const { data: dbProduct } = await supabase
         .from('products')
         .select('*, category:categories(*)')
         .eq('active', true)
-        .or(`barcode.eq.${code},barcode_2.eq.${code},sku.eq.${code}`)
+        .or(`barcode.eq.${rawCode},barcode_2.eq.${rawCode},sku.eq.${rawCode}`)
         .maybeSingle();
       if (dbProduct && currentBranch) {
         const { data: branchPrice } = await supabase
@@ -414,18 +421,21 @@ export default function POSPage() {
       }
     }
     if (!match) {
-      setScanAlert(`ALERTA: Producto no agregado. El código "${code}" no existe.`);
+      setScanAlert(`ALERTA: Producto no encontrado. El código "${rawCode}" no existe.`);
       setSearch('');
+      focusScanInput();
       return;
     }
     const stock = getAvailableStock(match, stockMap);
     if (stock <= 0 && !canSellWithoutStock) {
-      setScanAlert(`ALERTA: Producto no agregado. "${match.name}" sin stock.`);
+      setScanAlert(`ALERTA: Producto no agregado. "${match.name}" (${rawCode}) sin stock.`);
       setSearch('');
+      focusScanInput();
       return;
     }
     addToCart(match, stockMap, presentation);
     setSearch('');
+    focusScanInput();
     if (match.track_inventory) {
       void refreshProductStock(match.id);
     }
@@ -1112,14 +1122,18 @@ export default function POSPage() {
 
           {/* Alerta de escaneo */}
           {scanAlert && (
-            <div className="mt-3 flex items-center gap-2 rounded-lg border-2 border-red-500 bg-red-50 px-4 py-3 text-red-700 animate-pulse">
-              <AlertTriangle size={20} className="flex-shrink-0 text-red-600" />
-              <span className="text-sm font-bold">{scanAlert}</span>
+            <div role="alert" className="mt-2 flex items-center gap-2 rounded-lg border border-red-500 bg-red-50 px-3 py-2 text-red-700">
+              <AlertTriangle size={16} className="flex-shrink-0 text-red-600" />
+              <span className="text-xs font-bold leading-snug">{scanAlert}</span>
               <button
-                onClick={() => setScanAlert(null)}
+                type="button"
+                onClick={() => {
+                  setScanAlert(null);
+                  window.requestAnimationFrame(() => searchInputRef.current?.focus());
+                }}
                 className="ml-auto rounded p-1 text-red-500 hover:bg-red-100"
               >
-                <X size={16} />
+                <X size={14} />
               </button>
             </div>
           )}
@@ -1827,8 +1841,11 @@ export default function POSPage() {
 
       <BarcodeScanner
         open={scannerOpen}
-        onClose={() => setScannerOpen(false)}
-        onDetect={(code) => { setSearch(code); handleScan(code); }}
+        onClose={() => { setScannerOpen(false); focusScanInput(); }}
+        onDetect={(code) => {
+          setScannerOpen(false);
+          void handleScan(code);
+        }}
         title="Escanear producto"
       />
       </div>
