@@ -64,7 +64,25 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fullscreenError, setFullscreenError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
   const [now, setNow] = useState(() => new Date());
+
+  const profileRecord = (profile ?? {}) as Record<string, unknown>;
+  const userRecord = (user?.user_metadata ?? {}) as Record<string, unknown>;
+  const rawAvatarUrl =
+    profileRecord.avatar_url ??
+    profileRecord.photo_url ??
+    profileRecord.image_url ??
+    profileRecord.picture ??
+    userRecord.avatar_url ??
+    userRecord.photo_url ??
+    userRecord.picture ??
+    null;
+  const avatarUrl = typeof rawAvatarUrl === 'string' && rawAvatarUrl.trim().length > 0 ? rawAvatarUrl.trim() : null;
+
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [avatarUrl]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000);
@@ -301,8 +319,17 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
               <div className="text-xs font-medium leading-tight text-slate-700">{profile?.full_name}</div>
               <div className="text-[10px] leading-tight text-slate-400">{profile?.position ?? profile?.role?.name ?? '—'}</div>
             </div>
-            <div className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full bg-emerald-100 text-[10px] font-semibold text-emerald-700 sm:h-7 sm:w-7 sm:text-xs">
-              {initials}
+            <div className="flex h-6 w-6 flex-shrink-0 items-center justify-center overflow-hidden rounded-full bg-emerald-100 text-[10px] font-semibold text-emerald-700 sm:h-7 sm:w-7 sm:text-xs">
+              {avatarUrl && !avatarLoadError ? (
+                <img
+                  src={avatarUrl}
+                  alt={profile?.full_name ?? 'Usuario'}
+                  onError={() => setAvatarLoadError(true)}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                initials
+              )}
             </div>
             <button
               onClick={() => signOut()}
@@ -315,8 +342,8 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
           </div>
         </header>
 
-        {/* FILA 2: SUCURSAL EN BLANCO ADAPTADA COMO LA CAJA */}
-        <div className="flex h-5 w-full shrink-0 items-center justify-between gap-1.5 border-b border-slate-200 bg-white px-2 text-[9.5px] leading-none">
+        {/* FILA 2: SUCURSAL EN BLANCO CON SEPARACION Y MARGEN SUPERIOR */}
+        <div className="mt-1.5 flex h-6 w-full shrink-0 items-center justify-between gap-1.5 border-y border-slate-200 bg-white px-2.5 text-[9.5px] leading-none shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div className="relative flex min-w-0 items-center">
             <button
               type="button"
