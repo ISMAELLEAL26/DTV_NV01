@@ -1253,23 +1253,22 @@ export default function POSPage() {
       {/* Left: Sale */}
       <div className="pos-sale-panel relative flex h-full min-h-0 w-full flex-col justify-between overflow-hidden border-r border-slate-200 bg-white lg:w-1/2">
 
-        <div className="shrink-0 border-b border-slate-200 px-1.5 py-1">
-          <div className="mb-1 flex items-center gap-1">
+        <div className="shrink-0 border-b border-slate-200 px-1.5 py-1 lg:px-4 lg:py-3">
+          <div className="mb-1 flex items-center gap-1 lg:mb-2.5 lg:gap-2">
             <button
               type="button"
               onClick={() => { setCustomerSearch(''); setCustomerSearchOpen(true); }}
-              style={{ height: '22px', minHeight: '22px' }}
-              className="flex min-w-0 flex-1 items-center gap-1 rounded border border-slate-200 bg-white px-1.5 text-left leading-none transition hover:bg-emerald-50"
+              className="flex h-[22px] min-h-[22px] min-w-0 flex-1 items-center gap-1 rounded border border-slate-200 bg-white px-1.5 text-left leading-none transition hover:bg-emerald-50 lg:h-10 lg:min-h-[40px] lg:gap-2 lg:rounded-lg lg:px-3"
             >
-              <UserPlus size={10} className="flex-shrink-0 text-emerald-600" />
-              <span className="flex min-w-0 flex-1 items-center gap-1 truncate leading-none">
-                <span className="text-[9px] font-semibold uppercase text-slate-400">Cliente:</span>
-                <span className="truncate text-[10px] font-semibold text-slate-800">{selectedCustomer?.name ?? 'Público en General'}</span>
+              <UserPlus size={10} className="flex-shrink-0 text-emerald-600 lg:h-4 lg:w-4" />
+              <span className="flex min-w-0 flex-1 items-center gap-1 truncate leading-none lg:gap-1.5">
+                <span className="text-[9px] font-semibold uppercase text-slate-400 lg:text-xs">Cliente:</span>
+                <span className="truncate text-[10px] font-semibold text-slate-800 lg:text-sm">{selectedCustomer?.name ?? 'Público en General'}</span>
                 {selectedCustomer && Number(selectedCustomer.saldo_monedero) > 0 && (
-                  <span className="flex-shrink-0 rounded-full bg-emerald-100 px-1 text-[8px] font-bold text-emerald-700">{formatCurrency(selectedCustomer.saldo_monedero, currencySymbol)}</span>
+                  <span className="flex-shrink-0 rounded-full bg-emerald-100 px-1 text-[8px] font-bold text-emerald-700 lg:px-2 lg:py-0.5 lg:text-xs">{formatCurrency(selectedCustomer.saldo_monedero, currencySymbol)}</span>
                 )}
               </span>
-              <span className="flex-shrink-0 text-[9px] font-semibold text-blue-600">Cambiar</span>
+              <span className="flex-shrink-0 text-[9px] font-semibold text-blue-600 lg:text-xs">Cambiar</span>
             </button>
             <button
               type="button"
@@ -1282,8 +1281,7 @@ export default function POSPage() {
                 const btn = realMenuBtnRef.current?.querySelector('button');
                 if (btn) btn.click();
               }}
-              style={{ height: '22px', minHeight: '22px' }}
-              className="flex flex-shrink-0 items-center justify-center rounded bg-emerald-600 px-2 text-[10px] font-bold leading-none text-white transition hover:bg-emerald-700 active:scale-[0.99]"
+              className="flex h-[22px] min-h-[22px] flex-shrink-0 items-center justify-center rounded bg-emerald-600 px-2 text-[10px] font-bold leading-none text-white transition hover:bg-emerald-700 active:scale-[0.99] lg:h-10 lg:min-h-[40px] lg:rounded-lg lg:px-4 lg:text-sm"
             >
               Menú
             </button>
@@ -1380,24 +1378,24 @@ export default function POSPage() {
         </div>
 
         {/* Cart */}
-        <div className="flex-1 overflow-y-auto px-2 py-1.5">
-          <div className="mb-1 flex items-center justify-between px-0.5">
-            <h2 className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-              <ShoppingCart size={14} /> Carrito ({cart.reduce((sum, i) => sum + i.quantity, 0)})
+        <div className="flex-1 overflow-y-auto px-2 py-1.5 lg:px-4 lg:py-3">
+          <div className="mb-1 flex items-center justify-between px-0.5 lg:mb-2.5">
+            <h2 className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 lg:gap-2 lg:text-sm">
+              <ShoppingCart size={14} className="lg:h-4 lg:w-4" /> Carrito ({cart.reduce((sum, i) => sum + i.quantity, 0)})
             </h2>
             {cart.length > 0 && (
-              <button onClick={() => { clearCart(); setSelectedCartKey(null); }} className="text-[11px] font-medium text-red-600 hover:underline">
+              <button onClick={() => { clearCart(); setSelectedCartKey(null); }} className="text-[11px] font-medium text-red-600 hover:underline lg:text-xs">
                 Vaciar
               </button>
             )}
           </div>
           {cart.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-12 text-center text-slate-400">
-              <ShoppingCart size={32} className="mb-1.5" />
-              <p className="text-xs">Agrega productos al carrito</p>
+            <div className="flex flex-col items-center justify-center py-12 text-center text-slate-400 lg:py-16">
+              <ShoppingCart size={32} className="mb-1.5 lg:mb-2 lg:h-10 lg:w-10" />
+              <p className="text-xs lg:text-sm">Agrega productos al carrito</p>
             </div>
           ) : (
-            <div className="divide-y divide-slate-200 rounded border border-slate-200 bg-white">
+            <div className="divide-y divide-slate-200 rounded border border-slate-200 bg-white lg:rounded-lg">
               {cart.map((item, idx) => {
                 const lineKey = cartLineKey(item);
                 const isSelected = selectedCartKey === lineKey;
@@ -1405,34 +1403,34 @@ export default function POSPage() {
                   <div
                     key={lineKey}
                     onClick={() => setSelectedCartKey((cur) => (cur === lineKey ? null : lineKey))}
-                    className={`cursor-pointer px-2 py-1.5 transition ${
+                    className={`cursor-pointer px-2 py-1.5 transition lg:px-3 lg:py-2.5 ${
                       idx === 0 ? 'bg-blue-50/40' : 'hover:bg-slate-50'
                     }`}
                   >
-                    <div className="flex items-center gap-2">
-                      <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center overflow-hidden rounded bg-slate-100">
+                    <div className="flex items-center gap-2 lg:gap-3">
+                      <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center overflow-hidden rounded bg-slate-100 lg:h-10 lg:w-10 lg:rounded-md">
                         {item.image_url ? (
                           <img src={item.image_url} alt={item.product_name} className="h-full w-full object-contain" />
                         ) : (
-                          <ImageIcon size={14} className="text-slate-400" />
+                          <ImageIcon size={14} className="text-slate-400 lg:h-4 lg:w-4" />
                         )}
                       </div>
                       <div className="min-w-0 flex-1 leading-tight">
-                        <div className="flex items-baseline gap-1.5">
-                          <span className="text-xs font-extrabold text-slate-900">{item.quantity} PZA</span>
-                          <span className="truncate text-[10px] font-medium text-slate-400">
+                        <div className="flex items-baseline gap-1.5 lg:gap-2">
+                          <span className="text-xs font-extrabold text-slate-900 lg:text-sm">{item.quantity} PZA</span>
+                          <span className="truncate text-[10px] font-medium text-slate-400 lg:text-xs">
                             {item.barcode ?? item.sku ?? ''}
                           </span>
                         </div>
-                        <div className="truncate text-[11px] font-semibold uppercase text-slate-800">
+                        <div className="truncate text-[11px] font-semibold uppercase text-slate-800 lg:text-sm">
                           {item.product_name}
                         </div>
                       </div>
                       <div className="flex-shrink-0 text-right leading-tight">
-                        <div className="text-[11px] font-medium text-slate-500">
+                        <div className="text-[11px] font-medium text-slate-500 lg:text-xs">
                           {formatCurrency(item.unit_price, currencySymbol)}
                         </div>
-                        <div className="text-xs font-extrabold text-slate-900">
+                        <div className="text-xs font-extrabold text-slate-900 lg:text-base">
                           {formatCurrency(item.line_total, currencySymbol)}
                         </div>
                       </div>
@@ -1441,32 +1439,32 @@ export default function POSPage() {
                     {isSelected && (
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-1.5"
+                        className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-1.5 lg:mt-2.5 lg:pt-2"
                       >
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1 lg:gap-1.5">
                           <button
                             type="button"
                             onClick={() => changeQty(lineKey, -1)}
-                            className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                            className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 lg:h-8 lg:w-8 lg:rounded-md"
                             aria-label={`Restar cantidad de ${item.product_name}`}
                           >
-                            <Minus size={13} />
+                            <Minus size={13} className="lg:h-3.5 lg:w-3.5" />
                           </button>
-                          <span className="min-w-[24px] text-center text-xs font-bold text-slate-900">
+                          <span className="min-w-[24px] text-center text-xs font-bold text-slate-900 lg:min-w-[32px] lg:text-sm">
                             {item.quantity}
                           </span>
                           <button
                             type="button"
                             onClick={() => changeQty(lineKey, 1)}
                             disabled={item.quantity >= item.stock && !canSellWithoutStock}
-                            className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                            className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 lg:h-8 lg:w-8 lg:rounded-md"
                             aria-label={`Sumar cantidad de ${item.product_name}`}
                           >
-                            <Plus size={13} />
+                            <Plus size={13} className="lg:h-3.5 lg:w-3.5" />
                           </button>
                         </div>
 
-                        <label className="flex items-center gap-1 text-[11px] text-slate-600">
+                        <label className="flex items-center gap-1 text-[11px] text-slate-600 lg:gap-1.5 lg:text-xs">
                           Desc
                           <input
                             type="number"
@@ -1475,7 +1473,7 @@ export default function POSPage() {
                             step="1"
                             value={item.discount ?? 0}
                             onChange={(e) => updateItemDiscount(lineKey, e.target.value)}
-                            className="h-7 w-12 rounded border border-slate-300 px-1.5 text-center text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                            className="h-7 w-12 rounded border border-slate-300 px-1.5 text-center text-xs text-slate-900 focus:border-blue-500 focus:outline-none lg:h-8 lg:w-16 lg:rounded-md lg:px-2"
                             aria-label={`Descuento para ${item.product_name}`}
                           />
                           %
@@ -1484,10 +1482,10 @@ export default function POSPage() {
                         <button
                           type="button"
                           onClick={() => removeItem(lineKey)}
-                          className="inline-flex h-7 items-center gap-1 rounded border border-red-200 bg-red-50 px-2 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                          className="inline-flex h-7 items-center gap-1 rounded border border-red-200 bg-red-50 px-2 text-[11px] font-semibold text-red-700 hover:bg-red-100 lg:h-8 lg:rounded-md lg:px-3 lg:text-xs"
                           aria-label={`Eliminar ${item.product_name}`}
                         >
-                          <Trash2 size={12} /> Quitar
+                          <Trash2 size={12} className="lg:h-3.5 lg:w-3.5" /> Quitar
                         </button>
                       </div>
                     )}
@@ -1499,13 +1497,13 @@ export default function POSPage() {
         </div>
 
         {/* Cobrar button anchored at bottom */}
-        <div className="sticky bottom-0 z-20 shrink-0 border-t border-slate-200 bg-white px-2 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
+        <div className="sticky bottom-0 z-20 shrink-0 border-t border-slate-200 bg-white px-2 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] lg:p-4">
           {activeRegister ? (
             <button
               type="button"
               disabled={cart.length === 0}
               onClick={() => setCheckoutOpen(true)}
-              className="flex w-full items-center justify-center rounded-md bg-emerald-600 px-3 py-2 text-xs font-bold leading-none text-white shadow-xs transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+              className="flex w-full items-center justify-center rounded-md bg-emerald-600 px-3 py-2 text-xs font-bold leading-none text-white shadow-xs transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 lg:rounded-lg lg:px-4 lg:py-3.5 lg:text-base"
             >
               Cobrar · {formatCurrency(total, currencySymbol)}
             </button>
@@ -1513,9 +1511,9 @@ export default function POSPage() {
             <button
               type="button"
               disabled
-              className="flex w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-md bg-slate-100 px-3 py-2 text-xs font-semibold leading-none text-slate-400"
+              className="flex w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-md bg-slate-100 px-3 py-2 text-xs font-semibold leading-none text-slate-400 lg:rounded-lg lg:px-4 lg:py-3.5 lg:text-sm"
             >
-              <Lock size={13} /> Abre un turno para vender
+              <Lock size={13} className="lg:h-4 lg:w-4" /> Abre un turno para vender
             </button>
           )}
         </div>
