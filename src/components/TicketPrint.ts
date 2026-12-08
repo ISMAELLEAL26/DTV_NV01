@@ -296,19 +296,59 @@ async function silentPrint(html: string): Promise<boolean> {
   return false;
 }
 
+function printHtmlInHiddenIframe(html: string): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '1px';
+    iframe.style.height = '1px';
+    iframe.style.opacity = '0';
+    iframe.style.pointerEvents = 'none';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      window.setTimeout(() => {
+        try {
+          if (iframe.parentNode) {
+            iframe.parentNode.removeChild(iframe);
+          }
+        } catch {}
+        try {
+          window.focus();
+        } catch {}
+        resolve();
+      }, 250);
+    };
+
+    const doc = iframe.contentDocument;
+    if (!doc) {
+      cleanup();
+      return;
+    }
+
+    try {
+      iframe.contentWindow?.addEventListener('afterprint', cleanup, { once: true });
+    } catch {}
+
+    doc.open();
+    doc.write(html);
+    doc.close();
+
+    window.setTimeout(cleanup, 2500);
+  });
+}
+
 export async function printTicket(data: TicketData): Promise<void> {
   const html = buildTicketDocument(data);
   if (await silentPrint(html)) return;
-  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const win = window.open(url, '_blank', 'noopener,noreferrer,width=420,height=640');
-  if (win) {
-    win.focus();
-    win.addEventListener('load', () => URL.revokeObjectURL(url));
-    window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-  } else {
-    URL.revokeObjectURL(url);
-  }
+  await printHtmlInHiddenIframe(html);
 }
 
 export async function generateTicketPdfBase64(data: TicketData): Promise<string> {
@@ -455,14 +495,5 @@ function buildCashTicketDocument(data: CashTicketData): string {
 export async function printCashTicket(data: CashTicketData): Promise<void> {
   const html = buildCashTicketDocument(data);
   if (await silentPrint(html)) return;
-  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const win = window.open(url, '_blank', 'noopener,noreferrer,width=420,height=640');
-  if (win) {
-    win.focus();
-    win.addEventListener('load', () => URL.revokeObjectURL(url));
-    window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-  } else {
-    URL.revokeObjectURL(url);
-  }
+  await printHtmlInHiddenIframe(html);
 }
