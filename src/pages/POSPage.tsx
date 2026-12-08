@@ -35,27 +35,27 @@ interface CartItem extends SaleItem {
 }
 
 const openAndPrintTicket = (data: TicketData, popupRef: { current: Window | null }) => {
-  if (popupRef.current && !popupRef.current.closed) {
-    try { popupRef.current.close(); } catch {}
+  const prevWin = popupRef.current;
+  if (prevWin && !prevWin.closed) {
+    try { prevWin.close(); } catch {}
   }
+  popupRef.current = null;
   const origOpen = window.open;
-  let captured: Window | null = null;
+  const openedWins: Window[] = [];
   window.open = function (...args: Parameters<typeof window.open>) {
     const win = origOpen.apply(window, args);
     if (win) {
-      captured = win;
+      openedWins.push(win);
       popupRef.current = win;
     }
     return win;
   };
   void Promise.resolve(printTicket(data)).finally(() => {
     window.open = origOpen;
-    const win = captured ?? popupRef.current;
-    if (win) {
-      popupRef.current = win;
+    for (const w of openedWins) {
       try {
-        win.addEventListener('afterprint', () => {
-          try { win.close(); } catch {}
+        w.addEventListener('afterprint', () => {
+          try { w.close(); } catch {}
         });
       } catch {}
     }
@@ -254,8 +254,7 @@ export default function POSPage() {
 
   const closeSaleCompletedAndFocus = useCallback(() => {
     const win = ticketPopupRef.current;
-    if (win && !win.closed) {
-      try { win.location.href = 'about:blank'; } catch {}
+    if (win) {
       try { win.close(); } catch {}
     }
     ticketPopupRef.current = null;
