@@ -342,15 +342,15 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
           </div>
         </header>
 
-        {/* FILA 2: SUCURSAL EN BLANCO CON SEPARACION Y MARGEN SUPERIOR */}
-        <div className="mt-1.5 flex h-6 w-full shrink-0 items-center justify-between gap-1.5 border-y border-slate-200 bg-white px-2.5 text-[9.5px] leading-none shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        {/* FILA 2: SOLO CONTENIDO DE SUCURSAL SIN CAJA NI FONDO EXTRA */}
+        <div className="flex shrink-0 items-center justify-between gap-1.5 px-2.5 py-1 text-[9.5px] leading-none">
           <div className="relative flex min-w-0 items-center">
             <button
               type="button"
               onClick={() => canSwitchBranch && !hasOpenTurn && setBranchOpen((o) => !o)}
               disabled={!canSwitchBranch || hasOpenTurn}
               title={hasOpenTurn ? 'Cierra tu turno (corte de caja) para cambiar de sucursal' : currentBranch?.name}
-              className="inline-flex min-w-0 max-w-full items-center gap-1 rounded bg-white px-1.5 py-[2px] text-[9.5px] font-bold uppercase tracking-tight leading-none text-slate-700 transition disabled:cursor-not-allowed disabled:opacity-90 hover:bg-slate-50"
+              className="inline-flex min-w-0 max-w-full items-center gap-1 bg-transparent p-0 text-[9.5px] font-bold uppercase tracking-tight leading-none text-slate-700 transition disabled:cursor-not-allowed disabled:opacity-90"
             >
               <Store size={10} className="flex-shrink-0 text-emerald-600" />
               <span className="truncate">
