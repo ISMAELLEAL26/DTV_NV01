@@ -1035,31 +1035,31 @@ export default function POSPage() {
   );
 
   return (
-    <div className="pos-layout flex min-h-[100dvh] flex-col lg:min-h-0 lg:h-full">
+    <div className="pos-layout flex h-dvh flex-col overflow-hidden lg:h-full">
       <div ref={realMenuBtnRef} className="hidden" aria-hidden="true">
         {subMenu.menuButton}
       </div>
 
       <div className={`flex flex-1 overflow-hidden ${mode === 'vertical' ? 'pos-layout-vertical' : 'lg:flex-row'}`}>
       {/* Left: Sale */}
-      <div className="pos-sale-panel relative flex min-h-[100dvh] w-full flex-col justify-between border-r border-slate-200 bg-white lg:min-h-0 lg:h-full lg:w-1/2">
+      <div className="pos-sale-panel relative flex h-full min-h-0 w-full flex-col justify-between overflow-hidden border-r border-slate-200 bg-white lg:w-1/2">
 
-        <div className="border-b border-slate-200 px-2.5 py-1.5">
-          <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-blue-100 bg-blue-50/60 p-1">
+        <div className="shrink-0 border-b border-slate-200 px-2 py-1">
+          <div className="mb-1 flex items-center gap-1 rounded-md border border-blue-100 bg-blue-50/60 px-1 py-0.5">
             <button
               type="button"
               onClick={() => { setCustomerSearch(''); setCustomerSearchOpen(true); }}
-              className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md bg-white px-2 py-1 text-left shadow-xs transition hover:bg-emerald-50"
+              className="flex min-w-0 flex-1 items-center gap-1 rounded bg-white px-1.5 py-0.5 text-left leading-tight transition hover:bg-emerald-50"
             >
-              <UserPlus size={13} className="flex-shrink-0 text-emerald-600" />
-              <span className="flex min-w-0 flex-1 items-center gap-1 truncate">
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Cliente:</span>
-                <span className="truncate text-xs font-semibold text-slate-800">{selectedCustomer?.name ?? 'Público en General'}</span>
+              <UserPlus size={11} className="flex-shrink-0 text-emerald-600" />
+              <span className="flex min-w-0 flex-1 items-center gap-1 truncate leading-tight">
+                <span className="text-[9px] font-semibold uppercase tracking-wide text-slate-400">Cliente:</span>
+                <span className="truncate text-[10px] font-semibold text-slate-800">{selectedCustomer?.name ?? 'Público en General'}</span>
                 {selectedCustomer && Number(selectedCustomer.saldo_monedero) > 0 && (
-                  <span className="flex-shrink-0 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">{formatCurrency(selectedCustomer.saldo_monedero, currencySymbol)}</span>
+                  <span className="flex-shrink-0 rounded-full bg-emerald-100 px-1 py-0.2 text-[8px] font-bold text-emerald-700">{formatCurrency(selectedCustomer.saldo_monedero, currencySymbol)}</span>
                 )}
               </span>
-              <span className="flex-shrink-0 text-[10px] font-semibold text-blue-600">Cambiar</span>
+              <span className="flex-shrink-0 text-[9px] font-semibold text-blue-600">Cambiar</span>
             </button>
             <button
               type="button"
@@ -1072,7 +1072,7 @@ export default function POSPage() {
                 const btn = realMenuBtnRef.current?.querySelector('button');
                 if (btn) btn.click();
               }}
-              className="flex-shrink-0 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 active:scale-[0.99]"
+              className="flex-shrink-0 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-bold leading-tight text-white transition hover:bg-emerald-700 active:scale-[0.99]"
             >
               Menú
             </button>
@@ -1245,7 +1245,7 @@ export default function POSPage() {
         </div>
 
         {/* Cobrar button anchored at bottom */}
-        <div className="border-t border-slate-200 bg-white px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+        <div className="shrink-0 border-t border-slate-200 bg-white px-2.5 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
           {activeRegister ? (
             <Button
               className="w-full"
