@@ -139,7 +139,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
     .toUpperCase();
 
   return (
-    <div className="flex h-[100dvh] overflow-hidden bg-slate-50">
+    <div className="flex h-screen overflow-hidden bg-slate-50">
       {/* Sidebar */}
       <aside
         className={`fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] transform flex-col bg-white text-slate-700 shadow-xl transition-transform duration-200 ${
@@ -196,13 +196,12 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
       )}
 
       {/* Main */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* FILA 1: BARRA SUPERIOR LIMPIA */}
-        <header className="flex h-11 shrink-0 items-center justify-between gap-1.5 border-b border-slate-200 bg-white px-2.5 lg:h-16 lg:px-6">
-          <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex flex-1 flex-col overflow-hidden">
+        <header className="flex h-16 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 lg:px-6">
+          <div className="flex min-w-0 items-center gap-2">
             <button
               onClick={() => setMobileOpen(true)}
-              className="flex-shrink-0 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 lg:p-2"
+              className="flex-shrink-0 rounded-lg p-2 text-slate-500 hover:bg-slate-100"
               aria-label="Abrir menú"
             >
               <Menu size={20} />
@@ -210,29 +209,64 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
             <img
               src={PROGRAM_LOGO}
               alt="DRISRED Operadora"
-              className="h-6 w-24 flex-shrink-0 object-contain sm:w-28 lg:h-9 lg:w-auto"
+              className="h-7 w-24 flex-shrink-0 object-contain lg:hidden"
             />
+            {/* Branch selector */}
+            <div className="relative flex-shrink-0">
+              <button
+                onClick={() => canSwitchBranch && !hasOpenTurn && setBranchOpen((o) => !o)}
+                disabled={!canSwitchBranch || hasOpenTurn}
+                title={hasOpenTurn ? 'Cierra tu turno (corte de caja) para cambiar de sucursal' : ''}
+                className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-sm font-medium text-slate-700 transition disabled:cursor-not-allowed disabled:opacity-60 hover:bg-slate-50"
+              >
+                <Store size={16} className="text-emerald-600" />
+                <span className="max-w-[100px] truncate">{currentBranch?.name ?? 'Sucursal'}</span>
+                {canSwitchBranch && !hasOpenTurn && <ChevronDown size={14} className="text-slate-400" />}
+              </button>
+              {canSwitchBranch && !hasOpenTurn && branchOpen && (
+                <>
+                  <div className="fixed inset-0 z-10" onClick={() => setBranchOpen(false)} />
+                  <div className="absolute left-0 top-full z-20 mt-1 w-56 rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+                    {branches.map((b) => (
+                      <button
+                        key={b.id}
+                        onClick={() => { setCurrentBranchId(b.id); setBranchOpen(false); }}
+                        className={`flex w-full items-center gap-2 px-3 py-2.5 text-sm transition ${
+                          b.id === currentBranch?.id
+                            ? 'bg-emerald-50 text-emerald-700 font-medium'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Store size={14} />
+                        {b.name}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+            {/* Active cash box label */}
             {hasPermission('sales') && (
               activeBoxName ? (
-                <span className="hidden items-center gap-1.5 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-bold uppercase tracking-wide text-white shadow-sm md:inline-flex">
+                <span className="hidden items-center gap-1.5 rounded-md bg-emerald-600 px-2.5 py-1.5 text-xs font-bold uppercase tracking-wide text-white shadow-sm sm:inline-flex">
                   <Wallet size={14} /> {isMobile ? activeBoxName : `CAJA: ${activeBoxName}`}
                 </span>
               ) : (
-                <span className="hidden items-center gap-1.5 rounded-md bg-amber-50 px-2.5 py-1 text-xs font-semibold uppercase tracking-wide text-amber-700 md:inline-flex">
+                <span className="hidden items-center gap-1.5 rounded-md bg-amber-50 px-2.5 py-1.5 text-xs font-semibold uppercase tracking-wide text-amber-700 sm:inline-flex">
                   <Wallet size={14} /> Sin caja
                 </span>
               )
             )}
           </div>
 
-          <div className="flex flex-shrink-0 items-center gap-1 sm:gap-2">
+          <div className="flex flex-shrink-0 items-center gap-2">
             <button
               onClick={() => setOpenChat(true)}
               title="Mensajes"
               aria-label="Mensajes"
-              className="relative flex-shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 transition hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-700 sm:p-2"
+              className="relative rounded-lg border border-slate-200 bg-slate-50 p-2 text-slate-600 transition hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-700"
             >
-              <MessageCircle size={16} />
+              <MessageCircle size={17} />
               {unreadCount > 0 && (
                 <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-500 px-1 text-[10px] font-bold text-white">
                   {unreadCount > 9 ? '9+' : unreadCount}
@@ -247,50 +281,51 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
               title="Actualizar aplicación"
               aria-label="Actualizar aplicación"
               disabled={refreshing}
-              className="flex-shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-wait disabled:opacity-70 sm:p-2"
+              className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-slate-600 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-wait disabled:opacity-70"
             >
-              <RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />
+              <RefreshCw size={17} className={refreshing ? 'animate-spin' : ''} />
             </button>
             {active === 'pos' && (
               <button
                 onClick={toggleFullscreen}
                 title={isFullscreen ? 'Salir de pantalla completa (Esc)' : 'Mostrar punto de venta en pantalla completa'}
                 aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Mostrar punto de venta en pantalla completa'}
-                className="flex-shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 sm:p-2"
+                className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-slate-600 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
               >
-                {isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
+                {isFullscreen ? <Minimize size={17} /> : <Maximize size={17} />}
               </button>
             )}
-            <div className="flex flex-shrink-0 items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+            {/* Device mode toggle */}
+            <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
               <button
                 onClick={() => setMode('mobile')}
                 title="Modo tableta/móvil"
                 aria-label="Modo tableta/móvil"
-                className={`rounded-md p-1 transition sm:p-1.5 ${
+                className={`rounded-md p-1.5 transition ${
                   mode === 'mobile' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-100'
                 }`}
               >
-                <Smartphone size={15} />
+                <Smartphone size={16} />
               </button>
               <button
                 onClick={() => setMode('desktop')}
                 title="Modo PC horizontal"
                 aria-label="Modo PC horizontal"
-                className={`rounded-md p-1 transition sm:p-1.5 ${
+                className={`rounded-md p-1.5 transition ${
                   mode === 'desktop' || (mode === 'auto' && !isMobile) ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-100'
                 }`}
               >
-                <Monitor size={15} />
+                <Monitor size={16} />
               </button>
               <button
                 onClick={() => setMode('vertical')}
                 title="Modo PC vertical: publicidad abajo"
                 aria-label="Modo PC vertical: publicidad abajo"
-                className={`hidden rounded-md p-1 transition sm:block sm:p-1.5 ${
+                className={`rounded-md p-1.5 transition ${
                   mode === 'vertical' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-100'
                 }`}
               >
-                <Monitor size={15} className="rotate-90" />
+                <Monitor size={16} className="rotate-90" />
               </button>
             </div>
             <div className="hidden border-l border-slate-200 pl-3 text-right md:block">
@@ -301,75 +336,19 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
               <div className="text-sm font-medium text-slate-700">{profile?.full_name}</div>
               <div className="text-xs text-slate-400">{profile?.position ?? profile?.role?.name ?? '—'}</div>
             </div>
-            <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-semibold text-emerald-700 sm:h-9 sm:w-9 sm:text-sm">
+            <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-emerald-100 text-sm font-semibold text-emerald-700">
               {initials}
             </div>
             <button
               onClick={() => signOut()}
               title="Cerrar sesión"
               aria-label="Cerrar sesión"
-              className="flex-shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 sm:p-2"
+              className="flex-shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-2 text-slate-600 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600"
             >
-              <LogOut size={16} />
+              <LogOut size={18} />
             </button>
           </div>
         </header>
-
-        {/* FILA 2: MICRO-TIRA DE SUCURSAL Y CAJA (MITAD DE ALTO/ANCHO) */}
-        <div className="flex h-[18px] shrink-0 items-center justify-between gap-1.5 border-b border-slate-200/80 bg-slate-100 px-2 text-[9px] leading-none">
-          <div className="relative flex min-w-0 items-center">
-            <button
-              type="button"
-              onClick={() => canSwitchBranch && !hasOpenTurn && setBranchOpen((o) => !o)}
-              disabled={!canSwitchBranch || hasOpenTurn}
-              title={hasOpenTurn ? 'Cierra tu turno (corte de caja) para cambiar de sucursal' : currentBranch?.name}
-              className="inline-flex max-w-[165px] sm:max-w-[260px] items-center gap-0.5 rounded bg-white/90 px-1 py-[1px] text-[9px] leading-none text-slate-700 transition disabled:cursor-not-allowed disabled:opacity-85 hover:bg-white"
-            >
-              <Store size={9} className="flex-shrink-0 text-emerald-600" />
-              <span className="truncate font-semibold text-slate-700">
-                {currentBranch?.name ?? 'Sucursal'}
-              </span>
-              {canSwitchBranch && !hasOpenTurn && (
-                <ChevronDown size={9} className="flex-shrink-0 text-slate-400" />
-              )}
-            </button>
-
-            {canSwitchBranch && !hasOpenTurn && branchOpen && (
-              <>
-                <div className="fixed inset-0 z-10" onClick={() => setBranchOpen(false)} />
-                <div className="absolute left-0 top-full z-20 mt-1 w-60 max-w-[85vw] rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
-                  {branches.map((b) => (
-                    <button
-                      key={b.id}
-                      onClick={() => { setCurrentBranchId(b.id); setBranchOpen(false); }}
-                      className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] transition ${
-                        b.id === currentBranch?.id
-                          ? 'bg-emerald-50 font-semibold text-emerald-700'
-                          : 'text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      <Store size={12} className="flex-shrink-0" />
-                      <span className="truncate">{b.name}</span>
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
-
-          {hasPermission('sales') && (
-            <span
-              className={`flex-shrink-0 rounded px-1 py-[1px] text-[8px] font-bold uppercase tracking-tight leading-none ${
-                activeBoxName
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : 'bg-amber-100 text-amber-800'
-              }`}
-            >
-              {activeBoxName ? activeBoxName : 'Sin caja'}
-            </span>
-          )}
-        </div>
-
         {fullscreenError && active === 'pos' && (
           <div className="flex items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800">
             <span>{fullscreenError}</span>
@@ -377,7 +356,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
           </div>
         )}
 
-        <main className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain">{children}</main>
+        <main className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain">{children}</main>
       </div>
     </div>
   );
