@@ -42,20 +42,27 @@ const openAndPrintTicket = (data: TicketData, popupRef: { current: Window | null
   let captured: Window | null = null;
   window.open = function (...args: Parameters<typeof window.open>) {
     const win = origOpen.apply(window, args);
-    if (win) captured = win;
+    if (win) {
+      captured = win;
+      popupRef.current = win;
+    }
     return win;
   };
-  try {
-    void printTicket(data);
-  } finally {
+  void Promise.resolve(printTicket(data)).finally(() => {
     window.open = origOpen;
-  }
-  if (captured) {
-    popupRef.current = captured;
+    const win = captured ?? popupRef.current;
+    if (win) {
+      popupRef.current = win;
+      try {
+        win.addEventListener('afterprint', () => {
+          try { win.close(); } catch {}
+        });
+      } catch {}
+    }
     window.setTimeout(() => {
       try { window.focus(); } catch {}
-    }, 150);
-  }
+    }, 200);
+  });
 };
 
 const playScanBeep = () => {
@@ -246,8 +253,10 @@ export default function POSPage() {
   }, [subMenu.loadingTurn, activeRegister, saleStartedAt, subMenu.welcomeOpen]);
 
   const closeSaleCompletedAndFocus = useCallback(() => {
-    if (ticketPopupRef.current && !ticketPopupRef.current.closed) {
-      try { ticketPopupRef.current.close(); } catch {}
+    const win = ticketPopupRef.current;
+    if (win && !win.closed) {
+      try { win.location.href = 'about:blank'; } catch {}
+      try { win.close(); } catch {}
     }
     ticketPopupRef.current = null;
     setLastSale(null);
