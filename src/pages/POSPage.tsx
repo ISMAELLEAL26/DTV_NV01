@@ -126,6 +126,7 @@ export default function POSPage() {
   const [rechargeConfirmation, setRechargeConfirmation] = useState<{ result: RechargeResult; reason: string } | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const menuBtnContainerRef = useRef<HTMLDivElement | null>(null);
   const scanTimerRef = useRef<number | null>(null);
   const lastScanRef = useRef<{ code: string; time: number } | null>(null);
   const [bulkProduct, setBulkProduct] = useState<Product | null>(null);
@@ -1048,7 +1049,9 @@ export default function POSPage() {
         <div className="flex items-center gap-2">
           <button type="button" onClick={startNewSale} className="flex items-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700"><Plus size={16} /> Nueva venta <span className="hidden sm:inline">ESC</span></button>
           {subMenu.priceButton}
-          {subMenu.menuButton}
+          <div ref={menuBtnContainerRef} className="inline-flex">
+            {subMenu.menuButton}
+          </div>
         </div>
       </div>
 
@@ -1075,9 +1078,16 @@ export default function POSPage() {
                 </span>
               </span>
             </button>
-            <div className="flex-shrink-0 [&_button]:rounded-lg [&_button]:bg-emerald-600 [&_button]:px-3 [&_button]:py-2 [&_button]:text-xs [&_button]:font-bold [&_button]:text-white [&_button]:shadow-sm [&_button]:hover:bg-emerald-700">
-              {subMenu.menuButton}
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const btn = menuBtnContainerRef.current?.querySelector('button');
+                btn?.click();
+              }}
+              className="flex-shrink-0 rounded-lg bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 active:scale-[0.99]"
+            >
+              Menú
+            </button>
           </div>
 
           <div className="relative">
