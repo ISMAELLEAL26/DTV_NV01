@@ -1035,7 +1035,7 @@ export default function POSPage() {
   );
 
   return (
-    <div className="pos-layout flex h-dvh flex-col overflow-hidden lg:h-full">
+    <div className="pos-layout flex h-full min-h-0 flex-col overflow-hidden">
       <div ref={realMenuBtnRef} className="hidden" aria-hidden="true">
         {subMenu.menuButton}
       </div>
@@ -1044,19 +1044,20 @@ export default function POSPage() {
       {/* Left: Sale */}
       <div className="pos-sale-panel relative flex h-full min-h-0 w-full flex-col justify-between overflow-hidden border-r border-slate-200 bg-white lg:w-1/2">
 
-        <div className="shrink-0 border-b border-slate-200 px-2 py-1">
-          <div className="mb-1 flex items-center gap-1 rounded-md border border-blue-100 bg-blue-50/60 px-1 py-0.5">
+        <div className="shrink-0 border-b border-slate-200 px-1.5 py-1">
+          <div className="mb-1 flex items-center gap-1">
             <button
               type="button"
               onClick={() => { setCustomerSearch(''); setCustomerSearchOpen(true); }}
-              className="flex min-w-0 flex-1 items-center gap-1 rounded bg-white px-1.5 py-0.5 text-left leading-tight transition hover:bg-emerald-50"
+              style={{ height: '22px', minHeight: '22px' }}
+              className="flex min-w-0 flex-1 items-center gap-1 rounded border border-slate-200 bg-white px-1.5 text-left leading-none transition hover:bg-emerald-50"
             >
-              <UserPlus size={11} className="flex-shrink-0 text-emerald-600" />
-              <span className="flex min-w-0 flex-1 items-center gap-1 truncate leading-tight">
-                <span className="text-[9px] font-semibold uppercase tracking-wide text-slate-400">Cliente:</span>
+              <UserPlus size={10} className="flex-shrink-0 text-emerald-600" />
+              <span className="flex min-w-0 flex-1 items-center gap-1 truncate leading-none">
+                <span className="text-[9px] font-semibold uppercase text-slate-400">Cliente:</span>
                 <span className="truncate text-[10px] font-semibold text-slate-800">{selectedCustomer?.name ?? 'Público en General'}</span>
                 {selectedCustomer && Number(selectedCustomer.saldo_monedero) > 0 && (
-                  <span className="flex-shrink-0 rounded-full bg-emerald-100 px-1 py-0.2 text-[8px] font-bold text-emerald-700">{formatCurrency(selectedCustomer.saldo_monedero, currencySymbol)}</span>
+                  <span className="flex-shrink-0 rounded-full bg-emerald-100 px-1 text-[8px] font-bold text-emerald-700">{formatCurrency(selectedCustomer.saldo_monedero, currencySymbol)}</span>
                 )}
               </span>
               <span className="flex-shrink-0 text-[9px] font-semibold text-blue-600">Cambiar</span>
@@ -1072,7 +1073,8 @@ export default function POSPage() {
                 const btn = realMenuBtnRef.current?.querySelector('button');
                 if (btn) btn.click();
               }}
-              className="flex-shrink-0 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-bold leading-tight text-white transition hover:bg-emerald-700 active:scale-[0.99]"
+              style={{ height: '22px', minHeight: '22px' }}
+              className="flex flex-shrink-0 items-center justify-center rounded bg-emerald-600 px-2 text-[10px] font-bold leading-none text-white transition hover:bg-emerald-700 active:scale-[0.99]"
             >
               Menú
             </button>
@@ -1245,25 +1247,24 @@ export default function POSPage() {
         </div>
 
         {/* Cobrar button anchored at bottom */}
-        <div className="shrink-0 border-t border-slate-200 bg-white px-2.5 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
+        <div className="sticky bottom-0 z-20 shrink-0 border-t border-slate-200 bg-white px-2 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
           {activeRegister ? (
-            <Button
-              className="w-full"
-              size="lg"
+            <button
+              type="button"
               disabled={cart.length === 0}
               onClick={() => setCheckoutOpen(true)}
+              className="flex w-full items-center justify-center rounded-md bg-emerald-600 px-3 py-2 text-xs font-bold leading-none text-white shadow-xs transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
             >
               Cobrar · {formatCurrency(total, currencySymbol)}
-            </Button>
+            </button>
           ) : (
-            <Button
-              className="w-full"
-              size="lg"
-              variant="secondary"
+            <button
+              type="button"
               disabled
+              className="flex w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-md bg-slate-100 px-3 py-2 text-xs font-semibold leading-none text-slate-400"
             >
-              <Lock size={16} /> Abre un turno para vender
-            </Button>
+              <Lock size={13} /> Abre un turno para vender
+            </button>
           )}
         </div>
       </div>
