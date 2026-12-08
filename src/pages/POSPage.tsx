@@ -34,6 +34,30 @@ interface CartItem extends SaleItem {
   barcode: string | null;
 }
 
+const openAndPrintTicket = (data: TicketData, popupRef: { current: Window | null }) => {
+  if (popupRef.current && !popupRef.current.closed) {
+    try { popupRef.current.close(); } catch {}
+  }
+  const origOpen = window.open;
+  let captured: Window | null = null;
+  window.open = function (...args: Parameters<typeof window.open>) {
+    const win = origOpen.apply(window, args);
+    if (win) captured = win;
+    return win;
+  };
+  try {
+    void printTicket(data);
+  } finally {
+    window.open = origOpen;
+  }
+  if (captured) {
+    popupRef.current = captured;
+    window.setTimeout(() => {
+      try { window.focus(); } catch {}
+    }, 150);
+  }
+};
+
 const playScanBeep = () => {
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -177,6 +201,7 @@ export default function POSPage() {
   const [rechargeConfirmation, setRechargeConfirmation] = useState<{ result: RechargeResult; reason: string } | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const ticketPopupRef = useRef<Window | null>(null);
   const realMenuBtnRef = useRef<HTMLDivElement | null>(null);
   const scanTimerRef = useRef<number | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -220,13 +245,37 @@ export default function POSPage() {
     }
   }, [subMenu.loadingTurn, activeRegister, saleStartedAt, subMenu.welcomeOpen]);
 
+  const closeSaleCompletedAndFocus = useCallback(() => {
+    if (ticketPopupRef.current && !ticketPopupRef.current.closed) {
+      try { ticketPopupRef.current.close(); } catch {}
+    }
+    ticketPopupRef.current = null;
+    setLastSale(null);
+    setSendStatus(null);
+    window.setTimeout(() => {
+      try { window.focus(); } catch {}
+      searchInputRef.current?.focus();
+    }, 60);
+  }, []);
+
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !checkoutOpen && !lastSale) {
         startNewSale();
         return;
       }
-      if (event.key !== 'Enter' || lastSale) return;
+      if (event.key !== 'Enter') return;
+      if (lastSale) {
+        const target = event.target as HTMLElement | null;
+        const tagName = target?.tagName?.toUpperCase() ?? '';
+        const isSendField = tagName === 'INPUT' || tagName === 'TEXTAREA';
+        if (!isSendField) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeSaleCompletedAndFocus();
+        }
+        return;
+      }
       const target = event.target as HTMLElement | null;
       const tagName = target?.tagName?.toUpperCase() ?? '';
       const isFormField =
@@ -264,7 +313,7 @@ export default function POSPage() {
     };
     window.addEventListener('keydown', handleShortcut, true);
     return () => window.removeEventListener('keydown', handleShortcut, true);
-  }, [checkoutOpen, lastSale, processing, walletPinSending, saleStartedAt, cart.length, activeRegister, search]);
+  }, [checkoutOpen, lastSale, processing, walletPinSending, saleStartedAt, cart.length, activeRegister, search, closeSaleCompletedAndFocus]);
 
   useEffect(() => {
     if (!checkoutOpen) return;
@@ -876,10 +925,10 @@ export default function POSPage() {
     if (success) {
       const ticketData: TicketData = { branch: currentBranch, logoUrl: PROGRAM_LOGO, ticketWidth, storeName: currentBranch.name, folio, createdAt: new Date().toLocaleString('es-MX'), customerName: selectedCustomer?.name ?? 'Público en General', items: [{ product_name: `Recarga ${pendingRecharge.company}`, sku: pendingRecharge.phone, barcode: null, quantity: 1, unit_price: amount, line_total: amount }], subtotal: amount, tax: 0, discount: 0, total: amount, paymentMethod, amountReceived: received, change, currencySymbol, sellerName: profile?.full_name ?? 'Vendedor', paymentDetails };
       setLastSale(ticketData);
-      void printTicket({
+      openAndPrintTicket({
         ...ticketData,
         footerText: `${ticketData.footerText ? `${ticketData.footerText}\n\n` : ''}GRACIAS POR SU COMPRA\n\n              .-.\n`,
-      });
+      }, ticketPopupRef);
       setQrUrl('');
       generateQrDataUrl(buildTicketText(ticketData)).then((url) => setQrUrl(url));
     }
@@ -1185,10 +1234,10 @@ export default function POSPage() {
     };
 
     // Dispara la impresión de inmediato al confirmar y mantiene abierta la pestaña de Venta completada
-    void printTicket({
+    openAndPrintTicket({
       ...ticketData,
       footerText: `${ticketData.footerText ? `${ticketData.footerText}\n\n` : ''}GRACIAS POR SU COMPRA\n\n              .-.\n`,
-    });
+    }, ticketPopupRef);
     setLastSale(ticketData);
     setSaleElapsed(0);
     setSaleStartedAt(Date.now());
@@ -1962,7 +2011,7 @@ export default function POSPage() {
       </Modal>
 
       {/* Success */}
-      <Modal open={!!lastSale} onClose={() => setLastSale(null)} title="Venta completada" size="sm">
+      <Modal open={!!lastSale} onClose={closeSaleCompletedAndFocus} title="Venta completada" size="sm">
         <div className="flex flex-col items-center text-center py-4">
           <CheckCircle2 size={56} className="mb-3 text-emerald-500" />
           <div className="text-sm text-slate-500">Folio</div>
@@ -2040,7 +2089,7 @@ export default function POSPage() {
               <div className="mt-2 text-xs text-slate-400">Folio: {lastSale?.folio}</div>
             </div>
           )}
-          <div className="mt-4 grid grid-cols-2 gap-2"><Button variant="secondary" onClick={() => setLastSale(null)}>Listo</Button><Button onClick={() => lastSale && void printTicket(lastSale)}>Imprimir ticket</Button></div>
+          <div className="mt-4 grid grid-cols-2 gap-2"><Button variant="secondary" onClick={closeSaleCompletedAndFocus}>Listo</Button><Button onClick={() => lastSale && openAndPrintTicket(lastSale, ticketPopupRef)}>Imprimir ticket</Button></div>
 
           {/* Send options */}
           <div className="mt-5 w-full space-y-3 rounded-lg border border-slate-200 p-4 text-left">
