@@ -126,7 +126,7 @@ export default function POSPage() {
   const [rechargeConfirmation, setRechargeConfirmation] = useState<{ result: RechargeResult; reason: string } | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const menuBtnContainerRef = useRef<HTMLDivElement | null>(null);
+  const realMenuBtnRef = useRef<HTMLDivElement | null>(null);
   const scanTimerRef = useRef<number | null>(null);
   const lastScanRef = useRef<{ code: string; time: number } | null>(null);
   const [bulkProduct, setBulkProduct] = useState<Product | null>(null);
@@ -1036,29 +1036,13 @@ export default function POSPage() {
 
   return (
     <div className="pos-layout flex h-full flex-col">
-      {/* Top bar: always accessible buttons */}
-      <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          {activeRegister ? (
-            <span className="rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">Turno: {activeRegister.folio}</span>
-          ) : (
-            <span className="rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">Sin turno abierto</span>
-          )}
-          {saleStartedAt && <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-mono text-xs font-bold text-emerald-700">Venta {formatSaleElapsed(saleElapsed)}</span>}
-        </div>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={startNewSale} className="flex items-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700"><Plus size={16} /> Nueva venta <span className="hidden sm:inline">ESC</span></button>
-          {subMenu.priceButton}
-          <div ref={menuBtnContainerRef} className="inline-flex">
-            {subMenu.menuButton}
-          </div>
-        </div>
+      <div ref={realMenuBtnRef} className="hidden" aria-hidden="true">
+        {subMenu.menuButton}
       </div>
 
       <div className={`flex flex-1 overflow-hidden ${mode === 'vertical' ? 'pos-layout-vertical' : 'lg:flex-row'}`}>
       {/* Left: Sale */}
       <div className="pos-sale-panel relative flex w-full flex-col border-r border-slate-200 bg-white lg:w-1/2">
-        <ExtensionBridgeTest onChargeRequest={beginRechargeCharge} executeRecharge={executeRecharge} onRechargeResult={handleRechargeResult} />
 
         <div className="border-b border-slate-200 p-4">
           <div className="mb-3 flex items-center gap-2 rounded-xl border border-blue-100 bg-blue-50/60 px-3 py-2">
@@ -1081,8 +1065,7 @@ export default function POSPage() {
             <button
               type="button"
               onClick={() => {
-                const btn = menuBtnContainerRef.current?.querySelector('button');
-                btn?.click();
+                realMenuBtnRef.current?.querySelector('button')?.click();
               }}
               className="flex-shrink-0 rounded-lg bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 active:scale-[0.99]"
             >
@@ -1256,25 +1239,11 @@ export default function POSPage() {
           )}
         </div>
 
-        {/* Totals */}
-        <div className="border-t border-slate-200 bg-slate-50 p-4">
-          <div className="space-y-1.5 text-sm">
-            <div className="flex justify-between text-slate-600">
-              <span>Subtotal</span>
-              <span className="font-medium">{formatCurrency(subtotal, currencySymbol)}</span>
-            </div>
-            <div className="flex justify-between text-slate-600">
-              <span>Descuento</span>
-              <span className="font-medium">{formatCurrency(discountVal, currencySymbol)}</span>
-            </div>
-            <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-bold text-slate-800">
-              <span>Total</span>
-              <span className="text-emerald-600">{formatCurrency(total, currencySymbol)}</span>
-            </div>
-          </div>
+        {/* Cobrar button anchored at bottom */}
+        <div className="border-t border-slate-200 bg-white px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
           {activeRegister ? (
             <Button
-              className="mt-3 w-full"
+              className="w-full"
               size="lg"
               disabled={cart.length === 0}
               onClick={() => setCheckoutOpen(true)}
@@ -1283,7 +1252,7 @@ export default function POSPage() {
             </Button>
           ) : (
             <Button
-              className="mt-3 w-full"
+              className="w-full"
               size="lg"
               variant="secondary"
               disabled
