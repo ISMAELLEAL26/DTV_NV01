@@ -10,6 +10,7 @@ import {
   ScanBarcode,
   Search,
   UserCheck,
+  MoreVertical,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 
@@ -26,7 +27,21 @@ interface CustomerOption {
   phone?: string | null;
 }
 
-export default function POSPage() {
+interface POSPageProps {
+  onNavigate?: (module: string) => void;
+  onOpenCashCut?: () => void;
+  onOpenRecharges?: () => void;
+  onOpenCashMovements?: () => void;
+  onOpenSalesHistory?: () => void;
+}
+
+export default function POSPage({
+  onNavigate,
+  onOpenCashCut,
+  onOpenRecharges,
+  onOpenCashMovements,
+  onOpenSalesHistory,
+}: POSPageProps) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [cart] = useState<CartItem[]>([]);
@@ -68,20 +83,47 @@ export default function POSPage() {
     };
   }, [isCustomerModalOpen, customerSearch]);
 
+  const emitPosAction = (action: 'recharges' | 'cash-cut' | 'cash-movements' | 'sales-history') => {
+    window.dispatchEvent(new CustomEvent('pos-menu-action', { detail: { action } }));
+  };
+
   const handleOpenRecargas = () => {
     setIsMenuOpen(false);
+    if (onOpenRecharges) {
+      onOpenRecharges();
+      return;
+    }
+    emitPosAction('recharges');
   };
 
   const handleOpenCorte = () => {
     setIsMenuOpen(false);
+    if (onOpenCashCut) {
+      onOpenCashCut();
+      return;
+    }
+    onNavigate?.('cash');
+    emitPosAction('cash-cut');
   };
 
   const handleOpenMovimientos = () => {
     setIsMenuOpen(false);
+    if (onOpenCashMovements) {
+      onOpenCashMovements();
+      return;
+    }
+    onNavigate?.('cash');
+    emitPosAction('cash-movements');
   };
 
   const handleOpenHistorial = () => {
     setIsMenuOpen(false);
+    if (onOpenSalesHistory) {
+      onOpenSalesHistory();
+      return;
+    }
+    onNavigate?.('reports');
+    emitPosAction('sales-history');
   };
 
   const handleCheckout = () => {};
@@ -147,6 +189,15 @@ export default function POSPage() {
               <ShoppingCart className="w-3.5 h-3.5 text-slate-700" />
               <span>Carrito ({cart.length})</span>
             </div>
+            <button
+              type="button"
+              onClick={() => setIsMenuOpen(true)}
+              className="p-0.5 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded transition"
+              title="Menú de Corte de Caja, Recargas y Movimientos"
+              aria-label="Abrir menú de Corte y Caja"
+            >
+              <MoreVertical className="w-3.5 h-3.5" />
+            </button>
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center text-center py-4">
