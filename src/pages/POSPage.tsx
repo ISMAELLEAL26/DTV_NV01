@@ -238,6 +238,16 @@ export default function POSPage() {
         if (checkoutOpen && tagName === 'INPUT' && (target as HTMLInputElement)?.id !== 'pos-amount-received') {
           event.preventDefault();
           if (!processing && !walletPinSending) void attemptSale();
+        } else if (
+          !checkoutOpen &&
+          activeRegister &&
+          cart.length > 0 &&
+          (target as HTMLInputElement)?.id === 'pos-search-input' &&
+          search.trim() === ''
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          setCheckoutOpen(true);
         }
         return;
       }
@@ -250,11 +260,11 @@ export default function POSPage() {
         startNewSale();
         return;
       }
-      if (cart.length > 0) setCheckoutOpen(true);
+      if (cart.length > 0 && activeRegister) setCheckoutOpen(true);
     };
-    window.addEventListener('keydown', handleShortcut);
-    return () => window.removeEventListener('keydown', handleShortcut);
-  }, [checkoutOpen, lastSale, processing, saleStartedAt, cart.length]);
+    window.addEventListener('keydown', handleShortcut, true);
+    return () => window.removeEventListener('keydown', handleShortcut, true);
+  }, [checkoutOpen, lastSale, processing, walletPinSending, saleStartedAt, cart.length, activeRegister, search]);
 
   useEffect(() => {
     if (!checkoutOpen) return;
@@ -1304,6 +1314,7 @@ export default function POSPage() {
           <div className="relative">
             <ScanLine size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-blue-600" />
             <input
+              id="pos-search-input"
               ref={searchInputRef}
               type="text"
               value={search}
