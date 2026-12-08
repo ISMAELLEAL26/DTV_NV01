@@ -39,18 +39,46 @@ const playScanBeep = () => {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(2650, ctx.currentTime);
-    gain.gain.setValueAtTime(0.001, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.22, ctx.currentTime + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.095);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + 0.1);
-    osc.onended = () => {
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-12, ctx.currentTime);
+    compressor.knee.setValueAtTime(6, ctx.currentTime);
+    compressor.ratio.setValueAtTime(6, ctx.currentTime);
+    compressor.attack.setValueAtTime(0.002, ctx.currentTime);
+    compressor.release.setValueAtTime(0.05, ctx.currentTime);
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(0.001, ctx.currentTime);
+    masterGain.gain.exponentialRampToValueAtTime(0.95, ctx.currentTime + 0.005);
+    masterGain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.105);
+
+    const oscMain = ctx.createOscillator();
+    oscMain.type = 'square';
+    oscMain.frequency.setValueAtTime(2450, ctx.currentTime);
+
+    const oscHarmonic = ctx.createOscillator();
+    oscHarmonic.type = 'sawtooth';
+    oscHarmonic.frequency.setValueAtTime(3680, ctx.currentTime);
+
+    const harmonicGain = ctx.createGain();
+    harmonicGain.gain.setValueAtTime(0.45, ctx.currentTime);
+
+    oscMain.connect(masterGain);
+    oscHarmonic.connect(harmonicGain);
+    harmonicGain.connect(masterGain);
+
+    masterGain.connect(compressor);
+    compressor.connect(ctx.destination);
+
+    oscMain.start(ctx.currentTime);
+    oscHarmonic.start(ctx.currentTime);
+    oscMain.stop(ctx.currentTime + 0.11);
+    oscHarmonic.stop(ctx.currentTime + 0.11);
+
+    oscMain.onended = () => {
       void ctx.close().catch(() => {});
     };
   } catch {
