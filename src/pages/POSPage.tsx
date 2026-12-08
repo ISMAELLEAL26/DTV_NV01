@@ -15,9 +15,6 @@ import {
   UserPlus,
   ScanBarcode,
   MapPin,
-  Banknote,
-  CreditCard,
-  ArrowLeftRight,
 } from 'lucide-react';
 
 interface CartItem {
@@ -27,51 +24,37 @@ interface CartItem {
   qty: number;
 }
 
-export const PAYMENT_METHODS = [
-  { value: 'efectivo', label: 'Efectivo', icon: Banknote },
-  { value: 'tarjeta', label: 'Tarjeta', icon: CreditCard },
-  { value: 'transferencia', label: 'Transferencia', icon: ArrowLeftRight },
-];
-
 export default function POSPage() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'mobile' | 'desktop'>('mobile');
   const [searchTerm, setSearchTerm] = useState('');
   const [cart] = useState<CartItem[]>([]);
-  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('efectivo');
 
   const branchName = '280 - TIENDA COL. EMILIANO ZAPATA';
   const total = cart.reduce((acc, item) => acc + item.price * item.qty, 0);
 
   const handleOpenRecargas = () => {
     setIsMenuOpen(false);
-    console.log('Abrir módulo de Recargas');
   };
 
   const handleOpenCorte = () => {
     setIsMenuOpen(false);
-    console.log('Abrir módulo de Corte de Caja');
   };
 
   const handleOpenMovimientos = () => {
     setIsMenuOpen(false);
-    console.log('Abrir Entradas y Salidas');
   };
 
   const handleOpenHistorial = () => {
     setIsMenuOpen(false);
-    console.log('Abrir Historial de Ventas');
   };
 
-  const handleCheckout = () => {
-    console.log('Cobrar total:', total, 'Método:', selectedPaymentMethod);
-  };
+  const handleCheckout = () => {};
 
   return (
     <div className="min-h-[100dvh] h-[100dvh] w-full flex flex-col bg-slate-100 overflow-hidden select-none">
-      {/* 1. BARRA SUPERIOR COMPACTA (SIN TEXTO DE SUCURSAL ENCIMADO) */}
+      {/* UNA SOLA BARRA SUPERIOR COMPACTA */}
       <header className="shrink-0 w-full bg-white border-b border-slate-200 px-2 py-1.5 flex items-center justify-between gap-1 z-30">
-        {/* Izquierda: Menú hamburguesa + Logo */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
@@ -89,7 +72,6 @@ export default function POSPage() {
           />
         </div>
 
-        {/* Derecha: Acciones compactas, selector de vista, avatar y salir */}
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
@@ -122,7 +104,6 @@ export default function POSPage() {
             <Maximize className="w-4 h-4" />
           </button>
 
-          {/* Selector compacto Móvil / Escritorio */}
           <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
             <button
               type="button"
@@ -150,12 +131,10 @@ export default function POSPage() {
             </button>
           </div>
 
-          {/* Iniciales usuario */}
           <div className="w-7 h-7 rounded-full bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center shrink-0">
             IL
           </div>
 
-          {/* Botón salir */}
           <button
             type="button"
             className="p-1.5 text-slate-600 hover:bg-slate-100 border border-slate-200 rounded-lg transition"
@@ -166,7 +145,7 @@ export default function POSPage() {
         </div>
       </header>
 
-      {/* FRANJA APARTE Y PEQUEÑA PARA LA SUCURSAL */}
+      {/* FRANJA PEQUEÑA Y APARTE PARA LA SUCURSAL */}
       <div className="shrink-0 w-full bg-slate-50 border-b border-slate-200 px-3 py-1 flex items-center justify-between gap-2 text-[11px] text-slate-600">
         <div className="flex items-center gap-1 min-w-0">
           <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -177,13 +156,12 @@ export default function POSPage() {
         <span className="text-emerald-600 font-semibold shrink-0">● Activa</span>
       </div>
 
-      {/* 2. ÁREA CENTRAL (CLIENTE + BUSCADOR + CARRITO) */}
+      {/* ÁREA CENTRAL: CLIENTE, BUSCADOR Y CARRITO */}
       <main
         className={`flex-1 w-full min-h-0 flex flex-col gap-2 px-3 pt-2 pb-2 overflow-hidden ${
           viewMode === 'desktop' ? 'max-w-6xl mx-auto' : 'w-full'
         }`}
       >
-        {/* Cliente */}
         <div className="shrink-0 bg-white border border-blue-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <UserPlus className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -202,7 +180,6 @@ export default function POSPage() {
           </button>
         </div>
 
-        {/* Buscador / Escáner */}
         <div className="shrink-0 flex items-center gap-1.5 bg-white border-2 border-blue-500 rounded-xl pl-3 pr-1.5 py-1.5">
           <ScanBarcode className="w-4 h-4 text-blue-600 shrink-0" />
           <input
@@ -221,7 +198,6 @@ export default function POSPage() {
           </button>
         </div>
 
-        {/* Carrito con scroll interno */}
         <section className="flex-1 min-h-0 bg-white border border-slate-200 rounded-xl p-3 flex flex-col overflow-hidden">
           <div className="shrink-0 flex items-center justify-between pb-2 border-b border-slate-100">
             <div className="flex items-center gap-1.5 text-sm font-bold text-slate-800">
@@ -259,30 +235,8 @@ export default function POSPage() {
         </section>
       </main>
 
-      {/* 3. BARRA INFERIOR FIJA CON MÉTODOS DE PAGO Y BOTÓN COBRAR PEGADO ABAJO EN CELULAR */}
-      <footer className="shrink-0 w-full bg-white border-t border-slate-200 px-3 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] z-20 space-y-2">
-        <div className="grid grid-cols-3 gap-1.5">
-          {PAYMENT_METHODS.map((method) => {
-            const IconComponent = method.icon;
-            const active = selectedPaymentMethod === method.value;
-            return (
-              <button
-                key={method.value}
-                type="button"
-                onClick={() => setSelectedPaymentMethod(method.value)}
-                className={`py-1.5 px-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-                  active
-                    ? 'bg-blue-50 border-blue-500 text-blue-700'
-                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                <IconComponent className="w-3.5 h-3.5" />
-                <span>{method.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
+      {/* SOLO BOTÓN COBRAR PEGADO ABAJO EN CELULAR */}
+      <footer className="shrink-0 w-full bg-white border-t border-slate-200 px-3 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] z-20">
         <button
           type="button"
           onClick={handleCheckout}
@@ -294,7 +248,7 @@ export default function POSPage() {
         </button>
       </footer>
 
-      {/* 4. MENÚ LATERAL (INCLUYE RECARGAS Y CORTE DE CAJA) */}
+      {/* MENÚ LATERAL CON RECARGAS Y CORTE */}
       {isMenuOpen && (
         <div className="fixed inset-0 z-50 flex">
           <div
@@ -329,7 +283,6 @@ export default function POSPage() {
                   <span>Punto de Venta</span>
                 </button>
 
-                {/* RECARGAS DENTRO DEL MENÚ */}
                 <button
                   type="button"
                   onClick={handleOpenRecargas}
@@ -339,7 +292,6 @@ export default function POSPage() {
                   <span>Recargas</span>
                 </button>
 
-                {/* SECCIÓN DE CORTE Y CAJA */}
                 <div className="pt-3 mt-2 border-t border-slate-100 space-y-1">
                   <p className="px-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                     Corte y Caja
