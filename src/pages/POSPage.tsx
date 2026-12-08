@@ -1571,50 +1571,69 @@ export default function POSPage() {
       {/* Bulk quantity modal */}
       <Modal open={bulkProduct !== null} onClose={() => setBulkProduct(null)} title="Cantidad a granel" size="md">
         {bulkProduct && (
-          <div className="space-y-4">
-            <div className="flex items-center gap-4 rounded-xl border border-blue-100 bg-blue-50/60 p-4">
-              <div className="flex h-20 w-20 flex-shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white">
-                {bulkProduct.image_url ? <img src={bulkProduct.image_url} alt={bulkProduct.name} className="h-full w-full object-cover" /> : <ImageIcon size={28} className="text-slate-400" />}
+          <div className="space-y-2">
+            <div className="flex items-center gap-2.5 rounded-lg border border-blue-100 bg-blue-50/60 px-2.5 py-2">
+              <div className="flex h-11 w-11 flex-shrink-0 items-center justify-center overflow-hidden rounded bg-white">
+                {bulkProduct.image_url ? <img src={bulkProduct.image_url} alt={bulkProduct.name} className="h-full w-full object-contain" /> : <ImageIcon size={18} className="text-slate-400" />}
               </div>
-              <div className="min-w-0">
-                <div className="text-xs font-semibold uppercase tracking-wide text-blue-700">Venta a granel</div>
-                <div className="truncate text-lg font-bold text-slate-800">{bulkProduct.name}</div>
-                <div className="text-sm text-slate-500">Código: {bulkProduct.barcode ?? bulkProduct.sku ?? 'Sin código'}</div>
-                <div className="mt-1 text-sm font-semibold text-slate-700">Precio por {bulkProduct.unit || 'unidad'}: {formatCurrency(Number(bulkProduct.sale_price), currencySymbol)}</div>
+              <div className="min-w-0 flex-1 leading-tight">
+                <div className="truncate text-sm font-bold text-slate-800">{bulkProduct.name}</div>
+                <div className="text-[11px] text-slate-500">
+                  {bulkProduct.barcode ?? bulkProduct.sku ?? 'Sin código'} · {formatCurrency(Number(bulkProduct.sale_price), currencySymbol)} / {bulkProduct.unit || 'unidad'}
+                </div>
               </div>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-2 gap-2">
               <Field label={`Cantidad (${bulkProduct.unit || 'kg'})`}>
-                <Input type="number" min="0.001" step="0.001" value={bulkQuantity} onChange={(e) => { const value = e.target.value; setBulkQuantity(value); const quantity = Number(value); if (Number.isFinite(quantity)) setBulkAmount((quantity * Number(bulkProduct.sale_price)).toFixed(2)); }} autoFocus />
+                <Input
+                  type="number"
+                  min="0.001"
+                  step="0.001"
+                  value={bulkQuantity}
+                  onChange={(e) => { const value = e.target.value; setBulkQuantity(value); const quantity = Number(value); if (Number.isFinite(quantity)) setBulkAmount((quantity * Number(bulkProduct.sale_price)).toFixed(2)); }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addBulkToCart(); } }}
+                  autoFocus
+                />
               </Field>
               <Field label="Importe total">
-                <Input type="number" min="0.01" step="0.01" value={bulkAmount} onChange={(e) => { const value = e.target.value; setBulkAmount(value); const amount = Number(value); if (Number.isFinite(amount)) setBulkQuantity((amount / Number(bulkProduct.sale_price)).toFixed(3)); }} />
+                <Input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={bulkAmount}
+                  onChange={(e) => { const value = e.target.value; setBulkAmount(value); const amount = Number(value); if (Number.isFinite(amount)) setBulkQuantity((amount / Number(bulkProduct.sale_price)).toFixed(3)); }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addBulkToCart(); } }}
+                />
               </Field>
             </div>
-            <div className="flex items-center justify-between rounded-lg bg-emerald-50 px-4 py-3 text-sm">
-              <span className="text-slate-600">Cantidad a agregar</span>
+            <div className="flex items-center justify-between rounded bg-emerald-50 px-2.5 py-1.5 text-xs">
+              <span className="text-slate-600">A agregar</span>
               <span className="font-bold text-emerald-700">{Number(bulkQuantity || 0).toFixed(3)} {bulkProduct.unit || 'kg'} · {formatCurrency(Number(bulkAmount || 0), currencySymbol)}</span>
             </div>
-            <div className="flex justify-end gap-2"><Button variant="secondary" onClick={() => setBulkProduct(null)}>Cancelar</Button><Button onClick={addBulkToCart}>Aceptar y agregar</Button></div>
+            <div className="flex justify-end gap-2 pt-0.5">
+              <Button variant="secondary" onClick={() => setBulkProduct(null)}>Cancelar</Button>
+              <Button onClick={addBulkToCart}>Aceptar y agregar</Button>
+            </div>
           </div>
         )}
       </Modal>
 
       {/* Checkout modal */}
       <Modal open={checkoutOpen} onClose={() => setCheckoutOpen(false)} title="Cobro de venta" size="md">
-        <div className="space-y-4">
-          <div className="rounded-lg bg-emerald-50 p-4 text-center">
-            <div className="text-sm text-slate-600">Total a pagar</div>
-            <div className="text-3xl font-bold text-emerald-600">{formatCurrency(total, currencySymbol)}</div>
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between rounded-lg bg-emerald-50 px-3.5 py-2">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-600">Total a pagar</span>
+            <span className="text-2xl font-extrabold text-emerald-600">{formatCurrency(total, currencySymbol)}</span>
           </div>
 
           <Field label="Método de pago">
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
               {availablePaymentMethods.map((m) => (
                 <button
                   key={m.value}
+                  type="button"
                   onClick={() => setPaymentMethod(m.value)}
-                  className={`flex items-center justify-center gap-2 rounded-lg border py-2.5 text-sm font-medium transition ${
+                  className={`flex items-center justify-center gap-1.5 rounded-lg border py-1.5 text-xs font-semibold transition ${
                     paymentMethod === m.value
                       ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
                       : 'border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -1761,6 +1780,12 @@ export default function POSPage() {
                 type="number"
                 value={paymentMethod === 'mixto' ? (mixedAmounts.efectivo ?? '') : amountReceived}
                 onChange={(e) => paymentMethod === 'mixto' ? setMixedAmounts((current) => ({ ...current, efectivo: e.target.value })) : setAmountReceived(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !processing && !walletPinSending) {
+                    e.preventDefault();
+                    void attemptSale();
+                  }
+                }}
                 placeholder="0.00"
                 min={0}
                 step="0.01"
