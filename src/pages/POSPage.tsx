@@ -185,7 +185,7 @@ function formatearPesosCorto(monto: number): string {
   const esEntero = Math.abs(num - Math.round(num)) < 0.001;
   const textoNum = esEntero ? String(Math.round(num)) : num.toFixed(2).replace('.', ' punto ');
   const unidad = Math.abs(num - 1) < 0.001 ? 'peso' : 'pesos';
-  return `$${textoNum} ${unidad}`;
+  return `${textoNum} ${unidad}`;
 }
 
 function hablarPos(frase: string, rate = 1.05): void {
@@ -263,7 +263,7 @@ function hablarPagoPos(recibido: number, cambio = 0): void {
 }
 
 function hablarGraciasPos(): void {
-  hablarPos('Gracias por tu venta, vuelva pronto');
+  hablarPos('Gracias por su compra');
 }
 
 export default function POSPage() {
