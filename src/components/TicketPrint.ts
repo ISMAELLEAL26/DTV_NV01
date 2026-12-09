@@ -263,23 +263,25 @@ function buildTicketDocument(data: TicketData): string {
       function doPrint() {
         if (printed) return;
         printed = true;
-        try { window.print(); } catch (e) {}
+        try {
+          if (window.requestAnimationFrame) {
+            window.requestAnimationFrame(function () {
+              try { window.print(); } catch (e) {}
+            });
+          } else {
+            window.print();
+          }
+        } catch (e) {}
       }
-      function ready() {
-        var img = document.querySelector('img.logo');
-        if (img && !img.complete && img.src) {
-          var called = false;
-          function go() { if (called) return; called = true; setTimeout(doPrint, 30); }
-          img.addEventListener('load', go);
-          img.addEventListener('error', function () { img.remove(); go(); });
-          setTimeout(function () { if (!called) { img.remove(); go(); } }, 600);
-        } else {
-          setTimeout(doPrint, 25);
-        }
+      var img = document.querySelector('img.logo');
+      if (img && !img.complete && img.src) {
+        img.addEventListener('load', function () { setTimeout(doPrint, 10); }, { once: true });
+        img.addEventListener('error', function () { try { img.remove(); } catch (e) {} doPrint(); }, { once: true });
+        setTimeout(doPrint, 180);
+      } else {
+        setTimeout(doPrint, 10);
       }
-      if (document.readyState === 'complete' || document.readyState === 'interactive') { ready(); }
-      else { document.addEventListener('DOMContentLoaded', ready); window.addEventListener('load', ready); }
-      setTimeout(doPrint, 700);
+      setTimeout(doPrint, 350);
     })();
   <\/script></body></html>`;
 }
@@ -305,11 +307,11 @@ function printHtmlInHiddenIframe(html: string): Promise<void> {
     const iframe = document.createElement('iframe');
     iframe.setAttribute('aria-hidden', 'true');
     iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '1px';
-    iframe.style.height = '1px';
-    iframe.style.opacity = '0';
+    iframe.style.left = '-10000px';
+    iframe.style.top = '0';
+    iframe.style.width = '220px';
+    iframe.style.height = '400px';
+    iframe.style.opacity = '0.01';
     iframe.style.pointerEvents = 'none';
     iframe.style.border = '0';
     document.body.appendChild(iframe);
