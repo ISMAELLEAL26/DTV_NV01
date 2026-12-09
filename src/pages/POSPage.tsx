@@ -23,7 +23,13 @@ export function hablarPos(frase: string, rate = 1.05): void {
   if (!vozActiva || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
     const synth = window.speechSynthesis;
-    synth.cancel();
+    if (synth.paused) {
+      synth.resume();
+    }
+    // Evita cortar bruscamente en Windows/Chrome si ya está hablando
+    if (synth.speaking) {
+      synth.cancel();
+    }
 
     const utterance = new SpeechSynthesisUtterance(frase);
     utterance.lang = 'es-MX';
@@ -41,11 +47,6 @@ export function hablarPos(frase: string, rate = 1.05): void {
       if (vozEs.lang) utterance.lang = vozEs.lang;
     }
 
-    // Despertar el motor si está pausado y disparar con un pequeño respiro tras cancel()
-    if (synth.paused) {
-      synth.resume();
-    }
-
     window.setTimeout(() => {
       try {
         if (synth.paused) synth.resume();
@@ -53,13 +54,12 @@ export function hablarPos(frase: string, rate = 1.05): void {
       } catch {
         // ignorar
       }
-    }, 25);
+    }, 30);
   } catch {
     // ignorar si el navegador o el equipo no tiene síntesis de voz disponible
   }
 }
 
-// Precarga voces al iniciar para evitar que la primera llamada no encuentre voces listas
 if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
   try {
     window.speechSynthesis.getVoices();
