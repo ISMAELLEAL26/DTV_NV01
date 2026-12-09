@@ -259,23 +259,27 @@ function buildTicketDocument(data: TicketData): string {
     }
   </style></head><body>${bodyContent}<script>
     (function () {
+      var printed = false;
       function doPrint() {
+        if (printed) return;
+        printed = true;
         try { window.print(); } catch (e) {}
       }
       function ready() {
         var img = document.querySelector('img.logo');
         if (img && !img.complete && img.src) {
           var called = false;
-          function go() { if (called) return; called = true; setTimeout(doPrint, 150); }
+          function go() { if (called) return; called = true; setTimeout(doPrint, 30); }
           img.addEventListener('load', go);
           img.addEventListener('error', function () { img.remove(); go(); });
-          setTimeout(function () { if (!called) { img.remove(); go(); } }, 2000);
+          setTimeout(function () { if (!called) { img.remove(); go(); } }, 600);
         } else {
-          setTimeout(doPrint, 150);
+          setTimeout(doPrint, 25);
         }
       }
-      if (document.readyState === 'complete') { ready(); }
-      else { window.addEventListener('load', ready); }
+      if (document.readyState === 'complete' || document.readyState === 'interactive') { ready(); }
+      else { document.addEventListener('DOMContentLoaded', ready); window.addEventListener('load', ready); }
+      setTimeout(doPrint, 700);
     })();
   <\/script></body></html>`;
 }
@@ -324,7 +328,7 @@ function printHtmlInHiddenIframe(html: string): Promise<void> {
           window.focus();
         } catch {}
         resolve();
-      }, 250);
+      }, 80);
     };
 
     const doc = iframe.contentDocument;
@@ -341,7 +345,7 @@ function printHtmlInHiddenIframe(html: string): Promise<void> {
     doc.write(html);
     doc.close();
 
-    window.setTimeout(cleanup, 2500);
+    window.setTimeout(cleanup, 1100);
   });
 }
 
