@@ -259,29 +259,19 @@ function buildTicketDocument(data: TicketData): string {
     }
   </style></head><body>${bodyContent}<script>
     (function () {
-      var printed = false;
-      function doPrint() {
-        if (printed) return;
-        printed = true;
-        try {
-          if (window.requestAnimationFrame) {
-            window.requestAnimationFrame(function () {
-              try { window.print(); } catch (e) {}
-            });
-          } else {
-            window.print();
-          }
-        } catch (e) {}
+      var done = false;
+      function trigger() {
+        if (done) return;
+        done = true;
+        try { window.print(); } catch (e) {}
       }
-      var img = document.querySelector('img.logo');
-      if (img && !img.complete && img.src) {
-        img.addEventListener('load', function () { setTimeout(doPrint, 10); }, { once: true });
-        img.addEventListener('error', function () { try { img.remove(); } catch (e) {} doPrint(); }, { once: true });
-        setTimeout(doPrint, 180);
+      if (document.readyState === 'complete') {
+        setTimeout(trigger, 20);
       } else {
-        setTimeout(doPrint, 10);
+        window.addEventListener('load', function () { setTimeout(trigger, 20); }, { once: true });
+        document.addEventListener('DOMContentLoaded', function () { setTimeout(trigger, 30); }, { once: true });
       }
-      setTimeout(doPrint, 350);
+      setTimeout(trigger, 250);
     })();
   <\/script></body></html>`;
 }
@@ -307,11 +297,11 @@ function printHtmlInHiddenIframe(html: string): Promise<void> {
     const iframe = document.createElement('iframe');
     iframe.setAttribute('aria-hidden', 'true');
     iframe.style.position = 'fixed';
-    iframe.style.left = '-10000px';
-    iframe.style.top = '0';
-    iframe.style.width = '220px';
-    iframe.style.height = '400px';
-    iframe.style.opacity = '0.01';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '1px';
+    iframe.style.height = '1px';
+    iframe.style.opacity = '0';
     iframe.style.pointerEvents = 'none';
     iframe.style.border = '0';
     document.body.appendChild(iframe);
@@ -330,7 +320,7 @@ function printHtmlInHiddenIframe(html: string): Promise<void> {
           window.focus();
         } catch {}
         resolve();
-      }, 80);
+      }, 150);
     };
 
     const doc = iframe.contentDocument;
@@ -347,7 +337,7 @@ function printHtmlInHiddenIframe(html: string): Promise<void> {
     doc.write(html);
     doc.close();
 
-    window.setTimeout(cleanup, 1100);
+    window.setTimeout(cleanup, 3000);
   });
 }
 
