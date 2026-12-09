@@ -180,12 +180,12 @@ function configurarVozPos(activa: boolean): void {
   }
 }
 
-function formatearPesosPos(monto: number): string {
+function formatearPesosCorto(monto: number): string {
   const num = Number(monto) || 0;
   const esEntero = Math.abs(num - Math.round(num)) < 0.001;
   const textoNum = esEntero ? String(Math.round(num)) : num.toFixed(2).replace('.', ' punto ');
   const unidad = Math.abs(num - 1) < 0.001 ? 'peso' : 'pesos';
-  return `${textoNum} ${unidad}`;
+  return `$${textoNum} ${unidad}`;
 }
 
 function hablarPos(frase: string, rate = 1.05): void {
@@ -246,24 +246,24 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
 }
 
 function hablarProductoPos(nombreProducto: string, precio: number): void {
-  hablarPos(`${nombreProducto.trim()}, ${formatearPesosPos(precio)}`);
+  hablarPos(`${nombreProducto.trim()} ${formatearPesosCorto(precio)}`);
 }
 
 function hablarTotalPos(total: number): void {
-  hablarPos(`Total a pagar: ${formatearPesosPos(total)}`);
+  hablarPos(`Total a pagar ${formatearPesosCorto(total)}`);
 }
 
 function hablarPagoPos(recibido: number, cambio = 0): void {
-  const base = `Has recibido ${formatearPesosPos(recibido)}`;
+  const base = `Has recibido ${formatearPesosCorto(recibido)}`;
   if (cambio > 0) {
-    hablarPos(`${base}, cambio ${formatearPesosPos(cambio)}`);
+    hablarPos(`${base}, cambio ${formatearPesosCorto(cambio)}`);
   } else {
     hablarPos(base);
   }
 }
 
 function hablarGraciasPos(): void {
-  hablarPos('Gracias por su venta, vuelva pronto');
+  hablarPos('Gracias por tu venta, vuelva pronto');
 }
 
 export default function POSPage() {
@@ -435,6 +435,7 @@ export default function POSPage() {
         ) {
           event.preventDefault();
           event.stopPropagation();
+          hablarTotalPos(total);
           setCheckoutOpen(true);
         }
         return;
@@ -448,7 +449,10 @@ export default function POSPage() {
         startNewSale();
         return;
       }
-      if (cart.length > 0 && activeRegister) setCheckoutOpen(true);
+      if (cart.length > 0 && activeRegister) {
+        hablarTotalPos(total);
+        setCheckoutOpen(true);
+      }
     };
     window.addEventListener('keydown', handleShortcut, true);
     return () => window.removeEventListener('keydown', handleShortcut, true);
@@ -944,7 +948,7 @@ export default function POSPage() {
             bulk: false,
           };
       const others = prev.filter((i) => cartLineKey(i) !== key);
-      hablarProductoPos(updatedItem.product_name, updatedItem.unit_price);
+      hablarProductoPos(updatedItem.product_name, updatedItem.line_total);
       return [updatedItem, ...others];
     });
   };
@@ -1267,9 +1271,7 @@ export default function POSPage() {
       paymentDetails.receipt_path = receiptPath;
     }
 
-    if (paymentMethod === 'efectivo' && received > 0) {
-      hablarPagoPos(received, change);
-    }
+
     setProcessing(true);
     setError(null);
     if (pendingRecharge) {
@@ -1999,7 +2001,19 @@ export default function POSPage() {
                 id="pos-amount-received"
                 type="number"
                 value={paymentMethod === 'mixto' ? (mixedAmounts.efectivo ?? '') : amountReceived}
-                onChange={(e) => paymentMethod === 'mixto' ? setMixedAmounts((current) => ({ ...current, efectivo: e.target.value })) : setAmountReceived(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (paymentMethod === 'mixto') {
+                    setMixedAmounts((current) => ({ ...current, efectivo: val }));
+                  } else {
+                    setAmountReceived(val);
+                    const numRec = parseFloat(val) || 0;
+                    if (numRec > 0) {
+                      const numCambio = Math.max(0, numRec - amountDue);
+                      hablarPagoPos(numRec, numCambio);
+                    }
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !processing && !walletPinSending) {
                     e.preventDefault();
