@@ -298,6 +298,31 @@ function getOrCreatePrintIframe(): HTMLIFrameElement {
   return iframe;
 }
 
+function waitForLogosInDoc(doc: Document, maxWaitMs = 150): Promise<void> {
+  const imgs = Array.from(doc.querySelectorAll('img'));
+  const pending = imgs.filter((img) => img.src && !img.complete);
+  if (pending.length === 0) return Promise.resolve();
+
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    let remaining = pending.length;
+    const onOneDone = () => {
+      remaining -= 1;
+      if (remaining <= 0) finish();
+    };
+    pending.forEach((img) => {
+      img.addEventListener('load', onOneDone, { once: true });
+      img.addEventListener('error', onOneDone, { once: true });
+    });
+    window.setTimeout(finish, maxWaitMs);
+  });
+}
+
 function printHtmlInHiddenIframe(html: string): Promise<void> {
   return new Promise<void>((resolve) => {
     const iframe = getOrCreatePrintIframe();
@@ -323,13 +348,15 @@ function printHtmlInHiddenIframe(html: string): Promise<void> {
     doc.write(html);
     doc.close();
 
-    window.setTimeout(() => {
-      try {
-        win.focus();
-        win.print();
-      } catch {}
-      window.setTimeout(finish, 400);
-    }, 15);
+    void waitForLogosInDoc(doc, 160).then(() => {
+      window.setTimeout(() => {
+        try {
+          win.focus();
+          win.print();
+        } catch {}
+        window.setTimeout(finish, 450);
+      }, 15);
+    });
   });
 }
 
