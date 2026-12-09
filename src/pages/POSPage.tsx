@@ -19,24 +19,61 @@ export function formatearPesosPos(monto: number): string {
   return `${textoNum} ${unidad}`;
 }
 
-export function hablarPos(frase: string, rate = 1.08): void {
+export function hablarPos(frase: string, rate = 1.05): void {
   if (!vozActiva || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
-    window.speechSynthesis.cancel();
+    const synth = window.speechSynthesis;
+    synth.cancel();
+
     const utterance = new SpeechSynthesisUtterance(frase);
     utterance.lang = 'es-MX';
     utterance.rate = rate;
-    utterance.pitch = 1;
+    utterance.pitch = 1.0;
+    utterance.volume = 1.0;
 
-    const voces = window.speechSynthesis.getVoices();
+    const voces = synth.getVoices ? synth.getVoices() : [];
     const vozEs =
-      voces.find((v) => v.lang.toLowerCase().includes('es-mx')) ||
-      voces.find((v) => v.lang.toLowerCase().startsWith('es'));
-    if (vozEs) utterance.voice = vozEs;
+      voces.find((v) => v.lang && v.lang.toLowerCase().includes('es-mx')) ||
+      voces.find((v) => v.lang && v.lang.toLowerCase().startsWith('es')) ||
+      null;
+    if (vozEs) {
+      utterance.voice = vozEs;
+      if (vozEs.lang) utterance.lang = vozEs.lang;
+    }
 
-    window.speechSynthesis.speak(utterance);
+    // Despertar el motor si está pausado y disparar con un pequeño respiro tras cancel()
+    if (synth.paused) {
+      synth.resume();
+    }
+
+    window.setTimeout(() => {
+      try {
+        if (synth.paused) synth.resume();
+        synth.speak(utterance);
+      } catch {
+        // ignorar
+      }
+    }, 25);
   } catch {
-    // ignorar si el navegador no permite audio en ese momento
+    // ignorar si el navegador o el equipo no tiene síntesis de voz disponible
+  }
+}
+
+// Precarga voces al iniciar para evitar que la primera llamada no encuentre voces listas
+if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  try {
+    window.speechSynthesis.getVoices();
+    if (typeof window.speechSynthesis.addEventListener === 'function') {
+      window.speechSynthesis.addEventListener('voiceschanged', () => {
+        try {
+          window.speechSynthesis.getVoices();
+        } catch {
+          // ignorar
+        }
+      });
+    }
+  } catch {
+    // ignorar
   }
 }
 
