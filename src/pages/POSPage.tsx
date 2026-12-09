@@ -837,14 +837,18 @@ export default function POSPage() {
       }
     }
     if (!match) {
-      setScanAlert(`ALERTA: Producto no encontrado. El código "${rawCode}" no existe.`);
+      const msg = `ALERTA: Producto no encontrado. El código "${rawCode}" no existe.`;
+      setScanAlert(msg);
+      hablarPos(msg);
       setSearch('');
       focusScanInput(!fromCamera);
       return;
     }
     const stock = getAvailableStock(match, stockMap);
     if (stock <= 0 && !canSellWithoutStock) {
-      setScanAlert(`ALERTA: Producto no agregado. "${match.name}" (${rawCode}) sin stock.`);
+      const msg = `ALERTA: Producto no agregado. "${match.name}" (${rawCode}) sin stock.`;
+      setScanAlert(msg);
+      hablarPos(msg);
       setSearch('');
       focusScanInput(!fromCamera);
       return;
@@ -880,7 +884,9 @@ export default function POSPage() {
     if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(amount) || amount <= 0) return;
     const stock = getAvailableStock(bulkProduct);
     if (quantity > stock && !canSellWithoutStock) {
-      setScanAlert(`ALERTA: La cantidad supera la existencia disponible de ${bulkProduct.name}.`);
+      const msg = `ALERTA: La cantidad supera la existencia disponible de ${bulkProduct.name}.`;
+      setScanAlert(msg);
+      hablarPos(msg);
       return;
     }
     setCart((prev) => {
