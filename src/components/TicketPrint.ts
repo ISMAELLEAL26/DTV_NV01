@@ -257,23 +257,7 @@ function buildTicketDocument(data: TicketData): string {
       html, body { width: 100%; max-width: ${width}; margin: 0; }
       .no-print, button { display: none !important; }
     }
-  </style></head><body>${bodyContent}<script>
-    (function () {
-      var done = false;
-      function trigger() {
-        if (done) return;
-        done = true;
-        try { window.print(); } catch (e) {}
-      }
-      if (document.readyState === 'complete') {
-        setTimeout(trigger, 20);
-      } else {
-        window.addEventListener('load', function () { setTimeout(trigger, 20); }, { once: true });
-        document.addEventListener('DOMContentLoaded', function () { setTimeout(trigger, 30); }, { once: true });
-      }
-      setTimeout(trigger, 250);
-    })();
-  <\/script></body></html>`;
+  </style></head><body>${bodyContent}</body></html>`;
 }
 
 async function silentPrint(html: string): Promise<boolean> {
@@ -292,52 +276,60 @@ async function silentPrint(html: string): Promise<boolean> {
   return false;
 }
 
+let persistentPrintIframe: HTMLIFrameElement | null = null;
+
+function getOrCreatePrintIframe(): HTMLIFrameElement {
+  if (persistentPrintIframe && document.body.contains(persistentPrintIframe)) {
+    return persistentPrintIframe;
+  }
+  const iframe = document.createElement('iframe');
+  iframe.id = 'drisred-silent-print-frame';
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.style.position = 'fixed';
+  iframe.style.left = '-10000px';
+  iframe.style.top = '0';
+  iframe.style.width = '200px';
+  iframe.style.height = '300px';
+  iframe.style.opacity = '0.01';
+  iframe.style.pointerEvents = 'none';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  persistentPrintIframe = iframe;
+  return iframe;
+}
+
 function printHtmlInHiddenIframe(html: string): Promise<void> {
   return new Promise<void>((resolve) => {
-    const iframe = document.createElement('iframe');
-    iframe.setAttribute('aria-hidden', 'true');
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '1px';
-    iframe.style.height = '1px';
-    iframe.style.opacity = '0';
-    iframe.style.pointerEvents = 'none';
-    iframe.style.border = '0';
-    document.body.appendChild(iframe);
-
-    let cleaned = false;
-    const cleanup = () => {
-      if (cleaned) return;
-      cleaned = true;
-      window.setTimeout(() => {
-        try {
-          if (iframe.parentNode) {
-            iframe.parentNode.removeChild(iframe);
-          }
-        } catch {}
-        try {
-          window.focus();
-        } catch {}
-        resolve();
-      }, 150);
-    };
-
+    const iframe = getOrCreatePrintIframe();
     const doc = iframe.contentDocument;
-    if (!doc) {
-      cleanup();
+    const win = iframe.contentWindow;
+    if (!doc || !win) {
+      resolve();
       return;
     }
 
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+
     try {
-      iframe.contentWindow?.addEventListener('afterprint', cleanup, { once: true });
+      win.addEventListener('afterprint', finish, { once: true });
     } catch {}
 
     doc.open();
     doc.write(html);
     doc.close();
 
-    window.setTimeout(cleanup, 3000);
+    window.setTimeout(() => {
+      try {
+        win.focus();
+        win.print();
+      } catch {}
+      window.setTimeout(finish, 400);
+    }, 15);
   });
 }
 
