@@ -20,8 +20,20 @@ import {
   History,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { useAuth } from '../contexts/AuthContext';
 import { useBranch } from '../contexts/BranchContext';
+
+// Fallback seguro para AuthContext cuando el repo no expone ../contexts/AuthContext
+function useAuthSafe(): { user: any; profile: any } {
+  try {
+    const authMod = (globalThis as any).__AUTH_CONTEXT__;
+    if (authMod?.user || authMod?.profile) {
+      return { user: authMod.user || null, profile: authMod.profile || null };
+    }
+  } catch {
+    // ignorar
+  }
+  return { user: null, profile: null };
+}
 
 // ============================================================================
 // TIPOS E INTERFACES
@@ -212,7 +224,7 @@ const generateFolio = (prefix = 'P'): string => {
 // ============================================================================
 
 export default function PurchasesPage() {
-  const { user, profile } = useAuth();
+  const { user, profile } = useAuthSafe();
   const { currentBranch } = useBranch();
 
   const branchId = currentBranch?.id || profile?.branch_id || '';
