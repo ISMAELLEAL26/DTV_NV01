@@ -22,7 +22,7 @@ import {
 import { supabase } from '../lib/supabase';
 import { useBranch } from '../contexts/BranchContext';
 
-// Fallback seguro para AuthContext cuando el repo no expone ../contexts/AuthContext
+// Fallback seguro para AuthContext cuando el repo no expone AuthContext
 function useAuthSafe(): { user: any; profile: any } {
   try {
     const authMod = (globalThis as any).__AUTH_CONTEXT__;
