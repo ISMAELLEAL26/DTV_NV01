@@ -1462,24 +1462,34 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       const pPerBox = Math.max(1, Number(line.pieces_per_box) || 1);
       const bCount = Math.max(0, Number(line.box_count) || 1);
       const pieceCost = Math.max(0, Number(line.price_input) || 0);
-      const nextBoxPrice = Number(line.box_price) > 0 ? line.box_price : String((pieceCost * pPerBox).toFixed(2));
-      const nextPieceQty = nextUnit === 'media_caja'
-        ? String(bCount * getHalfBoxPieces(pPerBox))
-        : nextUnit === 'caja'
-          ? String(bCount * pPerBox)
-          : line.piece_quantity;
+      if (nextUnit === 'caja' || nextUnit === 'media_caja') {
+        const nextBoxPrice = Number(line.box_price) > 0 ? line.box_price : String((pieceCost * pPerBox).toFixed(2));
+        const nextPieceQty = nextUnit === 'media_caja'
+          ? String(bCount * getHalfBoxPieces(pPerBox))
+          : String(bCount * pPerBox);
+        return {
+          ...line,
+          purchase_unit: nextUnit,
+          box_price: nextBoxPrice,
+          piece_quantity: nextPieceQty,
+        };
+      }
       return {
         ...line,
         purchase_unit: nextUnit,
-        box_price: nextBoxPrice,
-        piece_quantity: nextPieceQty,
       };
     }
     if (key === 'box_price' && typeof value === 'string') {
       const pPerBox = Math.max(1, Number(line.pieces_per_box) || 1);
       const singleBoxPrice = Math.max(0, Number(value) || 0);
       const pieceCost = pPerBox > 0 ? singleBoxPrice / pPerBox : 0;
-      return { ...line, box_price: value, price_input: pieceCost.toFixed(4) };
+      return {
+        ...line,
+        box_price: value,
+        price_input: (line.purchase_unit === 'caja' || line.purchase_unit === 'media_caja')
+          ? pieceCost.toFixed(4)
+          : line.price_input,
+      };
     }
     if (key === 'pieces_per_box' && typeof value === 'string') {
       const pPerBox = Math.max(1, Number(value) || 1);
@@ -1489,7 +1499,14 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         : bCount * pPerBox;
       const singleBoxPrice = Math.max(0, Number(line.box_price) || 0);
       const pieceCost = pPerBox > 0 ? singleBoxPrice / pPerBox : 0;
-      return { ...line, pieces_per_box: value, piece_quantity: String(pieces), price_input: pieceCost.toFixed(4) };
+      return {
+        ...line,
+        pieces_per_box: value,
+        piece_quantity: String(pieces),
+        price_input: (line.purchase_unit === 'caja' || line.purchase_unit === 'media_caja')
+          ? pieceCost.toFixed(4)
+          : line.price_input,
+      };
     }
     if (key === 'box_count' && typeof value === 'string') {
       const pPerBox = Math.max(1, Number(line.pieces_per_box) || 1);
