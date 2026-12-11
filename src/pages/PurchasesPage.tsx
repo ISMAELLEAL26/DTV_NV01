@@ -238,8 +238,25 @@ export default function PurchasesPage() {
   const { user, profile } = useAuthSafe();
   const { currentBranch } = useBranchSafe();
 
-  const branchId = currentBranch?.id || profile?.branch_id || '';
-  const branchName = currentBranch?.name || '274-TIENDA BIENESTAR MILPILLAS';
+  const branchId =
+    currentBranch?.id ||
+    profile?.branch_id ||
+    (typeof window !== 'undefined'
+      ? localStorage.getItem('currentBranchId') ||
+        localStorage.getItem('branch_id') ||
+        localStorage.getItem('selectedBranchId') ||
+        sessionStorage.getItem('currentBranchId') ||
+        sessionStorage.getItem('branch_id') ||
+        ''
+      : '');
+  const branchName =
+    currentBranch?.name ||
+    (typeof window !== 'undefined'
+      ? localStorage.getItem('currentBranchName') ||
+        localStorage.getItem('branch_name') ||
+        ''
+      : '') ||
+    '274-TIENDA BIENESTAR MILPILLAS';
 
   // Pestaña principal: 'order' (Pedido a Proveedor), 'purchase' (Nueva Compra), 'history' (Historial)
   const [activeTab, setActiveTab] = useState<'purchase' | 'order' | 'history'>('order');
@@ -334,30 +351,36 @@ export default function PurchasesPage() {
   // ==========================================================================
 
   const loadInitialData = useCallback(async () => {
-    if (!branchId) return;
     setLoading(true);
     try {
+      let prodQuery = supabase
+        .from('products')
+        .select('*')
+        .order('name', { ascending: true });
+      let histQuery = supabase
+        .from('purchases')
+        .select('*, suppliers(name)')
+        .order('created_at', { ascending: false })
+        .limit(60);
+      let pricesQuery = supabase
+        .from('purchase_items')
+        .select(
+          'product_id, unit_cost, created_at, purchases!inner(supplier_id, purchase_date, branch_id, status, type, suppliers(name))'
+        )
+        .order('created_at', { ascending: false })
+        .limit(1000);
+
+      if (branchId) {
+        prodQuery = prodQuery.eq('branch_id', branchId);
+        histQuery = histQuery.eq('branch_id', branchId);
+        pricesQuery = pricesQuery.eq('purchases.branch_id', branchId);
+      }
+
       const [supRes, prodRes, histRes, itemPricesRes] = await Promise.all([
         supabase.from('suppliers').select('*').order('name', { ascending: true }),
-        supabase
-          .from('products')
-          .select('*')
-          .eq('branch_id', branchId)
-          .order('name', { ascending: true }),
-        supabase
-          .from('purchases')
-          .select('*, suppliers(name)')
-          .eq('branch_id', branchId)
-          .order('created_at', { ascending: false })
-          .limit(60),
-        supabase
-          .from('purchase_items')
-          .select(
-            'product_id, unit_cost, created_at, purchases!inner(supplier_id, purchase_date, branch_id, status, type, suppliers(name))'
-          )
-          .eq('purchases.branch_id', branchId)
-          .order('created_at', { ascending: false })
-          .limit(1000),
+        prodQuery,
+        histQuery,
+        pricesQuery,
       ]);
 
       if (supRes.data) {
@@ -1113,7 +1136,7 @@ export default function PurchasesPage() {
         min_stock: Number(newProductDraft.min_stock) || 5,
         tax_type: newProductDraft.tax_type,
         supplier_id: supplierId || null,
-        branch_id: branchId,
+        branch_id: branchId || products[0]?.branch_id || purchasesHistory[0]?.branch_id || null,
         active: true,
       };
 
