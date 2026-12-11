@@ -20,20 +20,9 @@ import {
   History,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-// Fallback seguro para BranchContext cuando el repo no expone BranchContext
-function useBranchSafe(): { currentBranch: any } {
-  try {
-    const branchMod = (globalThis as any).__BRANCH_CONTEXT__;
-    if (branchMod?.currentBranch) {
-      return { currentBranch: branchMod.currentBranch };
-    }
-  } catch {
-    // ignorar
-  }
-  return { currentBranch: null };
-}
+import { useBranch } from '../contexts/BranchContext';
 
-// Fallback seguro para AuthContext cuando el repo no expone AuthContext
+// Fallback seguro para AuthContext cuando el repo no expone ../contexts/AuthContext
 function useAuthSafe(): { user: any; profile: any } {
   try {
     const authMod = (globalThis as any).__AUTH_CONTEXT__;
@@ -236,27 +225,10 @@ const generateFolio = (prefix = 'P'): string => {
 
 export default function PurchasesPage() {
   const { user, profile } = useAuthSafe();
-  const { currentBranch } = useBranchSafe();
+  const { currentBranch } = useBranch();
 
-  const branchId =
-    currentBranch?.id ||
-    profile?.branch_id ||
-    (typeof window !== 'undefined'
-      ? localStorage.getItem('currentBranchId') ||
-        localStorage.getItem('branch_id') ||
-        localStorage.getItem('selectedBranchId') ||
-        sessionStorage.getItem('currentBranchId') ||
-        sessionStorage.getItem('branch_id') ||
-        ''
-      : '');
-  const branchName =
-    currentBranch?.name ||
-    (typeof window !== 'undefined'
-      ? localStorage.getItem('currentBranchName') ||
-        localStorage.getItem('branch_name') ||
-        ''
-      : '') ||
-    '274-TIENDA BIENESTAR MILPILLAS';
+  const branchId = currentBranch?.id || profile?.branch_id || '';
+  const branchName = currentBranch?.name || '274-TIENDA BIENESTAR MILPILLAS';
 
   // Pestaña principal: 'order' (Pedido a Proveedor), 'purchase' (Nueva Compra), 'history' (Historial)
   const [activeTab, setActiveTab] = useState<'purchase' | 'order' | 'history'>('order');
@@ -351,36 +323,30 @@ export default function PurchasesPage() {
   // ==========================================================================
 
   const loadInitialData = useCallback(async () => {
+    if (!branchId) return;
     setLoading(true);
     try {
-      let prodQuery = supabase
-        .from('products')
-        .select('*')
-        .order('name', { ascending: true });
-      let histQuery = supabase
-        .from('purchases')
-        .select('*, suppliers(name)')
-        .order('created_at', { ascending: false })
-        .limit(60);
-      let pricesQuery = supabase
-        .from('purchase_items')
-        .select(
-          'product_id, unit_cost, created_at, purchases!inner(supplier_id, purchase_date, branch_id, status, type, suppliers(name))'
-        )
-        .order('created_at', { ascending: false })
-        .limit(1000);
-
-      if (branchId) {
-        prodQuery = prodQuery.eq('branch_id', branchId);
-        histQuery = histQuery.eq('branch_id', branchId);
-        pricesQuery = pricesQuery.eq('purchases.branch_id', branchId);
-      }
-
       const [supRes, prodRes, histRes, itemPricesRes] = await Promise.all([
         supabase.from('suppliers').select('*').order('name', { ascending: true }),
-        prodQuery,
-        histQuery,
-        pricesQuery,
+        supabase
+          .from('products')
+          .select('*')
+          .eq('branch_id', branchId)
+          .order('name', { ascending: true }),
+        supabase
+          .from('purchases')
+          .select('*, suppliers(name)')
+          .eq('branch_id', branchId)
+          .order('created_at', { ascending: false })
+          .limit(60),
+        supabase
+          .from('purchase_items')
+          .select(
+            'product_id, unit_cost, created_at, purchases!inner(supplier_id, purchase_date, branch_id, status, type, suppliers(name))'
+          )
+          .eq('purchases.branch_id', branchId)
+          .order('created_at', { ascending: false })
+          .limit(1000),
       ]);
 
       if (supRes.data) {
@@ -671,20 +637,16 @@ export default function PurchasesPage() {
           ? currentSupEntry.unit_cost
           : Number(product.cost_price) || 0;
 
-      // Solo sugerir "OTRO PROVEEDOR MÁS BARATO" cuando exista un proveedor
-      // REALMENTE DISTINTO (supplier_id !== supplierId) y su último precio registrado
-      // sea menor que el costo vigente actual del producto. Nunca usa precios pasados
-      // del mismo proveedor ni crea sugerencias falsas si no hay otro proveedor.
-      const currentCost = Number(product.cost_price) || 0;
+      // Solo sugerir "Llega más barato" si hay OTRO proveedor distinto al actual
+      // y su último precio vigente es menor al costo actual del producto
+      const baseComparisonCost = Number(product.cost_price) || lastSupplierCost;
       const otherSuppliersCheaper = supplierEntries
         .filter(
           (e) =>
-            Boolean(supplierId) &&
             e.supplier_id !== supplierId &&
             e.supplier_id !== 'unknown' &&
             e.unit_cost > 0 &&
-            currentCost > 0 &&
-            e.unit_cost < currentCost - 0.009
+            e.unit_cost < baseComparisonCost - 0.009
         )
         .sort((a, b) => a.unit_cost - b.unit_cost);
 
@@ -1136,7 +1098,7 @@ export default function PurchasesPage() {
         min_stock: Number(newProductDraft.min_stock) || 5,
         tax_type: newProductDraft.tax_type,
         supplier_id: supplierId || null,
-        branch_id: branchId || products[0]?.branch_id || purchasesHistory[0]?.branch_id || null,
+        branch_id: branchId,
         active: true,
       };
 
@@ -1466,10 +1428,6 @@ export default function PurchasesPage() {
   // RENDERIZADO DE INTERFAZ
   // ==========================================================================
 
-  const activeSupplier = suppliers.find((s) => s.id === supplierId);
-
-  const activeSupplier = suppliers.find((s) => s.id === supplierId);
-
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 pb-10">
       {/* NOTIFICACIÓN FLOTANTE */}
@@ -1488,15 +1446,19 @@ export default function PurchasesPage() {
         </div>
       )}
 
-      {/* BANNER DE RECUPERACIÓN DE BORRADOR */}
+      {/* BANNER DE RECUPERACIÓN DE BORRADOR (INDICA SI ERA PEDIDO O COMPRA) */}
       {pendingDraft && (
         <div className="bg-amber-50 border-b border-amber-300 px-4 py-3">
           <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-amber-900 text-sm">
               <RotateCcw className="w-4 h-4 text-amber-600 shrink-0" />
               <span>
-                Tienes un borrador sin terminar ({pendingDraft.lineItems?.length || 0} partidas,
-                folio <strong>{pendingDraft.purchaseFolio}</strong>). ¿Deseas continuarlo?
+                Tienes un borrador guardado de{' '}
+                <strong className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950">
+                  {pendingDraft.tab === 'purchase' ? 'NUEVA COMPRA' : 'PEDIDO A PROVEEDOR'}
+                </strong>{' '}
+                ({pendingDraft.lineItems?.length || 0} partidas, folio{' '}
+                <strong>{pendingDraft.purchaseFolio}</strong>). ¿Deseas continuarlo?
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -1520,7 +1482,7 @@ export default function PurchasesPage() {
       {/* BARRA SUPERIOR DE MÓDULO */}
       <div className="bg-slate-900 text-white px-4 py-3 shadow-sm">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 flex-wrap">
             <div className="flex bg-slate-800 p-1 rounded-xl">
               <button
                 onClick={() => {
@@ -1559,6 +1521,18 @@ export default function PurchasesPage() {
                 Historial ({purchasesHistory.length})
               </button>
             </div>
+
+            {/* BOTÓN DEDICADO DE PRECARGAR PEDIDO DENTRO DE COMPRAS */}
+            {activeTab === 'purchase' && (
+              <button
+                type="button"
+                onClick={() => setShowLoadOrderModal(true)}
+                className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 shadow-sm"
+              >
+                <FileDown className="w-4 h-4" />
+                Precargar pedido ({availableOrders.length})
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -1586,8 +1560,164 @@ export default function PurchasesPage() {
         </div>
       </div>
 
-      {/* CONTENIDO PRINCIPAL */}
-      {activeTab === 'history' ? (
+      {/* PANEL DE RECEPCIÓN ACTIVA DE PEDIDO CUANDO LLEGA EL PROVEEDOR A TIENDA */}
+      {receivingOrder ? (
+        <div className="max-w-7xl mx-auto px-4 mt-5">
+          <div className="bg-white rounded-2xl border-2 border-emerald-500 shadow-md p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-extrabold">
+                    PROVEEDOR EN TIENDA · RECEPCIÓN DE PEDIDO
+                  </span>
+                  <span className="font-mono text-xs font-bold text-slate-500">
+                    {receivingOrder.folio}
+                  </span>
+                </div>
+                <h2 className="text-lg font-black text-slate-900 mt-1">
+                  Proveedor: {receivingOrder.supplier_name}
+                </h2>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReceivingOrder(null);
+                    setReceiveRows([]);
+                  }}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  Cerrar sin guardar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFinishReviewModal(true)}
+                  className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold flex items-center gap-1.5"
+                >
+                  <ClipboardCheck className="w-4 h-4" />
+                  Finalizar revisión
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 text-slate-600 text-xs uppercase">
+                  <tr>
+                    <th className="px-3 py-2.5 text-left">Producto</th>
+                    <th className="px-3 py-2.5 text-center">Pedido</th>
+                    <th className="px-3 py-2.5 text-center">Trajo hoy</th>
+                    <th className="px-3 py-2.5 text-left">Nota de lo que no traía</th>
+                    <th className="px-3 py-2.5 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {receiveRows.map((row) => {
+                    const isNoSup = row.status === 'no_supplier';
+                    return (
+                      <tr
+                        key={row.id}
+                        className={isNoSup ? 'bg-rose-50/60 text-slate-400' : 'hover:bg-slate-50'}
+                      >
+                        <td className="px-3 py-2.5">
+                          <div className="font-bold text-slate-900">{row.name}</div>
+                          <div className="text-xs text-slate-500">
+                            {row.barcode} ·{' '}
+                            {row.unit_type === 'box'
+                              ? `CAJA (${row.pieces_per_box} pzas/caja)`
+                              : 'PIEZA'}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-bold">
+                          {row.ordered_qty}{' '}
+                          {row.unit_type === 'box' ? 'caja(s)' : 'pza(s)'}
+                        </td>
+                        <td className="px-3 py-2.5 text-center">
+                          <input
+                            type="number"
+                            min={0}
+                            step="any"
+                            disabled={isNoSup}
+                            value={row.received_qty}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value));
+                              setReceiveRows((prev) =>
+                                prev.map((r) =>
+                                  r.id === row.id
+                                    ? {
+                                        ...r,
+                                        received_qty: val,
+                                        status: val === 0 ? 'no_supplier' : 'received',
+                                      }
+                                    : r
+                                )
+                              );
+                            }}
+                            className="w-20 px-2 py-1 rounded-lg border border-slate-300 text-center font-bold text-slate-900 disabled:bg-slate-100"
+                          />
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <input
+                            type="text"
+                            placeholder="Ej. Agotado en bodega, subió precio..."
+                            value={row.not_brought_note}
+                            onChange={(e) =>
+                              setReceiveRows((prev) =>
+                                prev.map((r) =>
+                                  r.id === row.id
+                                    ? { ...r, not_brought_note: e.target.value }
+                                    : r
+                                )
+                              )
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-800"
+                          />
+                        </td>
+                        <td className="px-3 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleMarkNoSupplierInReceive(row.id)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1 ${
+                              isNoSup
+                                ? 'bg-amber-500 text-white'
+                                : 'bg-amber-100 text-amber-900 hover:bg-amber-200'
+                            }`}
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            {isNoSup ? 'Quitar marca' : 'No tenía proveedor'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteRowInReceive(row.id)}
+                            className="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 text-xs font-bold inline-flex items-center gap-1"
+                            title="Eliminar de la revisión"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Nota general de la visita del proveedor (queda guardada en el pedido)
+              </label>
+              <input
+                type="text"
+                value={receiveGeneralNote}
+                onChange={(e) => setReceiveGeneralNote(e.target.value)}
+                placeholder="Ej. Vino temprano, quedó pendiente refresco 3L hasta el martes..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+          </div>
+        </div>
+      ) : activeTab === 'history' ? (
         <div className="max-w-7xl mx-auto px-4 mt-5">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <div className="p-4 border-b border-slate-100 flex items-center justify-between">
@@ -1633,7 +1763,14 @@ export default function PurchasesPage() {
                         </span>
                       </td>
                       <td className="px-4 py-3 text-slate-600">{rec.purchase_date}</td>
-                      <td className="px-4 py-3 font-medium">{rec.supplier_name}</td>
+                      <td className="px-4 py-3 font-medium">
+                        <div>{rec.supplier_name}</div>
+                        {rec.notes && (
+                          <div className="text-[11px] text-amber-700 truncate max-w-xs">
+                            Nota: {rec.notes}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-right font-bold text-slate-900">
                         {formatCurrency(rec.total)}
                       </td>
@@ -1642,22 +1779,34 @@ export default function PurchasesPage() {
                           className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
                             rec.status === 'completed'
                               ? 'bg-emerald-100 text-emerald-700'
+                              : rec.status === 'partial'
+                              ? 'bg-amber-100 text-amber-800'
                               : 'bg-slate-100 text-slate-700'
                           }`}
                         >
-                          {rec.status === 'completed' ? 'Surtido' : 'Pendiente'}
+                          {rec.status === 'completed'
+                            ? 'Surtido'
+                            : rec.status === 'partial'
+                            ? 'Revisado'
+                            : 'Pendiente'}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                        {rec.type === 'order' && rec.status !== 'completed' && (
+                          <button
+                            onClick={() => handleOpenReceiveOrder(rec)}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                          >
+                            <PackageCheck className="w-3.5 h-3.5" />
+                            Recibir pedido
+                          </button>
+                        )}
                         <button
                           onClick={async () => {
-                            const { data } = await supabase
-                              .from('purchase_items')
-                              .select('*, products(name, barcode)')
-                              .eq('purchase_id', rec.id);
+                            const data = await loadOrderItems(rec.id);
                             setSelectedHistoryPurchase({
                               ...rec,
-                              items: data || [],
+                              items: data,
                             });
                           }}
                           className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1"
@@ -1736,7 +1885,6 @@ export default function PurchasesPage() {
                 </button>
               </div>
 
-              {/* Resultados desplegables */}
               {showDropdown && filteredProducts.length > 0 && (
                 <div className="absolute left-3 right-3 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-30 max-h-64 overflow-y-auto divide-y divide-slate-100">
                   {filteredProducts.map((prod) => (
@@ -1792,7 +1940,7 @@ export default function PurchasesPage() {
                       {editingItem.name}
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Código: {editingItem.barcode} · Precio actual en tienda:{' '}
+                      Código: {editingItem.barcode} · Costo vigente en sistema:{' '}
                       <strong>{formatCurrency(editingItem.previous_cost)}</strong>
                     </p>
                   </div>
@@ -1807,19 +1955,23 @@ export default function PurchasesPage() {
                   </button>
                 </div>
 
-                {/* COMPARATIVA DE PROVEEDORES (SIN DUPLICAR MISMO PROVEEDOR NI PRECIOS VIEJOS) */}
+                {/* COMPARATIVA DE PROVEEDORES (SOLO MUESTRA OTRO PROVEEDOR SI EXISTE Y ES MÁS BARATO) */}
                 {(editingItem.last_supplier_name || editingItem.cheaper_supplier_name) && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {editingItem.last_supplier_name && (
                       <div className="bg-white border border-slate-200 rounded-xl p-3 flex items-center justify-between">
                         <div>
                           <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                            PROVEEDOR ACTUAL
+                            COSTO VIGENTE ACTUAL
                           </div>
                           <div className="text-xs font-bold text-slate-800">
                             {editingItem.last_supplier_name}{' '}
                             <span className="text-slate-600">
-                              ({formatCurrency(editingItem.previous_cost || editingItem.last_supplier_cost || 0)}/pza)
+                              (
+                              {formatCurrency(
+                                editingItem.previous_cost || editingItem.last_supplier_cost || 0
+                              )}
+                              /pza)
                             </span>
                           </div>
                         </div>
@@ -1843,7 +1995,6 @@ export default function PurchasesPage() {
                       </div>
                     )}
 
-                    {/* SOLO SE MUESTRA SI EXISTE OTRO PROVEEDOR DISTINTO CON PRECIO VIGENTE MÁS BARATO */}
                     {editingItem.cheaper_supplier_id &&
                       editingItem.cheaper_supplier_id !== supplierId &&
                       editingItem.cheaper_supplier_name &&
@@ -1932,7 +2083,7 @@ export default function PurchasesPage() {
                     <div className="sm:col-span-2 bg-amber-50 border border-amber-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
                       <div className="flex-1 min-w-[160px]">
                         <label className="block text-xs font-bold text-amber-900 mb-1">
-                          Piezas que trae cada caja
+                          Piezas / caja
                         </label>
                         <input
                           type="number"
@@ -1947,13 +2098,13 @@ export default function PurchasesPage() {
                       </div>
                       <div className="text-right text-xs text-amber-900">
                         <div>
-                          Total piezas a ingresar:{' '}
+                          Total piezas:{' '}
                           <strong className="text-sm">
                             {editingItem.total_pieces} pzas
                           </strong>
                         </div>
                         <div>
-                          Costo por pieza calculado:{' '}
+                          Costo por pieza:{' '}
                           <strong>${editingItem.unit_cost.toFixed(6)}</strong>
                         </div>
                       </div>
@@ -1962,7 +2113,7 @@ export default function PurchasesPage() {
 
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Cantidad ({editingItem.unit_type === 'box' ? 'Cajas' : 'Piezas'})
+                      {editingItem.unit_type === 'box' ? 'Cajas' : 'Cantidad (Piezas)'}
                     </label>
                     <input
                       type="number"
@@ -1977,7 +2128,7 @@ export default function PurchasesPage() {
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
                       {editingItem.unit_type === 'box'
-                        ? 'Costo por caja (s/imp)'
+                        ? 'Precio por caja (s/imp)'
                         : 'Costo unitario por pieza'}
                     </label>
                     <input
@@ -1995,7 +2146,7 @@ export default function PurchasesPage() {
                   </div>
                 </div>
 
-                {/* RESUMEN DE IMPORTE DE LA PARTIDA */}
+                {/* IMPORTE CALCULADO CORRECTAMENTE PARA CAJAS O PIEZAS */}
                 <div className="grid grid-cols-2 gap-3 pt-2 border-t border-orange-200/70">
                   <div className="bg-white rounded-xl p-2.5 border border-slate-200">
                     <div className="text-[11px] font-semibold text-slate-500">
@@ -2007,7 +2158,7 @@ export default function PurchasesPage() {
                   </div>
                   <div className="bg-emerald-50 rounded-xl p-2.5 border border-emerald-200">
                     <div className="text-[11px] font-semibold text-emerald-700">
-                      Importe total ({editingItem.total_pieces} pzas)
+                      Importe ({editingItem.total_pieces} pzas)
                     </div>
                     <div className="text-sm font-extrabold text-emerald-800">
                       {formatCurrency(editingItem.total_with_tax)}
@@ -2146,6 +2297,163 @@ export default function PurchasesPage() {
                       }) · ${formatCurrency(totals.total)}`}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: PRECARGAR PEDIDO EN COMPRA (CON VER Y OPCIÓN DE PRECARGAR) */}
+      {showLoadOrderModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="font-extrabold text-slate-900">
+                Pedidos disponibles para precargar a Compra
+              </h3>
+              <button
+                onClick={() => {
+                  setShowLoadOrderModal(false);
+                  setPreviewOrder(null);
+                }}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {previewOrder ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between bg-slate-50 p-3 rounded-xl">
+                  <div>
+                    <div className="font-extrabold text-slate-900">{previewOrder.folio}</div>
+                    <div className="text-xs text-slate-500">
+                      Proveedor: {previewOrder.supplier_name} · Fecha: {previewOrder.purchase_date}
+                    </div>
+                    {previewOrder.notes && (
+                      <div className="text-xs text-amber-800 mt-1">Nota: {previewOrder.notes}</div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOrder(null)}
+                    className="text-xs font-bold text-slate-600 hover:underline"
+                  >
+                    ← Volver a lista
+                  </button>
+                </div>
+
+                <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 border rounded-xl">
+                  {(previewOrder.items || []).map((it: any) => (
+                    <div key={it.id} className="p-2.5 flex justify-between text-xs">
+                      <div>
+                        <div className="font-bold text-slate-800">{it.products?.name}</div>
+                        <div className="text-slate-500">
+                          {it.quantity} {it.unit_type === 'box' ? 'caja(s)' : 'pza(s)'} (
+                          {it.total_pieces} pzas)
+                        </div>
+                      </div>
+                      <div className="font-bold text-slate-900">{formatCurrency(it.total)}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => handlePreloadOrderToPurchase(previewOrder)}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold"
+                  >
+                    Precargar en Nueva Compra
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 border rounded-xl">
+                {availableOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="p-3 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50"
+                  >
+                    <div>
+                      <div className="font-mono font-bold text-sm text-slate-900">
+                        {ord.folio}{' '}
+                        <span className="font-sans text-xs font-semibold text-slate-500">
+                          · {ord.supplier_name}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        Fecha: {ord.purchase_date} · Total estimado: {formatCurrency(ord.total)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const items = await loadOrderItems(ord.id);
+                          setPreviewOrder({ ...ord, items });
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-bold text-slate-700 inline-flex items-center gap-1"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Ver
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handlePreloadOrderToPurchase(ord)}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5" />
+                        Precargar
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                {availableOrders.length === 0 && (
+                  <div className="p-8 text-center text-sm text-slate-400">
+                    No hay pedidos pendientes por surtir.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: FINALIZAR REVISIÓN DE PEDIDO (OPCIONES PARA AÑADIR A COMPRA O GUARDAR NOTAS) */}
+      {showFinishReviewModal && receivingOrder && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-slate-900">Finalizar revisión de pedido</h3>
+              <button
+                onClick={() => setShowFinishReviewModal(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600">
+              Se guardarán las notas de lo que no traía el proveedor en el folio{' '}
+              <strong>{receivingOrder.folio}</strong>. ¿Cómo deseas continuar?
+            </p>
+            <div className="space-y-2.5 pt-1">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleFinalizeOrderReview('move_to_purchase')}
+                className="w-full py-3 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold"
+              >
+                Añadir artículos recibidos a Nueva Compra (validar existencias)
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleFinalizeOrderReview('save_notes_only')}
+                className="w-full py-2.5 px-4 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-bold"
+              >
+                Solo guardar revisión y notas en el pedido
+              </button>
             </div>
           </div>
         </div>
@@ -2418,6 +2726,11 @@ export default function PurchasesPage() {
               <div>
                 Fecha: <strong>{selectedHistoryPurchase.purchase_date}</strong>
               </div>
+              {selectedHistoryPurchase.notes && (
+                <div className="text-amber-800 bg-amber-50 p-2 rounded-lg border border-amber-200">
+                  Nota: <strong>{selectedHistoryPurchase.notes}</strong>
+                </div>
+              )}
             </div>
 
             <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 border rounded-xl">
