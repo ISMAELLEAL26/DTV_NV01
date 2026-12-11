@@ -1,4186 +1,2206 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { jsPDF } from 'jspdf';
-import { supabase } from '@/lib/supabase';
-import { useAuth } from '@/lib/auth';
-import { formatCurrency, formatDateTime, generateFolio } from '@/lib/format';
-import type { Branch, Product, ProductBranchPrice, Purchase as BasePurchase, PurchaseItem, Supplier, SupplierOrder, SupplierOrderItem } from '@/lib/types';
-
-type Purchase = BasePurchase & {
-  notes?: string | Record<string, unknown> | null;
-  cancelled_at?: string | null;
-  cancel_reason?: string | null;
-  cash_box_id?: string | null;
-  payment_method?: string | null;
-};
-import Button from '@/components/Button';
-import Modal from '@/components/Modal';
-import { Field, Input, Select } from '@/components/Field';
-import { PageHeader, SearchInput, Card, EmptyState, Spinner, Badge } from '@/components/ui';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
-  Eye, Plus, Trash2, ScanLine,
-  Search as SearchIcon, X, ArrowDown, ArrowUp, Minus, Tags,
-  Download, Mail, Loader2, CheckCircle2, Printer, Truck, Calendar, Hash, CornerDownLeft, Image as ImageIcon,
-  ArrowLeft, AlertTriangle, FileText, ChevronUp, ChevronDown, PackageCheck, Sparkles,
+  Search,
+  Plus,
+  Trash2,
+  Printer,
+  Check,
+  X,
+  ShoppingCart,
+  Package,
+  Calendar,
+  Building2,
+  Receipt,
+  AlertCircle,
+  ArrowUp,
+  ArrowDown,
+  DollarSign,
+  FileText,
+  History,
+  ClipboardList,
+  RefreshCw,
+  Tag,
+  Truck,
+  Sparkles,
+  CheckCircle2,
+  Clock,
+  Eye,
+  ScanBarcode,
+  Save,
+  RotateCcw,
 } from 'lucide-react';
-import { sendBusinessEmail } from '@/services/emailService';
-import { fetchCashReportRecipient } from '@/lib/cashReportEmail';
-import { PROGRAM_LOGO } from '@/lib/branding';
-import { generateQrDataUrl, printCashTicket } from '@/components/TicketPrint';
-import { sanitizeFilterValue, searchAndRank } from '@/lib/search';
-import { effectivePrices, fetchAllBranchPrices, saveProductPrices } from '@/lib/branchPrices';
-import BienestarOrderModal from '@/components/BienestarOrderModal';
+import { supabase } from '../lib/supabase';
+import { useAuth } from '../contexts/AuthContext';
+import { useBranch } from '../contexts/BranchContext';
 
-type Tab = 'purchases' | 'orders';
-type PurchaseUnit = 'pieza' | 'caja' | 'media_caja' | 'granel';
-type TaxType = 'sin_impuesto' | 'iva_16' | 'ieps_8' | 'iva_16_ieps_8';
+// ============================================================================
+// TIPOS E INTERFACES
+// ============================================================================
 
-interface LineItem {
-  product_id: string;
-  product_code?: string;
-  product_name: string;
-  purchase_unit: PurchaseUnit;
-  box_count: string;
-  pieces_per_box: string;
-  box_price: string;
-  piece_quantity: string;
-  tax_type: TaxType;
-  includes_tax: boolean;
-  price_input: string;
-  unit_label: string;
-  original_cost_price: number | null;
-  image_url: string | null;
+interface Supplier {
+  id: string;
+  name: string;
+  rfc?: string;
+  phone?: string;
+  email?: string;
+  active?: boolean;
 }
 
-interface RememberedPurchaseFormat {
-  purchase_unit: PurchaseUnit;
+interface Product {
+  id: string;
+  barcode: string;
+  name: string;
+  category?: string;
+  cost_price: number;
+  sale_price: number;
+  stock: number;
+  min_stock?: number;
+  pieces_per_box?: number;
+  tax_type?: 'none' | 'iva' | 'ieps' | 'both';
+  supplier_id?: string | null;
+  branch_id?: string;
+  active?: boolean;
+}
+
+interface PurchaseLineItem {
+  id: string;
+  product_id: string;
+  barcode: string;
+  name: string;
+  unit_type: 'piece' | 'box';
   pieces_per_box: number;
-  box_count: number;
-  tax_type: TaxType;
-  updatedAt: string;
+  quantity: number; // Cantidad en cajas o piezas según unit_type
+  total_pieces: number; // Piezas reales totales
+  box_cost: number; // Costo por caja (sin impuesto o base captura)
+  unit_cost: number; // Costo por pieza base (6 decimales)
+  tax_type: 'none' | 'iva' | 'ieps' | 'both';
+  tax_amount: number;
+  subtotal_without_tax: number;
+  total_with_tax: number;
+  final_unit_cost: number; // Costo unitario real con impuestos (6 decimales)
+  previous_cost: number;
+  current_sale_price: number;
+  suggested_sale_price: number;
+  last_supplier_id?: string | null;
+  last_supplier_name?: string;
+  last_supplier_cost?: number;
+  cheaper_supplier_id?: string | null;
+  cheaper_supplier_name?: string;
+  cheaper_supplier_cost?: number;
 }
 
-interface ProductSupplierHistorySummary {
-  lastSupplierId: string | null;
-  lastSupplierName: string;
-  lastUnitCost: number;
-  lastDate: string;
-  cheapestSupplierId: string | null;
-  cheapestSupplierName: string;
-  cheapestUnitCost: number;
-}
-
-const REMEMBERED_FORMATS_KEY = 'pdv_purchase_remembered_formats_v1';
-
-function readRememberedFormats(): Record<string, RememberedPurchaseFormat> {
-  try {
-    const raw = localStorage.getItem(REMEMBERED_FORMATS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, RememberedPurchaseFormat>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveRememberedFormat(productId: string, entry: RememberedPurchaseFormat) {
-  if (!productId) return;
-  try {
-    const current = readRememberedFormats();
-    current[productId] = entry;
-    localStorage.setItem(REMEMBERED_FORMATS_KEY, JSON.stringify(current));
-  } catch { /* ignore */ }
-}
-
-const blankLine = (): LineItem => ({
-  product_id: '', product_code: '', product_name: '', purchase_unit: 'pieza', box_count: '1',
-  pieces_per_box: '1', box_price: '0', piece_quantity: '1', tax_type: 'sin_impuesto',
-  includes_tax: true, price_input: '0', unit_label: 'pieza', original_cost_price: null,
-  image_url: null,
-});
-const taxRate = (type: TaxType): number => ({ sin_impuesto: 0, iva_16: 16, ieps_8: 8, iva_16_ieps_8: 24 }[type]);
-const taxLabel = (type: TaxType): string => ({ sin_impuesto: 'Sin impuesto', iva_16: 'IVA 16%', ieps_8: 'IEPS 8%', iva_16_ieps_8: 'IVA 16% + IEPS 8%' }[type]);
-
-function getHalfBoxPieces(piecesPerBox: number): number {
-  const clean = Math.max(1, Number(piecesPerBox) || 1);
-  return clean >= 2 ? Math.round(clean / 2) : 1;
-}
-
-function calculateLine(line: LineItem) {
-  let pieces: number;
-  let unitCostAfter = 0;
-  const fullBoxPcs = Math.max(1, Number(line.pieces_per_box) || 1);
-
-  if (line.purchase_unit === 'caja') {
-    pieces = Math.max(0, Number(line.box_count) || 0) * fullBoxPcs;
-    const boxTotal = Math.max(0, Number(line.box_price) || 0);
-    unitCostAfter = pieces > 0 ? boxTotal / pieces : 0;
-  } else if (line.purchase_unit === 'media_caja') {
-    const halfPcs = getHalfBoxPieces(fullBoxPcs);
-    const halfBoxes = Math.max(0, Number(line.box_count) || 0);
-    pieces = halfBoxes * halfPcs;
-    const fullBoxCost = Math.max(0, Number(line.box_price) || 0);
-    const halfBoxCost = fullBoxCost > 0 ? (fullBoxCost * halfPcs) / fullBoxPcs : 0;
-    unitCostAfter = pieces > 0 ? (halfBoxes * halfBoxCost) / pieces : 0;
-  } else {
-    pieces = Math.max(0, Number(line.piece_quantity) || 0);
-    unitCostAfter = Math.max(0, Number(line.price_input) || 0);
-  }
-  const rate = taxRate(line.tax_type) / 100;
-  const after = unitCostAfter;
-  const before = rate > 0 ? after / (1 + rate) : after;
-  return {
-    pieces, before, after, tax: after - before,
-    beforeTotal: before * pieces, afterTotal: after * pieces, taxTotal: (after - before) * pieces,
-    unitCostAfter: after,
-  };
-}
-
-interface PriceChangeEntry {
-  product: Product;
-  oldCost: number;
-  newCost: number;
-  diff: number;
-  newSalePrice: string;
-  newPrice2: string;
-  newPrice3: string;
-}
-
-interface AppliedPriceChangeRecord {
+interface PriceChangeItem {
   product_id: string;
-  product_name: string;
+  barcode: string;
+  name: string;
   old_cost: number;
   new_cost: number;
   old_sale_price: number;
   new_sale_price: number;
-  old_price_2: number;
-  new_price_2: number;
-  old_price_3: number;
-  new_price_3: number;
-  profit_per_piece: number;
-  margin_pct: number;
+  margin_percent: number;
+  apply_change: boolean;
 }
 
-interface PurchaseExtraMeta {
-  payment_method?: string;
-  cash_box_id?: string;
-  cash_box_name?: string;
-  cash_exit?: boolean;
-  cash_register_id?: string | null;
-  created_by_name?: string;
-  created_by_contact?: string;
-  source_order_folio?: string;
-  applied_price_changes?: AppliedPriceChangeRecord[];
-  cancel_reason?: string;
-  cancelled_at?: string;
-  cancelled_by?: string;
-  refunded_to_cash?: boolean;
-  stock_reverted?: boolean;
+interface NewProductDraft {
+  barcode: string;
+  name: string;
+  category: string;
+  pieces_per_box: number;
+  cost_price: number;
+  sale_price: number;
+  tax_type: 'none' | 'iva' | 'ieps' | 'both';
+  min_stock: number;
 }
 
+interface PurchaseRecord {
+  id: string;
+  folio: string;
+  purchase_date: string;
+  supplier_id: string | null;
+  supplier_name?: string;
+  branch_id: string;
+  type: 'purchase' | 'order';
+  status: 'completed' | 'pending' | 'cancelled';
+  payment_method: string;
+  subtotal: number;
+  tax_total: number;
+  total: number;
+  notes?: string;
+  created_at: string;
+  items?: any[];
+}
+
+interface SupplierPriceHistoryEntry {
+  supplier_id: string;
+  supplier_name: string;
+  unit_cost: number;
+  purchase_date: string;
+}
+
+// ============================================================================
+// CLAVES DE BORRADOR EN LOCALSTORAGE / SESSIONSTORAGE
+// ============================================================================
+
+const DRAFT_STORAGE_KEY = 'purchase_draft_v2';
 const NEW_PRODUCT_DRAFT_KEY = 'purchase_new_product_draft_v1';
-
-interface NewProductDraftState {
-  npName: string;
-  npSku: string;
-  npBarcode1: string;
-  npBarcode2: string;
-  npDepartment: string;
-  npCategory: string;
-  npSupplierId: string;
-  npUnit: string;
-  npTrackInventory: boolean;
-  npBulk: boolean;
-  npSharedPrices: boolean;
-  npCost: string;
-  npSalePrice: string;
-  npTaxMode: 'iva_16' | 'ieps_8' | 'sin_impuesto';
-  npMarginMode: 'porcentaje' | 'manual';
-  npMarginPct: string;
-  npImageUrl: string;
-  npStockQty: string;
-  npMinStock: string;
-  npFavorite: boolean;
-  npEarnPoints: boolean;
-}
-
-function saveNewProductDraft(data: NewProductDraftState) {
-  try {
-    const raw = JSON.stringify(data);
-    localStorage.setItem(NEW_PRODUCT_DRAFT_KEY, raw);
-    sessionStorage.setItem(NEW_PRODUCT_DRAFT_KEY, raw);
-  } catch { /* ignore */ }
-}
-
-function loadNewProductDraft(): NewProductDraftState | null {
-  try {
-    const raw = localStorage.getItem(NEW_PRODUCT_DRAFT_KEY) || sessionStorage.getItem(NEW_PRODUCT_DRAFT_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as NewProductDraftState;
-    if (!parsed || (!parsed.npName?.trim() && !parsed.npBarcode1?.trim() && !parsed.npSku?.trim() && (!parsed.npCost || parsed.npCost === '0'))) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-function clearNewProductDraft() {
-  try {
-    localStorage.removeItem(NEW_PRODUCT_DRAFT_KEY);
-    sessionStorage.removeItem(NEW_PRODUCT_DRAFT_KEY);
-  } catch { /* ignore */ }
-}
-
-const PRODUCT_IMAGE_CACHE_KEY = 'pdv_product_images_cache_v1';
-const memoryProductImageCache: Record<string, string> = {};
-
-function readCachedProductImages(): Record<string, string> {
-  let storageMap: Record<string, string> = {};
-  try {
-    const raw = sessionStorage.getItem(PRODUCT_IMAGE_CACHE_KEY) || localStorage.getItem(PRODUCT_IMAGE_CACHE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        storageMap = parsed as Record<string, string>;
-      }
-    }
-  } catch {
-    storageMap = {};
-  }
-  return { ...storageMap, ...memoryProductImageCache };
-}
-
-function cacheProductImage(keys: Array<string | null | undefined>, url: string | null | undefined) {
-  if (!url || !url.trim()) return;
-  const cleanUrl = url.trim();
-  const validKeys = keys.map((k) => (k ?? '').trim().toLowerCase()).filter(Boolean);
-  if (validKeys.length === 0) return;
-
-  for (const k of validKeys) {
-    memoryProductImageCache[k] = cleanUrl;
-  }
-
-  try {
-    const current = readCachedProductImages();
-    for (const k of validKeys) {
-      current[k] = cleanUrl;
-    }
-    const serialized = JSON.stringify(current);
-    try {
-      sessionStorage.setItem(PRODUCT_IMAGE_CACHE_KEY, serialized);
-    } catch { /* sessionStorage full */ }
-    try {
-      localStorage.setItem(PRODUCT_IMAGE_CACHE_KEY, serialized);
-    } catch {
-      const compact: Record<string, string> = {};
-      for (const k of validKeys) compact[k] = cleanUrl;
-      try {
-        localStorage.setItem(PRODUCT_IMAGE_CACHE_KEY, JSON.stringify(compact));
-      } catch { /* ignore */ }
-    }
-  } catch { /* ignore */ }
-}
-
-function resolveCachedProductImage(
-  product?: Partial<Product> | null,
-  extraKeys: Array<string | null | undefined> = [],
-  directUrl?: string | null,
-): string | null {
-  if (directUrl && directUrl.trim()) return directUrl.trim();
-  if (product?.image_url && product.image_url.trim()) return product.image_url.trim();
-  const map = readCachedProductImages();
-  const lookupKeys = [
-    product?.id,
-    product?.barcode,
-    product?.barcode_2,
-    product?.sku,
-    product?.name,
-    ...extraKeys,
-  ]
-    .map((k) => (k ?? '').trim().toLowerCase())
-    .filter(Boolean);
-  for (const key of lookupKeys) {
-    if (map[key]) return map[key];
-  }
-  return null;
-}
-
-const DRAFT_KEY = 'purchase_draft_v2';
 const PRICE_CHANGE_DRAFT_KEY = 'purchase_price_change_draft_v1';
 
-interface PriceChangeDraftState {
-  folio: string;
-  purchaseId?: string;
-  branchId: string;
-  items: PriceChangeEntry[];
-  currentIndex: number;
-  savedAt: string;
-}
+// ============================================================================
+// UTILIDADES DE CÁLCULO Y REDONDEO COMERCIAL
+// ============================================================================
 
-function loadPriceChangeDraft(branchId?: string): PriceChangeDraftState | null {
-  try {
-    const raw = localStorage.getItem(PRICE_CHANGE_DRAFT_KEY) || sessionStorage.getItem(PRICE_CHANGE_DRAFT_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as PriceChangeDraftState;
-    if (!parsed.items || parsed.items.length === 0) return null;
-    if (branchId && parsed.branchId && parsed.branchId !== branchId) return null;
-    return parsed;
-  } catch {
-    return null;
+const round6 = (num: number): number => {
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 1_000_000) / 1_000_000;
+};
+
+const round2 = (num: number): number => {
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+};
+
+/**
+ * Redondeo comercial siempre hacia arriba al entero siguiente (sin redondear hacia abajo)
+ */
+const roundCommercialUp = (price: number): number => {
+  if (!Number.isFinite(price) || price <= 0) return 0;
+  return Math.ceil(price - 1e-9);
+};
+
+const getTaxMultiplier = (taxType: 'none' | 'iva' | 'ieps' | 'both'): number => {
+  switch (taxType) {
+    case 'iva':
+      return 1.16;
+    case 'ieps':
+      return 1.08;
+    case 'both':
+      return 1.24; // 16% IVA + 8% IEPS
+    default:
+      return 1;
   }
-}
+};
 
-function savePriceChangeDraft(state: PriceChangeDraftState) {
-  try {
-    const serialized = JSON.stringify(state);
-    localStorage.setItem(PRICE_CHANGE_DRAFT_KEY, serialized);
-    sessionStorage.setItem(PRICE_CHANGE_DRAFT_KEY, serialized);
-  } catch { /* ignore */ }
-}
+const formatCurrency = (val: number, decimals = 2): string => {
+  const safe = Number.isFinite(val) ? val : 0;
+  return safe.toLocaleString('es-MX', {
+    style: 'currency',
+    currency: 'MXN',
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+};
 
-function clearPriceChangeDraft() {
-  try {
-    localStorage.removeItem(PRICE_CHANGE_DRAFT_KEY);
-    sessionStorage.removeItem(PRICE_CHANGE_DRAFT_KEY);
-  } catch { /* ignore */ }
-}
+const generateFolio = (prefix = 'P'): string => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+  return `${prefix}-${y}${m}${d}${hh}${mm}${ss}`;
+};
 
-function parsePurchaseMeta(notes: unknown): PurchaseExtraMeta {
-  if (!notes) return {};
-  if (typeof notes === 'object') return (notes as PurchaseExtraMeta) || {};
-  if (typeof notes === 'string') {
-    const trimmed = notes.trim();
-    if (!trimmed) return {};
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (parsed && typeof parsed === 'object') return parsed as PurchaseExtraMeta;
-    } catch {
-      return { cancel_reason: trimmed };
-    }
-  }
-  return {};
-}
+// ============================================================================
+// COMPONENTE PRINCIPAL
+// ============================================================================
 
-interface DraftState {
-  tab: Tab;
-  supplierId: string;
-  lineItems: LineItem[];
-  purchaseFolio?: string;
-  purchaseDate?: string;
-  paymentMethod?: string;
-  cashBoxId?: string;
-  cashExit?: boolean;
-  sourceOrderId?: string | null;
-}
-interface CashBoxOption { id: string; name: string; registerId: string | null; active?: boolean; }
-interface PurchaseReceiptLine {
-  product_id?: string;
-  product_name: string;
-  purchase_unit: PurchaseUnit;
-  quantity: number;
-  box_count: number;
-  pieces_per_box: number;
-  unit_cost_before_tax: number;
-  unit_cost_after_tax: number;
-  line_subtotal_before_tax: number;
-  line_subtotal_after_tax: number;
-  tax_amount: number;
-  tax_type: TaxType;
-}
-interface PurchaseReceipt {
-  folio: string;
-  pdfUrl: string;
-  pdfBase64: string;
-  report: string;
-  supplierName: string;
-  branchName: string;
-  payment: string;
-  cashBox: string;
-  subtotal: number;
-  tax: number;
-  total: number;
-  cashExit: boolean;
-  createdAt: string;
-  userName: string;
-  userContact: string;
-  validationCode: string;
-  lines: PurchaseReceiptLine[];
-  pendingPriceChanges?: PriceChangeEntry[];
-}
+export default function PurchasesPage() {
+  const { user, profile } = useAuth();
+  const { currentBranch } = useBranch();
 
-function loadDraft(): DraftState | null {
-  try {
-    const raw = sessionStorage.getItem(DRAFT_KEY) || localStorage.getItem(DRAFT_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as DraftState;
-    if (!parsed.lineItems || parsed.lineItems.length === 0) return null;
-    return parsed;
-  } catch { return null; }
-}
+  const branchId = currentBranch?.id || profile?.branch_id || '';
+  const branchName = currentBranch?.name || '274-TIENDA BIENESTAR MILPILLAS';
 
-function saveDraft(state: DraftState) {
-  try {
-    const serialized = JSON.stringify(state);
-    sessionStorage.setItem(DRAFT_KEY, serialized);
-    localStorage.setItem(DRAFT_KEY, serialized);
-  } catch { /* ignore */ }
-}
+  // Pestaña principal: 'purchase' (Nueva Compra), 'order' (Pedido a Proveedor), 'history' (Historial)
+  const [activeTab, setActiveTab] = useState<'purchase' | 'order' | 'history'>('order');
 
-function clearDraft() {
-  try {
-    sessionStorage.removeItem(DRAFT_KEY);
-    localStorage.removeItem(DRAFT_KEY);
-  } catch { /* ignore */ }
-}
-
-function priceComparisonLabel(original: number | null, newCost: number): { label: string; color: string; icon: React.ReactNode } {
-  if (original == null || original === 0) return { label: 'Costo nuevo', color: 'text-emerald-700', icon: <Tags size={13} /> };
-  const diff = newCost - original;
-  if (Math.abs(diff) < 0.001) return { label: 'Mismo precio de compra', color: 'text-slate-500', icon: <Minus size={13} /> };
-  if (diff > 0) return { label: `Más caro (+${formatCurrency(diff)})`, color: 'text-red-600', icon: <ArrowUp size={13} /> };
-  return { label: `Más barato (${formatCurrency(diff)})`, color: 'text-emerald-700', icon: <ArrowDown size={13} /> };
-}
-
-function formatPresentationLabel(unit: PurchaseUnit, boxCount: number, piecesPerBox: number, qty: number): string {
-  if (unit === 'caja') return `${boxCount} caja(s) x ${piecesPerBox}`;
-  if (unit === 'media_caja') return `${boxCount} 1/2 caja(s) (${qty} pzas)`;
-  return `${unit}`;
-}
-
-async function logoDataUrl(): Promise<string> {
-  try {
-    const response = await fetch(`${window.location.origin}${PROGRAM_LOGO}`);
-    if (!response.ok) return '';
-    const blob = await response.blob();
-    return await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => resolve('');
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return '';
-  }
-}
-
-async function buildPurchasePdfDocument({
-  branchName, supplierName, folio, userName, userContact, lines, subtotal, tax, total, payment, cashBox, createdAt,
-}: {
-  branchName: string;
-  supplierName: string;
-  folio: string;
-  userName: string;
-  userContact: string;
-  lines: PurchaseReceiptLine[];
-  subtotal: number;
-  tax: number;
-  total: number;
-  payment: string;
-  cashBox: string;
-  createdAt: string;
-}): Promise<{ doc: jsPDF; url: string; pdfBase64: string; report: string; validationCode: string }> {
-  const validationPayload = `${folio}|${createdAt}|${supplierName}|${total.toFixed(2)}`;
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(validationPayload));
-  const validationCode = Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('').slice(0, 24).toUpperCase();
-  const qrData = await generateQrDataUrl(`Compra ${folio}\nProveedor: ${supplierName}\nTotal: ${formatCurrency(total)}\nValidación: ${validationCode}`);
-  const doc = new jsPDF({ unit: 'mm', format: 'letter' });
-  const logo = await logoDataUrl();
-  if (logo) {
-    try { doc.addImage(logo, logo.includes('image/jpeg') ? 'JPEG' : 'PNG', 18, 14, 34, 17); } catch { /* logo optional */ }
-  }
-  let y = 18;
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(17); doc.setTextColor(15, 118, 110);
-  doc.text('Comprobante de compra', 58, y + 4);
-  doc.setFontSize(10); doc.setTextColor(70, 70, 70); doc.setFont('helvetica', 'normal');
-  doc.text(`Sucursal: ${branchName}`, 58, y + 11); doc.text(`Folio: ${folio}`, 58, y + 16); doc.text(`Fecha: ${createdAt}`, 58, y + 21);
-  y = 48; doc.setDrawColor(220, 220, 220); doc.line(18, y, 198, y); y += 8;
-  doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.text('Proveedor', 18, y); doc.text('Usuario responsable', 112, y);
-  doc.setFont('helvetica', 'normal'); y += 6; doc.text(supplierName.slice(0, 42), 18, y); doc.text(userName.slice(0, 35), 112, y); y += 5; doc.setFontSize(8); doc.text(userContact.slice(0, 42), 112, y); y += 9;
-  doc.setFontSize(9); doc.setFont('helvetica', 'bold'); doc.text('Método de pago', 18, y); doc.text('Caja de salida', 112, y);
-  doc.setFont('helvetica', 'normal'); y += 6; doc.text(payment, 18, y); doc.text(cashBox || 'No aplica', 112, y); y += 10;
-  doc.setFillColor(15, 118, 110); doc.rect(18, y - 5, 180, 8, 'F'); doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(8);
-  doc.text('Producto', 20, y); doc.text('Presentación', 85, y); doc.text('Cantidad', 122, y); doc.text('Impuesto', 145, y); doc.text('Total', 178, y); y += 8;
-  doc.setTextColor(50, 50, 50); doc.setFont('helvetica', 'normal');
-  lines.forEach((line) => { if (y > 258) { doc.addPage(); y = 20; } const presentation = formatPresentationLabel(line.purchase_unit, line.box_count, line.pieces_per_box, line.quantity); doc.text(line.product_name.slice(0, 32), 20, y); doc.text(presentation.slice(0, 20), 85, y); doc.text(String(line.quantity), 122, y); doc.text(taxLabel(line.tax_type).slice(0, 18), 145, y); doc.text(formatCurrency(line.line_subtotal_after_tax), 178, y); y += 6; });
-  y += 5; doc.line(112, y, 198, y); y += 7; doc.text('Subtotal', 145, y); doc.text(formatCurrency(subtotal), 178, y); y += 6; doc.text('Impuestos', 145, y); doc.text(formatCurrency(tax), 178, y); y += 7; doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.text('TOTAL', 145, y); doc.text(formatCurrency(total), 178, y);
-  y += 14; doc.setFontSize(8); doc.setTextColor(70, 70, 70); doc.setFont('helvetica', 'bold'); doc.text('Cadena única de validación', 18, y); doc.setFont('helvetica', 'normal'); y += 5; doc.text(validationCode, 18, y); if (qrData) { try { doc.addImage(qrData, 'PNG', 164, y - 14, 28, 28); } catch { /* QR optional */ } }
-  doc.setFontSize(8); doc.setTextColor(130, 130, 130); doc.text('Generado automáticamente por el sistema de punto de venta.', 18, 282);
-  const report = `Compra ${folio}\nFecha: ${createdAt}\nSucursal: ${branchName}\nProveedor: ${supplierName}\nUsuario: ${userName} (${userContact})\nMétodo de pago: ${payment}\nCaja de salida: ${cashBox || 'No aplica'}\nSubtotal: ${formatCurrency(subtotal)}\nImpuestos: ${formatCurrency(tax)}\nTotal: ${formatCurrency(total)}\nCadena de validación: ${validationCode}`;
-  const dataUri = doc.output('datauristring');
-  return { doc, url: String(doc.output('bloburl')), pdfBase64: dataUri.slice(dataUri.indexOf(',') + 1), report, validationCode };
-}
-
-export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab?: Tab }) {
-  const { user, profile, currentBranch } = useAuth();
-  const [tab, setTab] = useState<Tab>(initialTab);
-  const [purchases, setPurchases] = useState<Purchase[]>([]);
-  const [orders, setOrders] = useState<SupplierOrder[]>([]);
+  // Catálogos
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
-  const [profilesById, setProfilesById] = useState<Record<string, { full_name?: string | null; name?: string | null; display_name?: string | null; email?: string | null; position?: string | null }>>({});
-  const [branchPriceRows, setBranchPriceRows] = useState<ProductBranchPrice[]>([]);
-  const [branches, setBranches] = useState<Branch[]>([]);
-  const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('current');
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [open, setOpen] = useState(false);
-  const [bienestarOpen, setBienestarOpen] = useState(false);
+  const [purchasesHistory, setPurchasesHistory] = useState<PurchaseRecord[]>([]);
+  const [latestSupplierPrices, setLatestSupplierPrices] = useState<
+    Record<string, SupplierPriceHistoryEntry[]>
+  >({});
 
-  // Historial de precios por producto y proveedor para sugerencias
-  const [productSupplierHistory, setProductSupplierHistory] = useState<Record<string, ProductSupplierHistorySummary>>({});
-  const [rememberedFormats, setRememberedFormats] = useState<Record<string, RememberedPurchaseFormat>>(() => readRememberedFormats());
+  // Encabezado del documento
+  const [supplierId, setSupplierId] = useState<string>('');
+  const [purchaseFolio, setPurchaseFolio] = useState<string>(() => generateFolio('P'));
+  const [purchaseDate, setPurchaseDate] = useState<string>(() =>
+    new Date().toISOString().split('T')[0]
+  );
+  const [paymentMethod, setPaymentMethod] = useState<string>('efectivo');
+  const [cashExit, setCashExit] = useState<boolean>(true);
   const [sourceOrderId, setSourceOrderId] = useState<string | null>(null);
-  const [receivingOrderId, setReceivingOrderId] = useState<string | null>(null);
 
-  // Vista de detalle (página integrada / no flotante)
-  const [viewItem, setViewItem] = useState<Purchase | SupplierOrder | null>(null);
-  const [viewType, setViewType] = useState<Tab>('purchases');
-  const [viewItems, setViewItems] = useState<Array<PurchaseItem & { purchase_unit?: PurchaseUnit; box_count?: number; pieces_per_box?: number; tax_type?: TaxType; unit_cost_before_tax?: number; unit_cost_after_tax?: number; line_subtotal_before_tax?: number; line_subtotal_after_tax?: number; tax_amount?: number }>>([]);
-  const [viewLoading, setViewLoading] = useState(false);
-  const [viewNotice, setViewNotice] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
+  // Buscador de productos
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [showDropdown, setShowDropdown] = useState<boolean>(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Borrar compra con motivo
-  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
-  const [deleteReason, setDeleteReason] = useState('');
-  const [deletingPurchase, setDeletingPurchase] = useState(false);
+  // Partida actualmente en edición / captura
+  const [editingItem, setEditingItem] = useState<PurchaseLineItem | null>(null);
 
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [supplierId, setSupplierId] = useState('');
-  const [lineItems, setLineItems] = useState<LineItem[]>([blankLine()]);
-  const [hasDraft, setHasDraft] = useState(false);
-  const [scannerOpen, setScannerOpen] = useState(false);
-  const [scannerLineIndex, setScannerLineIndex] = useState<number | null>(null);
-  const [priceChanges, setPriceChanges] = useState<PriceChangeEntry[]>([]);
-  const [priceChangeIndex, setPriceChangeIndex] = useState(0);
-  const [priceChangeFolio, setPriceChangeFolio] = useState('');
-  const [priceChangePurchaseId, setPriceChangePurchaseId] = useState<string | undefined>(undefined);
-  const [priceChangeDraftAvailable, setPriceChangeDraftAvailable] = useState<PriceChangeDraftState | null>(null);
-  const [reviewOpen, setReviewOpen] = useState(false);
-  const [confirmingPriceChanges, setConfirmingPriceChanges] = useState(false);
-  const [summaryModalOpen, setSummaryModalOpen] = useState(false);
-  const [activeLineIndex, setActiveLineIndex] = useState(0);
-  const [purchaseFolio, setPurchaseFolio] = useState('');
-  const [purchaseDate, setPurchaseDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [paymentMethod, setPaymentMethod] = useState('efectivo');
-  const [cashExit, setCashExit] = useState(true);
-  const [cashBoxes, setCashBoxes] = useState<CashBoxOption[]>([]);
-  const [cashBoxId, setCashBoxId] = useState('');
-  const [purchaseReceipt, setPurchaseReceipt] = useState<PurchaseReceipt | null>(null);
-  const [emailSending, setEmailSending] = useState(false);
-  const [emailMessage, setEmailMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  const [recipientEmail, setRecipientEmail] = useState('');
-  const [captureQuery, setCaptureQuery] = useState('');
-  const [liveDropdownOpen, setLiveDropdownOpen] = useState(false);
-  const [supplierModalOpen, setSupplierModalOpen] = useState(false);
-  const [supplierSearch, setSupplierSearch] = useState('');
+  // Lista de partidas agregadas
+  const [lineItems, setLineItems] = useState<PurchaseLineItem[]>([]);
+  const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
 
-  // Modal "Nuevo producto"
-  const [newProductOpen, setNewProductOpen] = useState(false);
-  const [npName, setNpName] = useState('');
-  const [npSku, setNpSku] = useState('');
-  const [npBarcode1, setNpBarcode1] = useState('');
-  const [npBarcode2, setNpBarcode2] = useState('');
-  const [npDepartment, setNpDepartment] = useState('');
-  const [npCategory, setNpCategory] = useState('');
-  const [extraCategories, setExtraCategories] = useState<string[]>([]);
-  const [extraDepartments, setExtraDepartments] = useState<string[]>([]);
-  const [npSupplierId, setNpSupplierId] = useState('');
-  const [npUnit, setNpUnit] = useState('pieza');
-  const [npTrackInventory, setNpTrackInventory] = useState(true);
-  const [npBulk, setNpBulk] = useState(false);
-  const [npSharedPrices, setNpSharedPrices] = useState(true);
-  const [npCost, setNpCost] = useState('0');
-  const [npSalePrice, setNpSalePrice] = useState('0');
-  const [npTaxMode, setNpTaxMode] = useState<'iva_16' | 'ieps_8' | 'sin_impuesto'>('iva_16');
-  const [npMarginMode, setNpMarginMode] = useState<'porcentaje' | 'manual'>('porcentaje');
-  const [npMarginPct, setNpMarginPct] = useState('0');
-  const [npImageUrl, setNpImageUrl] = useState('');
-  const [npStockQty, setNpStockQty] = useState('0');
-  const [npMinStock, setNpMinStock] = useState('0');
-  const [npFavorite, setNpFavorite] = useState(false);
-  const [npEarnPoints, setNpEarnPoints] = useState(true);
-  const [npSaving, setNpSaving] = useState(false);
-  const [npSavedSuccess, setNpSavedSuccess] = useState<{ product: Product; name: string } | null>(null);
-  const [npDraftAvailable, setNpDraftAvailable] = useState<boolean>(false);
+  // Modales y estados UI
+  const [loading, setLoading] = useState<boolean>(false);
+  const [saving, setSaving] = useState<boolean>(false);
+  const [toast, setToast] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(
+    null
+  );
 
-  const [showCheckoutStep, setShowCheckoutStep] = useState(false);
-  const [highlightedLineIndex, setHighlightedLineIndex] = useState<number | null>(null);
-  const quantityInputRef = useRef<HTMLInputElement | null>(null);
-  const qtyFocusRef = useRef<HTMLInputElement | null>(null);
-  const lineInputRefs = useRef<Array<HTMLInputElement | null>>([]);
-  const captureSearchRef = useRef<HTMLInputElement | null>(null);
-  const purchaseListScrollRef = useRef<HTMLDivElement | null>(null);
-  const leftCaptureScrollRef = useRef<HTMLDivElement | null>(null);
+  // Modal Nuevo Producto
+  const [showNewProductModal, setShowNewProductModal] = useState<boolean>(false);
+  const [newProductDraft, setNewProductDraft] = useState<NewProductDraft>({
+    barcode: '',
+    name: '',
+    category: 'Abarrotes',
+    pieces_per_box: 1,
+    cost_price: 0,
+    sale_price: 0,
+    tax_type: 'none',
+    min_stock: 5,
+  });
 
-  const isOwnerUser = useMemo(() => {
-    const pObj = (profile ?? {}) as Record<string, unknown>;
-    const roleStr = String(pObj.role ?? pObj.rol ?? pObj.user_role ?? pObj.position ?? '').toLowerCase();
-    const nameStr = String(pObj.full_name ?? pObj.name ?? pObj.display_name ?? '').toLowerCase();
-    const emailStr = String(user?.email ?? pObj.email ?? '').toLowerCase();
-    if (roleStr.includes('admin') || roleStr.includes('owner') || roleStr.includes('dueño') || roleStr.includes('encargado') || roleStr.includes('gerente')) {
-      return true;
-    }
-    if (nameStr.includes('ismael') && nameStr.includes('leal')) return true;
-    if (emailStr.includes('ismael')) return true;
-    return false;
-  }, [profile, user]);
+  // Modal Cambios de Precio
+  const [showPriceModal, setShowPriceModal] = useState<boolean>(false);
+  const [priceChanges, setPriceChanges] = useState<PriceChangeItem[]>([]);
+  const [priceChangeIndex, setPriceChangeIndex] = useState<number>(0);
 
-  const branchNameById = useMemo(() => {
-    const map = new Map<string, string>();
-    if (currentBranch?.id && currentBranch?.name) map.set(currentBranch.id, currentBranch.name);
-    for (const b of branches) {
-      if (b?.id && b?.name) map.set(b.id, b.name);
-    }
-    return map;
-  }, [branches, currentBranch]);
+  // Modal Detalle / Reimpresión
+  const [selectedHistoryPurchase, setSelectedHistoryPurchase] = useState<PurchaseRecord | null>(
+    null
+  );
 
-  const branchRowByProduct = useMemo(() => {
-    const map = new Map<string, ProductBranchPrice>();
-    for (const row of branchPriceRows) if (row.branch_id === currentBranch?.id) map.set(row.product_id, row);
-    return map;
-  }, [branchPriceRows, currentBranch]);
-  const branchCost = (product: Product): number => effectivePrices(product, branchRowByProduct.get(product.id)).cost_price;
+  // Confirmación de borrador recuperado
+  const [pendingDraft, setPendingDraft] = useState<any | null>(null);
+  const [draftChecked, setDraftChecked] = useState<boolean>(false);
 
-  const departments = useMemo(() => {
-    const set = new Set<string>(extraDepartments);
-    for (const p of products) if (p.department && p.department.trim()) set.add(p.department.trim());
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
-  }, [products, extraDepartments]);
+  const showMessage = useCallback(
+    (type: 'success' | 'error' | 'info', message: string) => {
+      setToast({ type, message });
+      setTimeout(() => {
+        setToast((prev) => (prev?.message === message ? null : prev));
+      }, 4000);
+    },
+    []
+  );
 
-  const categories = useMemo(() => {
-    const set = new Set<string>(extraCategories);
-    for (const p of products) if (p.category && p.category.trim()) set.add(p.category.trim());
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
-  }, [products, extraCategories]);
+  // ==========================================================================
+  // CARGA DE CATÁLOGOS E HISTORIAL DE PRECIOS POR PROVEEDOR
+  // ==========================================================================
 
-  const load = useCallback(async () => {
-    if (!currentBranch) return;
+  const loadInitialData = useCallback(async () => {
+    if (!branchId) return;
     setLoading(true);
-    const allProducts: Product[] = [];
-    for (let from = 0; ; from += 1000) {
-      const { data, error } = await supabase.from('products').select('*').eq('active', true).order('name').range(from, from + 999);
-      if (error) { console.error(error); break; }
-      allProducts.push(...((data as Product[]) ?? []));
-      if ((data ?? []).length < 1000) break;
-    }
-    const filterMode = isOwnerUser ? selectedBranchFilter : 'current';
-    let purchasesQuery = supabase.from('purchases').select('*, supplier:suppliers(*)').order('created_at', { ascending: false }).limit(250);
-    let ordersQuery = supabase.from('supplier_orders').select('*, supplier:suppliers(*)').order('created_at', { ascending: false }).limit(250);
-    if (filterMode === 'current') {
-      purchasesQuery = purchasesQuery.eq('branch_id', currentBranch.id);
-      ordersQuery = ordersQuery.eq('branch_id', currentBranch.id);
-    } else if (filterMode && filterMode !== 'all') {
-      purchasesQuery = purchasesQuery.eq('branch_id', filterMode);
-      ordersQuery = ordersQuery.eq('branch_id', filterMode);
-    }
-
-    const [{ data: purchaseRows }, { data: orderRows }, { data: supplierRows }, profileRes, catRes, deptRes, branchRes] = await Promise.all([
-      purchasesQuery,
-      ordersQuery,
-      supabase.from('suppliers').select('*').order('name'),
-      supabase.from('profiles').select('*').limit(1000),
-      supabase.from('categories').select('*').limit(500),
-      supabase.from('departments').select('*').limit(500),
-      supabase.from('branches').select('*').order('name'),
-    ]);
-
-    if (!branchRes.error && Array.isArray(branchRes.data)) {
-      setBranches(branchRes.data as Branch[]);
-    }
-
-    const profileMap: Record<string, { full_name?: string | null; name?: string | null; display_name?: string | null; email?: string | null; position?: string | null }> = {};
-    if (!profileRes.error && Array.isArray(profileRes.data)) {
-      for (const pr of profileRes.data as Array<Record<string, unknown>>) {
-        const pid = String(pr.id ?? pr.user_id ?? '').trim();
-        if (pid) {
-          profileMap[pid] = {
-            full_name: (pr.full_name as string | null) ?? null,
-            name: (pr.name as string | null) ?? null,
-            display_name: (pr.display_name as string | null) ?? null,
-            email: (pr.email as string | null) ?? null,
-            position: (pr.position as string | null) ?? null,
-          };
-        }
-      }
-    }
-    setProfilesById(profileMap);
-
-    const loadedCats: string[] = [];
-    if (!catRes.error && Array.isArray(catRes.data)) {
-      for (const row of catRes.data as Array<Record<string, unknown>>) {
-        const val = String(row.name ?? row.title ?? row.category ?? '').trim();
-        if (val) loadedCats.push(val);
-      }
-    }
-    const loadedDepts: string[] = [];
-    if (!deptRes.error && Array.isArray(deptRes.data)) {
-      for (const row of deptRes.data as Array<Record<string, unknown>>) {
-        const val = String(row.name ?? row.title ?? row.department ?? '').trim();
-        if (val) loadedDepts.push(val);
-      }
-    }
-    setExtraCategories(loadedCats);
-    setExtraDepartments(loadedDepts);
-
-    const safePurchases = (purchaseRows as Purchase[]) ?? [];
-    const safeOrders = (orderRows as SupplierOrder[]) ?? [];
-    const safeSuppliers = (supplierRows as Supplier[]) ?? [];
-
-    setPurchases(safePurchases);
-    setOrders(safeOrders);
-    setSuppliers(safeSuppliers);
-
     try {
-      const supplierById = new Map<string, string>();
-      for (const s of safeSuppliers) {
-        supplierById.set(s.id, s.commercial_name || s.name || 'Proveedor');
-      }
-
-      const purchaseMetaMap = new Map<string, { supplierId: string | null; supplierName: string; date: string; status: string }>();
-      for (const p of safePurchases) {
-        const supName = p.supplier?.commercial_name || p.supplier?.name || supplierById.get(p.supplier_id || '') || 'Proveedor';
-        purchaseMetaMap.set(p.id, {
-          supplierId: p.supplier_id ?? null,
-          supplierName: supName,
-          date: p.created_at || '',
-          status: (p.status || '').toLowerCase(),
-        });
-      }
-
-      const orderMetaMap = new Map<string, { supplierId: string | null; supplierName: string; date: string }>();
-      for (const o of safeOrders) {
-        const supName = o.supplier?.commercial_name || o.supplier?.name || supplierById.get(o.supplier_id || '') || 'Proveedor';
-        orderMetaMap.set(o.id, {
-          supplierId: o.supplier_id ?? null,
-          supplierName: supName,
-          date: o.created_at || '',
-        });
-      }
-
-      const pIds = safePurchases.filter((p) => (p.status || '').toLowerCase() !== 'cancelada').map((p) => p.id);
-      const oIds = safeOrders.map((o) => o.id);
-
-      const [pItemsRes, oItemsRes] = await Promise.all([
-        pIds.length > 0
-          ? supabase.from('purchase_items').select('purchase_id, product_id, quantity, unit_cost, unit_cost_after_tax, line_total, line_subtotal_after_tax').in('purchase_id', pIds.slice(0, 150))
-          : Promise.resolve({ data: [] }),
-        oIds.length > 0
-          ? supabase.from('supplier_order_items').select('supplier_order_id, product_id, quantity, unit_cost, unit_cost_after_tax, line_total, line_subtotal_after_tax').in('supplier_order_id', oIds.slice(0, 150))
-          : Promise.resolve({ data: [] }),
+      const [supRes, prodRes, histRes, itemPricesRes] = await Promise.all([
+        supabase.from('suppliers').select('*').order('name', { ascending: true }),
+        supabase
+          .from('products')
+          .select('*')
+          .eq('branch_id', branchId)
+          .order('name', { ascending: true }),
+        supabase
+          .from('purchases')
+          .select('*, suppliers(name)')
+          .eq('branch_id', branchId)
+          .order('created_at', { ascending: false })
+          .limit(50),
+        supabase
+          .from('purchase_items')
+          .select(
+            'product_id, unit_cost, created_at, purchases!inner(supplier_id, purchase_date, branch_id, status, suppliers(name))'
+          )
+          .eq('purchases.branch_id', branchId)
+          .order('created_at', { ascending: false })
+          .limit(1000),
       ]);
 
-      const historyByProduct = new Map<string, {
-        last: { supplierId: string | null; supplierName: string; unitCost: number; date: string; ts: number } | null;
-        cheapestBySupplier: Map<string, { supplierId: string | null; supplierName: string; unitCost: number }>;
-      }>();
-
-      const registerRecord = (
-        productId: string | null | undefined,
-        supplierIdVal: string | null,
-        supplierNameVal: string,
-        rawUnitCost: number,
-        qtyVal: number,
-        rawLineTotal: number,
-        dateStr: string,
-      ) => {
-        if (!productId) return;
-        const unitCost = rawUnitCost > 0 ? rawUnitCost : (qtyVal > 0 && rawLineTotal > 0 ? rawLineTotal / qtyVal : 0);
-        if (unitCost <= 0) return;
-
-        const ts = dateStr ? new Date(dateStr).getTime() || 0 : 0;
-        const current = historyByProduct.get(productId) ?? {
-          last: null,
-          cheapestBySupplier: new Map(),
-        };
-
-        if (!current.last || ts >= current.last.ts) {
-          current.last = {
-            supplierId: supplierIdVal,
-            supplierName: supplierNameVal,
-            unitCost,
-            date: dateStr,
-            ts,
-          };
+      if (supRes.data) {
+        setSuppliers(supRes.data);
+        if (!supplierId && supRes.data.length > 0) {
+          setSupplierId(supRes.data[0].id);
         }
-
-        const supKey = supplierIdVal || supplierNameVal;
-        const prevSup = current.cheapestBySupplier.get(supKey);
-        if (!prevSup || unitCost < prevSup.unitCost) {
-          current.cheapestBySupplier.set(supKey, {
-            supplierId: supplierIdVal,
-            supplierName: supplierNameVal,
-            unitCost,
-          });
-        }
-
-        historyByProduct.set(productId, current);
-      };
-
-      for (const row of ((pItemsRes.data as Array<Record<string, unknown>>) ?? [])) {
-        const meta = purchaseMetaMap.get(String(row.purchase_id ?? ''));
-        if (!meta || meta.status === 'cancelada') continue;
-        registerRecord(
-          String(row.product_id ?? ''),
-          meta.supplierId,
-          meta.supplierName,
-          Number(row.unit_cost_after_tax ?? row.unit_cost ?? 0),
-          Number(row.quantity ?? 0),
-          Number(row.line_subtotal_after_tax ?? row.line_total ?? 0),
-          meta.date,
-        );
       }
 
-      for (const row of ((oItemsRes.data as Array<Record<string, unknown>>) ?? [])) {
-        const meta = orderMetaMap.get(String(row.supplier_order_id ?? ''));
-        if (!meta) continue;
-        registerRecord(
-          String(row.product_id ?? ''),
-          meta.supplierId,
-          meta.supplierName,
-          Number(row.unit_cost_after_tax ?? row.unit_cost ?? 0),
-          Number(row.quantity ?? 0),
-          Number(row.line_subtotal_after_tax ?? row.line_total ?? 0),
-          meta.date,
-        );
+      if (prodRes.data) {
+        setProducts(prodRes.data);
       }
 
-      const summaryMap: Record<string, ProductSupplierHistorySummary> = {};
-      for (const [prodId, info] of historyByProduct.entries()) {
-        let cheapest: { supplierId: string | null; supplierName: string; unitCost: number } | null = null;
-        for (const entry of info.cheapestBySupplier.values()) {
-          if (!cheapest || entry.unitCost < cheapest.unitCost) {
-            cheapest = entry;
+      if (histRes.data) {
+        const formatted: PurchaseRecord[] = histRes.data.map((p: any) => ({
+          ...p,
+          supplier_name: p.suppliers?.name || 'Proveedor general',
+        }));
+        setPurchasesHistory(formatted);
+      }
+
+      // Construir mapa del ÚLTIMO precio vigente por (producto, proveedor)
+      // Así nunca se sugiere un precio viejo superado ni del mismo proveedor
+      if (itemPricesRes.data) {
+        const grouped: Record<string, Record<string, SupplierPriceHistoryEntry>> = {};
+
+        for (const row of itemPricesRes.data as any[]) {
+          const pId = row.product_id;
+          const purchaseInfo = row.purchases;
+          if (!pId || !purchaseInfo || purchaseInfo.status === 'cancelled') continue;
+
+          const sId = purchaseInfo.supplier_id || 'unknown';
+          const sName = purchaseInfo.suppliers?.name || 'Proveedor';
+          const pDate = purchaseInfo.purchase_date || row.created_at || '';
+          const uCost = Number(row.unit_cost) || 0;
+
+          if (!grouped[pId]) grouped[pId] = {};
+          // Como viene ordenado descendente por fecha/creación, la primera entrada es la más reciente
+          if (!grouped[pId][sId]) {
+            grouped[pId][sId] = {
+              supplier_id: sId,
+              supplier_name: sName,
+              unit_cost: uCost,
+              purchase_date: pDate,
+            };
           }
         }
-        summaryMap[prodId] = {
-          lastSupplierId: info.last?.supplierId ?? null,
-          lastSupplierName: info.last?.supplierName ?? 'Sin registro',
-          lastUnitCost: info.last?.unitCost ?? 0,
-          lastDate: info.last?.date ?? '',
-          cheapestSupplierId: cheapest?.supplierId ?? null,
-          cheapestSupplierName: cheapest?.supplierName ?? 'Sin registro',
-          cheapestUnitCost: cheapest?.unitCost ?? 0,
-        };
+
+        const finalMap: Record<string, SupplierPriceHistoryEntry[]> = {};
+        for (const [pId, bySupplier] of Object.entries(grouped)) {
+          finalMap[pId] = Object.values(bySupplier);
+        }
+        setLatestSupplierPrices(finalMap);
       }
-      setProductSupplierHistory(summaryMap);
-    } catch (histErr) {
-      console.warn('supplier price history warning:', histErr);
+    } catch (err) {
+      console.error('Error cargando datos de compras:', err);
+    } finally {
+      setLoading(false);
     }
-
-    const hydratedProducts = allProducts.map((p) => {
-      const img = resolveCachedProductImage(p);
-      return img && img !== p.image_url ? { ...p, image_url: img } : p;
-    });
-    setProducts(hydratedProducts);
-    setBranchPriceRows(await fetchAllBranchPrices());
-    setLoading(false);
-  }, [currentBranch, isOwnerUser, selectedBranchFilter]);
-  useEffect(() => { void load(); }, [load]);
+  }, [branchId, supplierId]);
 
   useEffect(() => {
-    const draft = loadDraft();
-    if (draft) setHasDraft(true);
-    const pcDraft = loadPriceChangeDraft(currentBranch?.id);
-    if (pcDraft) setPriceChangeDraftAvailable(pcDraft);
-    const npDraft = loadNewProductDraft();
-    if (npDraft) setNpDraftAvailable(true);
-  }, [currentBranch?.id]);
+    loadInitialData();
+  }, [loadInitialData]);
 
+  // ==========================================================================
+  // PERSISTENCIA AUTOMÁTICA DE BORRADORES (ANTI-CORTES DE LUZ / CIERRE)
+  // ==========================================================================
+
+  // 1. Verificar si existe borrador guardado al abrir
   useEffect(() => {
-    if (reviewOpen && priceChanges.length > 0 && currentBranch) {
-      savePriceChangeDraft({
-        folio: priceChangeFolio || purchaseFolio || 'COMPRA',
-        purchaseId: priceChangePurchaseId,
-        branchId: currentBranch.id,
-        items: priceChanges,
-        currentIndex: priceChangeIndex,
-        savedAt: new Date().toISOString(),
-      });
+    if (draftChecked) return;
+    try {
+      const raw =
+        sessionStorage.getItem(DRAFT_STORAGE_KEY) || localStorage.getItem(DRAFT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (
+          parsed &&
+          ((Array.isArray(parsed.lineItems) && parsed.lineItems.length > 0) || parsed.editingItem)
+        ) {
+          setPendingDraft(parsed);
+        }
+      }
+
+      const rawNewProd =
+        sessionStorage.getItem(NEW_PRODUCT_DRAFT_KEY) ||
+        localStorage.getItem(NEW_PRODUCT_DRAFT_KEY);
+      if (rawNewProd) {
+        const parsedProd = JSON.parse(rawNewProd);
+        if (parsedProd && (parsedProd.name || parsedProd.barcode)) {
+          setNewProductDraft(parsedProd);
+        }
+      }
+
+      const rawPriceDraft =
+        sessionStorage.getItem(PRICE_CHANGE_DRAFT_KEY) ||
+        localStorage.getItem(PRICE_CHANGE_DRAFT_KEY);
+      if (rawPriceDraft) {
+        const parsedPrice = JSON.parse(rawPriceDraft);
+        if (parsedPrice && Array.isArray(parsedPrice.items) && parsedPrice.items.length > 0) {
+          setPriceChanges(parsedPrice.items);
+          setPriceChangeIndex(parsedPrice.currentIndex || 0);
+          setShowPriceModal(true);
+        }
+      }
+    } catch (e) {
+      console.error('Error leyendo borrador:', e);
+    } finally {
+      setDraftChecked(true);
     }
-  }, [reviewOpen, priceChanges, priceChangeIndex, priceChangeFolio, priceChangePurchaseId, purchaseFolio, currentBranch]);
+  }, [draftChecked]);
 
-  useEffect(() => {
-    if (!newProductOpen || npSavedSuccess) return;
-    if (npName.trim() || npBarcode1.trim() || npSku.trim() || (Number(npCost) > 0) || (Number(npSalePrice) > 0)) {
-      saveNewProductDraft({
-        npName, npSku, npBarcode1, npBarcode2, npDepartment, npCategory,
-        npSupplierId, npUnit, npTrackInventory, npBulk, npSharedPrices,
-        npCost, npSalePrice, npTaxMode, npMarginMode, npMarginPct,
-        npImageUrl, npStockQty, npMinStock, npFavorite, npEarnPoints,
-      });
-      setNpDraftAvailable(true);
+  // 2. Guardar borrador principal en tiempo real + beforeunload
+  const persistDraftNow = useCallback(() => {
+    try {
+      if (lineItems.length === 0 && !editingItem) {
+        sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+        localStorage.removeItem(DRAFT_STORAGE_KEY);
+        return;
+      }
+      const payload = {
+        tab: activeTab,
+        supplierId,
+        purchaseFolio,
+        purchaseDate,
+        paymentMethod,
+        cashExit,
+        sourceOrderId,
+        editingItem,
+        lineItems,
+        updatedAt: new Date().toISOString(),
+      };
+      const serialized = JSON.stringify(payload);
+      sessionStorage.setItem(DRAFT_STORAGE_KEY, serialized);
+      localStorage.setItem(DRAFT_STORAGE_KEY, serialized);
+    } catch (e) {
+      console.error('Error guardando borrador:', e);
     }
   }, [
-    newProductOpen, npSavedSuccess, npName, npSku, npBarcode1, npBarcode2, npDepartment,
-    npCategory, npSupplierId, npUnit, npTrackInventory, npBulk, npSharedPrices,
-    npCost, npSalePrice, npTaxMode, npMarginMode, npMarginPct, npImageUrl,
-    npStockQty, npMinStock, npFavorite, npEarnPoints,
+    activeTab,
+    supplierId,
+    purchaseFolio,
+    purchaseDate,
+    paymentMethod,
+    cashExit,
+    sourceOrderId,
+    editingItem,
+    lineItems,
   ]);
 
   useEffect(() => {
-    if (open && lineItems.length > 0) {
-      saveDraft({
-        tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, sourceOrderId,
-      });
-    }
-  }, [tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, sourceOrderId, open]);
+    if (!draftChecked || pendingDraft) return;
+    persistDraftNow();
+  }, [draftChecked, pendingDraft, persistDraftNow]);
 
   useEffect(() => {
-    const onBeforeUnload = () => {
-      if (open && lineItems.length > 0) {
-        saveDraft({
-          tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, sourceOrderId,
-        });
-      }
+    const handleBeforeUnload = () => {
+      persistDraftNow();
     };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, sourceOrderId, open]);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [persistDraftNow]);
 
-  const filteredPurchases = useMemo(
-    () => searchAndRank(search, purchases, (item) => [
-      item.folio ?? '',
-      item.supplier?.name ?? '',
-      branchNameById.get(String((item as { branch_id?: string }).branch_id ?? '')) ?? '',
-    ]),
-    [purchases, search, branchNameById],
-  );
-  const filteredOrders = useMemo(
-    () => searchAndRank(search, orders, (item) => [
-      item.folio ?? '',
-      item.supplier?.name ?? '',
-      branchNameById.get(String((item as { branch_id?: string }).branch_id ?? '')) ?? '',
-    ]),
-    [orders, search, branchNameById],
-  );
-  const selectedSupplier = suppliers.find((supplier) => supplier.id === supplierId);
-  const filteredSuppliers = useMemo(
-    () => searchAndRank(supplierSearch, suppliers, (s) => [s.commercial_name ?? '', s.name ?? '', s.rfc ?? '']),
-    [suppliers, supplierSearch],
-  );
-  const liveSearchProducts = useMemo(() => {
-    if (!captureQuery.trim()) return [];
-    return searchAndRank(captureQuery, products, (p) => [p.name ?? '', p.barcode ?? '', p.barcode_2 ?? '', p.sku ?? '']).slice(0, 15);
-  }, [products, captureQuery]);
-
-  const totals = lineItems.reduce((summary, line) => {
-    const value = calculateLine(line);
-    return { before: summary.before + value.beforeTotal, after: summary.after + value.afterTotal, tax: summary.tax + value.taxTotal };
-  }, { before: 0, after: 0, tax: 0 });
-
-  const totalPartidas = useMemo(
-    () => lineItems.filter((l) => Boolean(l.product_id) && calculateLine(l).pieces > 0).length,
-    [lineItems],
-  );
-
-  const loadCashBoxes = useCallback(async (branchId: string) => {
-    const [{ data: boxes, error: boxesError }, { data: occupied, error: occError }, { data: openRegisters }] = await Promise.all([
-      supabase.from('cash_boxes').select('id, name, active').eq('branch_id', branchId).eq('active', true).order('name'),
-      supabase.rpc('get_occupied_cash_boxes', { p_branch_id: branchId }),
-      supabase
-        .from('cash_registers')
-        .select('id, cash_box_id, status, closed_at')
-        .eq('branch_id', branchId)
-        .is('closed_at', null),
-    ]);
-
-    if (boxesError) {
-      console.error('cash boxes load failed', boxesError);
-      setCashBoxes([]);
-      setError('No se pudieron cargar las cajas de la sucursal. Cierra y vuelve a abrir la pantalla.');
-      return;
-    }
-
-    if (occError) {
-      console.warn('get_occupied_cash_boxes warning, falling back to cash_registers:', occError);
-    }
-
-    const registerByBox = new Map<string, string>();
-    for (const reg of (openRegisters as { id: string; cash_box_id?: string | null; status?: string | null; closed_at?: string | null }[]) ?? []) {
-      const isClosedByStatus = (reg.status ?? '').toLowerCase() === 'cerrado' || (reg.status ?? '').toLowerCase() === 'closed';
-      if (!isClosedByStatus && reg.cash_box_id && reg.id) {
-        registerByBox.set(reg.cash_box_id, reg.id);
-      }
-    }
-    for (const row of (occupied as { box_id?: string; cash_box_id?: string; register_id?: string; id?: string }[]) ?? []) {
-      const boxKey = row.box_id ?? row.cash_box_id;
-      const regKey = row.register_id ?? row.id;
-      if (boxKey && regKey && !registerByBox.has(boxKey)) {
-        registerByBox.set(boxKey, regKey);
-      }
-    }
-
-    const mappedBoxes: CashBoxOption[] = ((boxes as { id: string; name: string; active?: boolean }[]) ?? [])
-      .filter((box) => box.active !== false)
-      .map((box) => ({
-        id: box.id,
-        name: box.name,
-        active: box.active,
-        registerId: registerByBox.get(box.id) ?? null,
-      }));
-
-    setCashBoxes(mappedBoxes);
-    if (mappedBoxes.length === 1 && mappedBoxes[0].registerId) {
-      setCashBoxId((prev) => prev || mappedBoxes[0].id);
-    }
-  }, []);
-
-  const openNew = (type: Tab) => {
-    setTab(type); setSupplierId(''); setLineItems([blankLine()]); setError(null); setSourceOrderId(null);
-    setActiveLineIndex(0); setPurchaseFolio(generateFolio(type === 'purchases' ? 'C' : 'P'));
-    setPurchaseDate(new Date().toISOString().slice(0, 10));
-    setPaymentMethod('efectivo'); setCashExit(type === 'purchases'); setCashBoxId('');
-    setCaptureQuery(''); setLiveDropdownOpen(false); setShowCheckoutStep(false);
-    setEmailMessage(null); clearDraft(); setHasDraft(false);
-    setOpen(true);
-    if (type === 'purchases' && currentBranch) void loadCashBoxes(currentBranch.id);
-    window.setTimeout(() => captureSearchRef.current?.focus(), 30);
-  };
-
-  // Precargar un pedido a proveedor en el editor (como pedido precargado o para recibir como compra)
-  const loadOrderIntoEditor = async (order: SupplierOrder, targetTab: Tab) => {
-    if (!currentBranch) return;
-    setReceivingOrderId(order.id);
-    setError(null);
+  // Guardar borrador de nuevo producto si el modal está abierto
+  useEffect(() => {
+    if (!showNewProductModal) return;
     try {
-      const { data: rawItems } = await supabase
-        .from('supplier_order_items')
-        .select('*')
-        .eq('supplier_order_id', order.id);
-
-      const items = (rawItems as Array<Record<string, unknown>>) ?? [];
-      const mappedLines: LineItem[] = items.map((it) => {
-        const pid = String(it.product_id ?? '');
-        const prod = products.find((p) => p.id === pid);
-        const qty = Math.max(0, Number(it.quantity ?? 1));
-        const pUnit = (it.purchase_unit as PurchaseUnit) || (prod?.bulk ? 'granel' : 'pieza');
-        const pBoxCount = Math.max(0, Number(it.box_count ?? 1));
-        const pPerBox = Math.max(1, Number(it.pieces_per_box ?? 1));
-        const unitAfter = Number(it.unit_cost_after_tax ?? it.unit_cost ?? (prod ? branchCost(prod) : 0));
-        const tType = (it.tax_type as TaxType) || (prod?.tax_rate === 16 && prod?.ieps_rate === 8 ? 'iva_16_ieps_8' : prod?.tax_rate === 16 ? 'iva_16' : prod?.ieps_rate === 8 ? 'ieps_8' : 'sin_impuesto');
-        const codeStr = prod?.barcode || prod?.sku || prod?.barcode_2 || '';
-        const boxPriceVal = String((unitAfter * pPerBox).toFixed(2));
-
-        return {
-          product_id: pid,
-          product_code: codeStr,
-          product_name: String(it.product_name ?? prod?.name ?? 'Producto'),
-          purchase_unit: pUnit,
-          box_count: String(pBoxCount || 1),
-          pieces_per_box: String(pPerBox),
-          box_price: boxPriceVal,
-          piece_quantity: String(qty || 1),
-          tax_type: tType,
-          includes_tax: true,
-          price_input: String(unitAfter),
-          unit_label: prod?.unit ?? 'pieza',
-          original_cost_price: prod ? branchCost(prod) : unitAfter,
-          image_url: resolveCachedProductImage(prod, [codeStr, String(it.product_name ?? '')]),
-        };
-      });
-
-      setTab(targetTab);
-      setSupplierId(order.supplier_id || '');
-      setSourceOrderId(targetTab === 'purchases' ? order.id : null);
-      setLineItems(mappedLines.length > 0 ? mappedLines : [blankLine()]);
-      setActiveLineIndex(0);
-      setPurchaseFolio(targetTab === 'purchases' ? generateFolio('C') : order.folio || generateFolio('P'));
-      setPurchaseDate(new Date().toISOString().slice(0, 10));
-      setPaymentMethod('efectivo');
-      setCashExit(targetTab === 'purchases');
-      setCashBoxId('');
-      setShowCheckoutStep(false);
-      setLiveDropdownOpen(false);
-      setEmailMessage(null);
-      setOpen(true);
-      if (targetTab === 'purchases') {
-        void loadCashBoxes(currentBranch.id);
-      }
-      window.setTimeout(() => captureSearchRef.current?.focus(), 40);
-    } finally {
-      setReceivingOrderId(null);
+      const serialized = JSON.stringify(newProductDraft);
+      sessionStorage.setItem(NEW_PRODUCT_DRAFT_KEY, serialized);
+      localStorage.setItem(NEW_PRODUCT_DRAFT_KEY, serialized);
+    } catch {
+      // ignorar errores de almacenamiento
     }
-  };
+  }, [showNewProductModal, newProductDraft]);
+
+  // Guardar borrador de cambios de precio si el modal está abierto
+  useEffect(() => {
+    if (!showPriceModal || priceChanges.length === 0) return;
+    try {
+      const serialized = JSON.stringify({
+        items: priceChanges,
+        currentIndex: priceChangeIndex,
+      });
+      sessionStorage.setItem(PRICE_CHANGE_DRAFT_KEY, serialized);
+      localStorage.setItem(PRICE_CHANGE_DRAFT_KEY, serialized);
+    } catch {
+      // ignorar errores de almacenamiento
+    }
+  }, [showPriceModal, priceChanges, priceChangeIndex]);
 
   const restoreDraft = () => {
-    const draft = loadDraft();
-    if (!draft) return;
-    setTab(draft.tab); setSupplierId(draft.supplierId); setLineItems(draft.lineItems);
-    setSourceOrderId(draft.sourceOrderId ?? null);
-    if (draft.purchaseFolio) setPurchaseFolio(draft.purchaseFolio);
-    if (draft.purchaseDate) setPurchaseDate(draft.purchaseDate);
-    if (draft.paymentMethod) setPaymentMethod(draft.paymentMethod);
-    if (draft.cashBoxId) setCashBoxId(draft.cashBoxId);
-    if (typeof draft.cashExit === 'boolean') setCashExit(draft.cashExit);
-    setError(null); setHasDraft(false); setShowCheckoutStep(false); setOpen(true);
-    if (draft.tab === 'purchases' && currentBranch) void loadCashBoxes(currentBranch.id);
-    window.setTimeout(() => captureSearchRef.current?.focus(), 30);
+    if (!pendingDraft) return;
+    if (pendingDraft.tab) setActiveTab(pendingDraft.tab);
+    if (pendingDraft.supplierId) setSupplierId(pendingDraft.supplierId);
+    if (pendingDraft.purchaseFolio) setPurchaseFolio(pendingDraft.purchaseFolio);
+    if (pendingDraft.purchaseDate) setPurchaseDate(pendingDraft.purchaseDate);
+    if (pendingDraft.paymentMethod) setPaymentMethod(pendingDraft.paymentMethod);
+    if (typeof pendingDraft.cashExit === 'boolean') setCashExit(pendingDraft.cashExit);
+    if (pendingDraft.sourceOrderId) setSourceOrderId(pendingDraft.sourceOrderId);
+    if (pendingDraft.editingItem) setEditingItem(pendingDraft.editingItem);
+    if (Array.isArray(pendingDraft.lineItems)) setLineItems(pendingDraft.lineItems);
+    setPendingDraft(null);
+    showMessage('info', 'Borrador recuperado correctamente.');
   };
 
   const discardDraft = () => {
-    clearDraft(); setHasDraft(false);
+    sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+    localStorage.removeItem(DRAFT_STORAGE_KEY);
+    setPendingDraft(null);
   };
 
-  const closeModal = () => {
-    if (lineItems.some((l) => Boolean(l.product_id)) || supplierId) {
-      saveDraft({
-        tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, sourceOrderId,
-      });
-      setHasDraft(true);
-    }
-    setOpen(false); setShowCheckoutStep(false); setLiveDropdownOpen(false);
-  };
+  // ==========================================================================
+  // RECÁLCULO EXACTO DE PARTIDA (PIEZA VS CAJA + IMPUESTOS + 6 DECIMALES)
+  // ==========================================================================
 
-  const advanceToNextLineAfterSave = (index: number) => {
-    const line = lineItems[index];
-    if (!line || !line.product_id || calculateLine(line).pieces <= 0) {
-      setError('Selecciona o escanea un producto y captura una cantidad válida.');
-      return;
-    }
-    saveRememberedFormat(line.product_id, {
-      purchase_unit: line.purchase_unit,
-      pieces_per_box: Math.max(1, Number(line.pieces_per_box) || 1),
-      box_count: Math.max(1, Number(line.box_count) || 1),
-      tax_type: line.tax_type,
-      updatedAt: new Date().toISOString(),
-    });
-    setRememberedFormats(readRememberedFormats());
+  const recalculateLineItem = useCallback((raw: PurchaseLineItem): PurchaseLineItem => {
+    const safeUnitType = raw.unit_type || 'piece';
+    const safePiecesPerBox =
+      safeUnitType === 'box' ? Math.max(1, Math.floor(Number(raw.pieces_per_box) || 1)) : 1;
+    const safeQty = Math.max(0, Number(raw.quantity) || 0);
+    const totalPieces = safeUnitType === 'box' ? safeQty * safePiecesPerBox : safeQty;
 
-    setError(null);
-    setCaptureQuery('');
-    setLiveDropdownOpen(false);
-    const emptyIdx = lineItems.findIndex((l) => !l.product_id);
-    if (emptyIdx >= 0) {
-      setActiveLineIndex(emptyIdx);
+    let unitCost = Math.max(0, Number(raw.unit_cost) || 0);
+    let boxCost = Math.max(0, Number(raw.box_cost) || 0);
+
+    if (safeUnitType === 'box') {
+      // Si se captura por caja, el costo unitario por pieza se deriva exactamente del costo por caja
+      unitCost = round6(boxCost / safePiecesPerBox);
     } else {
-      const nextIdx = lineItems.length;
-      setLineItems((prev) => [...prev, blankLine()]);
-      setActiveLineIndex(nextIdx);
+      // Si se captura por pieza, el costo por caja es referencial
+      unitCost = round6(unitCost);
+      boxCost = round6(unitCost * Math.max(1, Number(raw.pieces_per_box) || 1));
     }
-    window.setTimeout(() => {
-      captureSearchRef.current?.focus();
-      captureSearchRef.current?.select();
-    }, 25);
-  };
 
-  const removeLine = (index: number) => {
-    setLineItems((previous) => {
-      const next = previous.filter((_, current) => current !== index);
-      return next.length > 0 ? next : [blankLine()];
-    });
-    setActiveLineIndex((current) => Math.max(0, Math.min(current, lineItems.length - 2)));
-  };
+    const subtotalWithoutTax = round2(totalPieces * unitCost);
+    const multiplier = getTaxMultiplier(raw.tax_type);
+    const totalWithTax = round2(subtotalWithoutTax * multiplier);
+    const taxAmount = round2(totalWithTax - subtotalWithoutTax);
+    const finalUnitCost = round6(unitCost * multiplier);
 
-  const updateLine = (index: number, key: keyof LineItem, value: string | boolean) => setLineItems((previous) => previous.map((line, current) => {
-    if (current !== index) return line;
-    if (key === 'product_id' && typeof value === 'string') {
-      const product = products.find((item) => item.id === value);
-      const isBulk = product?.bulk ?? false;
-      const mem = value ? rememberedFormats[value] : undefined;
-      const defaultTax: TaxType = mem?.tax_type
-        ? mem.tax_type
-        : product?.tax_rate === 16 && product.ieps_rate === 8
-          ? 'iva_16_ieps_8'
-          : product?.tax_rate === 16
-            ? 'iva_16'
-            : product?.ieps_rate === 8
-              ? 'ieps_8'
-              : 'sin_impuesto';
-      const defaultUnit: PurchaseUnit = isBulk ? 'granel' : (mem?.purchase_unit ?? 'pieza');
-      const pPerBox = mem?.pieces_per_box && mem.pieces_per_box > 0 ? mem.pieces_per_box : Number(line.pieces_per_box || 1);
-      const bCount = mem?.box_count && mem.box_count > 0 ? mem.box_count : Number(line.box_count || 1);
-      const unitCostVal = product ? branchCost(product) : 0;
-
-      return {
-        ...line,
-        product_id: value,
-        product_code: product?.barcode || product?.sku || product?.barcode_2 || '',
-        product_name: product?.name ?? '',
-        image_url: resolveCachedProductImage(product, [line.product_code]),
-        price_input: String(unitCostVal),
-        box_count: String(bCount),
-        pieces_per_box: String(pPerBox),
-        box_price: String((unitCostVal * pPerBox).toFixed(2)),
-        piece_quantity: defaultUnit === 'pieza' ? String(line.piece_quantity || '1') : String(bCount * pPerBox),
-        tax_type: defaultTax,
-        purchase_unit: defaultUnit,
-        unit_label: product?.unit ?? 'pieza',
-        original_cost_price: product ? unitCostVal : null,
-      };
-    }
-    if (key === 'purchase_unit' && typeof value === 'string') {
-      const nextUnit = value as PurchaseUnit;
-      const pPerBox = Math.max(1, Number(line.pieces_per_box) || 1);
-      const bCount = Math.max(0, Number(line.box_count) || 1);
-      const pieceCost = Math.max(0, Number(line.price_input) || 0);
-      const nextBoxPrice = Number(line.box_price) > 0 ? line.box_price : String((pieceCost * pPerBox).toFixed(2));
-      const nextPieceQty = nextUnit === 'media_caja'
-        ? String(bCount * getHalfBoxPieces(pPerBox))
-        : nextUnit === 'caja'
-          ? String(bCount * pPerBox)
-          : line.piece_quantity;
-      return {
-        ...line,
-        purchase_unit: nextUnit,
-        box_price: nextBoxPrice,
-        piece_quantity: nextPieceQty,
-      };
-    }
-    if (key === 'box_price' && typeof value === 'string') {
-      const pPerBox = Math.max(1, Number(line.pieces_per_box) || 1);
-      const bCount = Math.max(0, Number(line.box_count) || 0);
-      const boxTotal = Math.max(0, Number(value) || 0);
-      const pieces = line.purchase_unit === 'media_caja'
-        ? bCount * getHalfBoxPieces(pPerBox)
-        : bCount * pPerBox;
-      const pieceCost = pieces > 0 ? boxTotal / pieces : 0;
-      return { ...line, box_price: value, price_input: pieceCost.toFixed(4) };
-    }
-    if (key === 'pieces_per_box' && typeof value === 'string') {
-      const pPerBox = Math.max(1, Number(value) || 1);
-      const bCount = Math.max(0, Number(line.box_count) || 0);
-      const pieces = line.purchase_unit === 'media_caja'
-        ? bCount * getHalfBoxPieces(pPerBox)
-        : bCount * pPerBox;
-      const boxTotal = Math.max(0, Number(line.box_price) || 0);
-      const pieceCost = pieces > 0 ? boxTotal / pieces : 0;
-      return { ...line, pieces_per_box: value, price_input: pieceCost.toFixed(4) };
-    }
-    if (key === 'box_count' && typeof value === 'string') {
-      const pPerBox = Math.max(1, Number(line.pieces_per_box) || 1);
-      const bCount = Math.max(0, Number(value) || 0);
-      const pieces = line.purchase_unit === 'media_caja'
-        ? bCount * getHalfBoxPieces(pPerBox)
-        : bCount * pPerBox;
-      const boxTotal = Math.max(0, Number(line.box_price) || 0);
-      const pieceCost = pieces > 0 ? boxTotal / pieces : 0;
-      return { ...line, box_count: value, price_input: pieceCost.toFixed(4) };
-    }
-    return { ...line, [key]: value };
-  }));
-
-  const triggerProductHighlightAndFocusQty = (lineIndex: number, isBoxUnit = false) => {
-    setHighlightedLineIndex(lineIndex);
-    window.setTimeout(() => {
-      if (isBoxUnit) {
-        const boxEl = document.getElementById('purchase-box-count-input') as HTMLInputElement | null;
-        if (boxEl) {
-          boxEl.focus();
-          try { boxEl.select(); } catch { /* ignore */ }
-          return;
-        }
-      }
-      const qtyEl = qtyFocusRef.current || quantityInputRef.current || lineInputRefs.current[lineIndex];
-      if (qtyEl) {
-        qtyEl.focus();
-        try { qtyEl.select(); } catch { /* ignore */ }
-      }
-    }, 45);
-  };
-
-  const buildLineFromProduct = (product: Product, baseLine?: LineItem): LineItem => {
-    const line = baseLine ?? blankLine();
-    const isBulk = product.bulk ?? false;
-    const cost = branchCost(product);
-    const mem = rememberedFormats[product.id];
-    const defaultUnit: PurchaseUnit = isBulk ? 'granel' : (mem?.purchase_unit ?? 'pieza');
-    const piecesPerBox = mem?.pieces_per_box && mem.pieces_per_box > 0 ? mem.pieces_per_box : Number(line.pieces_per_box || 1);
-    const boxCountVal = mem?.box_count && mem.box_count > 0 ? mem.box_count : Number(line.box_count || 1);
-    const codeStr = product.barcode || product.sku || product.barcode_2 || '';
-    const defaultTax: TaxType = mem?.tax_type
-      ? mem.tax_type
-      : product.tax_rate === 16 && product.ieps_rate === 8
-        ? 'iva_16_ieps_8'
-        : product.tax_rate === 16
-          ? 'iva_16'
-          : product.ieps_rate === 8
-            ? 'ieps_8'
-            : 'sin_impuesto';
+    // Mantener margen previo o sugerir redondeo comercial hacia arriba
+    const oldCost = raw.previous_cost > 0 ? raw.previous_cost : finalUnitCost;
+    const ratio = oldCost > 0 && raw.current_sale_price > 0 ? raw.current_sale_price / oldCost : 1.25;
+    const rawSuggested = finalUnitCost * Math.max(1.05, ratio);
+    const suggestedSalePrice =
+      raw.current_sale_price > 0 && Math.abs(finalUnitCost - raw.previous_cost) < 0.0001
+        ? raw.current_sale_price
+        : roundCommercialUp(rawSuggested);
 
     return {
-      ...line,
-      product_id: product.id,
-      product_code: codeStr,
-      product_name: product.name,
-      image_url: resolveCachedProductImage(product, [codeStr, product.name, line.product_code]),
-      price_input: String(cost),
-      box_count: String(boxCountVal),
-      pieces_per_box: String(piecesPerBox),
-      box_price: String((cost * piecesPerBox).toFixed(2)),
-      piece_quantity: defaultUnit === 'pieza' ? '1' : String(boxCountVal * piecesPerBox),
-      tax_type: defaultTax,
-      purchase_unit: defaultUnit,
-      unit_label: product.unit ?? 'pieza',
-      original_cost_price: cost,
+      ...raw,
+      unit_type: safeUnitType,
+      pieces_per_box: safePiecesPerBox,
+      quantity: safeQty,
+      total_pieces: totalPieces,
+      box_cost: boxCost,
+      unit_cost: unitCost,
+      subtotal_without_tax: subtotalWithoutTax,
+      tax_amount: taxAmount,
+      total_with_tax: totalWithTax,
+      final_unit_cost: finalUnitCost,
+      suggested_sale_price: suggestedSalePrice,
     };
+  }, []);
+
+  // ==========================================================================
+  // SELECCIÓN DE PRODUCTO Y VALIDACIÓN ESTRICTA DE PROVEEDORES
+  // ==========================================================================
+
+  const selectProductForCapture = useCallback(
+    (product: Product) => {
+      const currentSupplier = suppliers.find((s) => s.id === supplierId);
+      const supplierEntries = latestSupplierPrices[product.id] || [];
+
+      // 1. Último precio con el proveedor actual (o el más reciente registrado)
+      const currentSupEntry = supplierEntries.find((e) => e.supplier_id === supplierId);
+      const lastSupplierName = currentSupEntry?.supplier_name || currentSupplier?.name || '';
+      const lastSupplierCost =
+        currentSupEntry && currentSupEntry.unit_cost > 0
+          ? currentSupEntry.unit_cost
+          : Number(product.cost_price) || 0;
+
+      // 2. Buscar "Llega más barato" SOLO entre OTROS proveedores distintos al actual
+      // y comparando contra el precio vigente actual (nunca precios históricos viejos del mismo proveedor)
+      const baseComparisonCost = Number(product.cost_price) || lastSupplierCost;
+      const otherSuppliersCheaper = supplierEntries
+        .filter(
+          (e) =>
+            e.supplier_id !== supplierId &&
+            e.supplier_id !== 'unknown' &&
+            e.unit_cost > 0 &&
+            e.unit_cost < baseComparisonCost - 0.009
+        )
+        .sort((a, b) => a.unit_cost - b.unit_cost);
+
+      const bestOtherSupplier = otherSuppliersCheaper[0] || null;
+
+      const defaultUnitCost = round6(Number(product.cost_price) || lastSupplierCost || 0);
+      const ppb = Math.max(1, Number(product.pieces_per_box) || 1);
+
+      const initialItem: PurchaseLineItem = recalculateLineItem({
+        id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
+        product_id: product.id,
+        barcode: product.barcode,
+        name: product.name,
+        unit_type: 'piece',
+        pieces_per_box: ppb,
+        quantity: 1,
+        total_pieces: 1,
+        box_cost: round6(defaultUnitCost * ppb),
+        unit_cost: defaultUnitCost,
+        tax_type: product.tax_type || 'none',
+        tax_amount: 0,
+        subtotal_without_tax: defaultUnitCost,
+        total_with_tax: defaultUnitCost,
+        final_unit_cost: defaultUnitCost,
+        previous_cost: Number(product.cost_price) || 0,
+        current_sale_price: Number(product.sale_price) || 0,
+        suggested_sale_price: Number(product.sale_price) || 0,
+        last_supplier_id: supplierId || null,
+        last_supplier_name: lastSupplierName,
+        last_supplier_cost: lastSupplierCost,
+        cheaper_supplier_id: bestOtherSupplier?.supplier_id || null,
+        cheaper_supplier_name: bestOtherSupplier?.supplier_name || undefined,
+        cheaper_supplier_cost: bestOtherSupplier?.unit_cost || undefined,
+      });
+
+      setEditingItem(initialItem);
+      setSearchQuery('');
+      setShowDropdown(false);
+    },
+    [suppliers, supplierId, latestSupplierPrices, recalculateLineItem]
+  );
+
+  // ==========================================================================
+  // MANEJADORES DE CAMBIO EN LA PARTIDA ACTUAL (UNIDAD, CAJAS, COSTOS)
+  // ==========================================================================
+
+  const handleUnitTypeChange = (newUnitType: 'piece' | 'box') => {
+    if (!editingItem) return;
+    if (newUnitType === 'box') {
+      // Al cambiar a Caja, si pieces_per_box era 1, sugerir al menos 1 (o conservar el configurado)
+      // y calcular el costo de la caja a partir del costo unitario vigente
+      const ppb = editingItem.pieces_per_box > 1 ? editingItem.pieces_per_box : 1;
+      const computedBoxCost = round6(editingItem.unit_cost * ppb);
+      setEditingItem(
+        recalculateLineItem({
+          ...editingItem,
+          unit_type: 'box',
+          pieces_per_box: ppb,
+          box_cost: computedBoxCost,
+        })
+      );
+    } else {
+      // Al regresar a Pieza, conservar el costo unitario por pieza calculado
+      setEditingItem(
+        recalculateLineItem({
+          ...editingItem,
+          unit_type: 'piece',
+          unit_cost: round6(editingItem.unit_cost),
+        })
+      );
+    }
   };
 
-  const applyProductToLine = (product: Product, lineIndex: number) => {
+  const handlePiecesPerBoxChange = (newPpbRaw: number) => {
+    if (!editingItem) return;
+    const newPpb = Math.max(1, Math.floor(newPpbRaw || 1));
+    // Mantener el costo por caja capturado y actualizar el costo por pieza
+    setEditingItem(
+      recalculateLineItem({
+        ...editingItem,
+        pieces_per_box: newPpb,
+      })
+    );
+  };
+
+  const handleQuantityChange = (newQtyRaw: number) => {
+    if (!editingItem) return;
+    const newQty = Math.max(0, newQtyRaw);
+    setEditingItem(
+      recalculateLineItem({
+        ...editingItem,
+        quantity: newQty,
+      })
+    );
+  };
+
+  const handleCostInputChange = (valRaw: number) => {
+    if (!editingItem) return;
+    const val = Math.max(0, valRaw);
+    if (editingItem.unit_type === 'box') {
+      setEditingItem(
+        recalculateLineItem({
+          ...editingItem,
+          box_cost: val,
+        })
+      );
+    } else {
+      setEditingItem(
+        recalculateLineItem({
+          ...editingItem,
+          unit_cost: val,
+        })
+      );
+    }
+  };
+
+  const handleTaxChange = (newTax: 'none' | 'iva' | 'ieps' | 'both') => {
+    if (!editingItem) return;
+    setEditingItem(
+      recalculateLineItem({
+        ...editingItem,
+        tax_type: newTax,
+      })
+    );
+  };
+
+  const handleSaveEditingLine = () => {
+    if (!editingItem) return;
+    if (editingItem.quantity <= 0) {
+      showMessage('error', 'La cantidad debe ser mayor a 0.');
+      return;
+    }
+    if (editingItem.unit_type === 'box' && editingItem.pieces_per_box <= 1) {
+      showMessage(
+        'info',
+        'Verifica que "Piezas por caja" corresponda al contenido real de la caja.'
+      );
+    }
+
+    const finalized = recalculateLineItem(editingItem);
+
     setLineItems((prev) => {
-      const targetBase = prev[lineIndex] && prev[lineIndex].product_id === product.id
-        ? prev[lineIndex]
-        : blankLine();
-      const newEntry = buildLineFromProduct(product, targetBase);
-      const existingProducts = prev.filter((l, idx) => Boolean(l.product_id) && idx !== lineIndex);
-      return [newEntry, ...existingProducts];
+      const existingIdx = prev.findIndex((i) => i.id === finalized.id);
+      if (existingIdx >= 0) {
+        const copy = [...prev];
+        copy[existingIdx] = finalized;
+        return copy;
+      }
+      return [finalized, ...prev];
     });
-    setActiveLineIndex(0);
-    setCaptureQuery('');
-    setLiveDropdownOpen(false);
-    const mem = rememberedFormats[product.id];
-    const isBox = mem?.purchase_unit === 'caja' || mem?.purchase_unit === 'media_caja';
-    triggerProductHighlightAndFocusQty(0, isBox);
+
+    setSelectedLineId(finalized.id);
+    setEditingItem(null);
+    setTimeout(() => searchInputRef.current?.focus(), 50);
   };
 
-  const applySuggestedSupplierCostToLine = (lineIndex: number, targetSupplierId: string | null, unitCost: number) => {
-    if (unitCost <= 0) return;
-    if (targetSupplierId) {
-      setSupplierId(targetSupplierId);
-    }
-    setLineItems((prev) =>
-      prev.map((line, idx) => {
-        if (idx !== lineIndex) return line;
-        const pPerBox = Math.max(1, Number(line.pieces_per_box) || 1);
-        const bCount = Math.max(0, Number(line.box_count) || 1);
-        const pieces = line.purchase_unit === 'media_caja'
-          ? bCount * getHalfBoxPieces(pPerBox)
-          : line.purchase_unit === 'caja'
-            ? bCount * pPerBox
-            : Math.max(0, Number(line.piece_quantity) || 1);
-        const totalForBox = line.purchase_unit === 'caja' || line.purchase_unit === 'media_caja'
-          ? unitCost * Math.max(1, pieces)
-          : unitCost * pPerBox;
-        return {
-          ...line,
-          price_input: unitCost.toFixed(4),
-          box_price: totalForBox.toFixed(2),
-        };
-      }),
-    );
-  };
+  // ==========================================================================
+  // BÚSQUEDA Y ESCANEO DE CÓDIGO DE BARRAS
+  // ==========================================================================
 
-  const openScannerForLine = (lineIndex: number) => {
-    setScannerLineIndex(lineIndex);
-    setScannerOpen(true);
-  };
+  const filteredProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return products
+      .filter(
+        (p) =>
+          p.barcode?.toLowerCase().includes(q) ||
+          p.name?.toLowerCase().includes(q)
+      )
+      .slice(0, 12);
+  }, [products, searchQuery]);
 
-  const findProductByCode = async (code: string): Promise<Product | null> => {
-    const trimmed = sanitizeFilterValue(code);
-    if (!trimmed) return null;
-    const localMatch = products.find((p) =>
-      [p.barcode, p.barcode_2, p.sku].some((value) => value?.trim().toLowerCase() === trimmed.toLowerCase())
-    );
-    if (localMatch) return localMatch;
-    const { data, error: productError } = await supabase
-      .from('products')
-      .select('*')
-      .eq('active', true)
-      .or(`barcode.eq.${trimmed},barcode_2.eq.${trimmed},sku.eq.${trimmed}`)
-      .maybeSingle();
-    if (productError || !data) {
-      if (productError) console.error('product code lookup failed', productError);
-      return null;
-    }
-    const product = data as Product;
-    setProducts((prev) => prev.some((p) => p.id === product.id) ? prev : [...prev, product]);
-    return product;
-  };
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const q = searchQuery.trim().toLowerCase();
+      if (!q) return;
 
-  const handleScan = async (code: string) => {
-    if (!code.trim()) return;
-    const product = await findProductByCode(code);
-    if (product) {
-      applyProductToLine(product, -1);
-    }
-    setScannerOpen(false);
-    setScannerLineIndex(null);
-  };
+      const exactBarcode = products.find((p) => p.barcode?.toLowerCase() === q);
+      if (exactBarcode) {
+        selectProductForCapture(exactBarcode);
+        return;
+      }
 
-  const handleCaptureSearchSubmit = async () => {
-    const raw = captureQuery.trim();
-    if (!raw) {
-      setLiveDropdownOpen(true);
-      return;
-    }
-    const exactProduct = await findProductByCode(raw);
-    if (exactProduct) {
-      applyProductToLine(exactProduct, -1);
-      return;
-    }
-    setLiveDropdownOpen(true);
-  };
+      if (filteredProducts.length === 1) {
+        selectProductForCapture(filteredProducts[0]);
+        return;
+      }
 
-  const resetNewProductFields = (initialCode = '') => {
-    const clean = initialCode.trim();
-    setNpName('');
-    setNpSku(clean);
-    setNpBarcode1(clean);
-    setNpBarcode2('');
-    setNpDepartment(departments[0] ?? '');
-    setNpCategory(categories[0] ?? '');
-    setNpSupplierId(supplierId || '');
-    setNpUnit('pieza');
-    setNpTrackInventory(true);
-    setNpBulk(false);
-    setNpSharedPrices(true);
-    setNpCost('0');
-    setNpSalePrice('0');
-    setNpTaxMode('iva_16');
-    setNpMarginMode('porcentaje');
-    setNpMarginPct('0');
-    setNpImageUrl('');
-    setNpPhotoFile(null);
-    setNpStockQty('0');
-    setNpMinStock('0');
-    setNpFavorite(false);
-    setNpEarnPoints(true);
-    setNpSavedSuccess(null);
-  };
-
-  const restoreNewProductDraft = () => {
-    const d = loadNewProductDraft();
-    if (!d) return;
-    setNpName(d.npName || '');
-    setNpSku(d.npSku || '');
-    setNpBarcode1(d.npBarcode1 || '');
-    setNpBarcode2(d.npBarcode2 || '');
-    setNpDepartment(d.npDepartment || '');
-    setNpCategory(d.npCategory || '');
-    setNpSupplierId(d.npSupplierId || supplierId || '');
-    setNpUnit(d.npUnit || 'pieza');
-    setNpTrackInventory(d.npTrackInventory ?? true);
-    setNpBulk(d.npBulk ?? false);
-    setNpSharedPrices(d.npSharedPrices ?? true);
-    setNpCost(d.npCost || '0');
-    setNpSalePrice(d.npSalePrice || '0');
-    setNpTaxMode(d.npTaxMode || 'iva_16');
-    setNpMarginMode(d.npMarginMode || 'porcentaje');
-    setNpMarginPct(d.npMarginPct || '0');
-    setNpImageUrl(d.npImageUrl || '');
-    setNpStockQty(d.npStockQty || '0');
-    setNpMinStock(d.npMinStock || '0');
-    setNpFavorite(d.npFavorite ?? false);
-    setNpEarnPoints(d.npEarnPoints ?? true);
-    setNpSavedSuccess(null);
-    setNpDraftAvailable(false);
-    setNewProductOpen(true);
-  };
-
-  const openFullNewProductModal = (initialCode: string) => {
-    const existingDraft = loadNewProductDraft();
-    if (existingDraft && !initialCode.trim()) {
-      restoreNewProductDraft();
-      return;
-    }
-    resetNewProductFields(initialCode);
-    setError(null);
-    setNewProductOpen(true);
-  };
-
-  const [npPhotoFile, setNpPhotoFile] = useState<File | null>(null);
-
-  const handlePhotoFileChange = (file?: File) => {
-    if (!file) return;
-    setNpPhotoFile(file);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result ?? '');
-      setNpImageUrl(result);
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const compressImageToDataUrl = async (file: File): Promise<string> => {
-    return await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const raw = String(reader.result ?? '');
-        if (!raw.startsWith('data:image/')) {
-          resolve(raw);
-          return;
-        }
-        const img = new Image();
-        img.onload = () => {
-          try {
-            const maxDim = 480;
-            let w = img.width || 300;
-            let h = img.height || 300;
-            if (w > maxDim || h > maxDim) {
-              if (w >= h) {
-                h = Math.round((h * maxDim) / w);
-                w = maxDim;
-              } else {
-                w = Math.round((w * maxDim) / h);
-                h = maxDim;
-              }
-            }
-            const canvas = document.createElement('canvas');
-            canvas.width = w;
-            canvas.height = h;
-            const ctx = canvas.getContext('2d');
-            if (!ctx) {
-              resolve(raw);
-              return;
-            }
-            ctx.drawImage(img, 0, 0, w, h);
-            const compressed = canvas.toDataURL('image/jpeg', 0.72);
-            resolve(compressed || raw);
-          } catch {
-            resolve(raw);
-          }
-        };
-        img.onerror = () => resolve(raw);
-        img.src = raw;
-      };
-      reader.onerror = () => resolve('');
-      reader.readAsDataURL(file);
-    });
-  };
-
-  const resolveProductImageUrl = async (productName: string): Promise<string | null> => {
-    let preparedDataUrl = npImageUrl.trim();
-    if (npPhotoFile) {
-      preparedDataUrl = await compressImageToDataUrl(npPhotoFile);
-      try {
-        const ext = (npPhotoFile.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
-        const safeSlug = productName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'producto';
-        const path = `products/${Date.now()}-${safeSlug}.${ext}`;
-        const buckets = ['products', 'product-images', 'images', 'uploads'];
-        for (const bucket of buckets) {
-          const up = await supabase.storage.from(bucket).upload(path, npPhotoFile, { upsert: true });
-          if (!up.error) {
-            const pub = supabase.storage.from(bucket).getPublicUrl(path);
-            if (pub?.data?.publicUrl) {
-              cacheProductImage([productName, npBarcode1, npBarcode2, npSku], pub.data.publicUrl);
-              return pub.data.publicUrl;
-            }
-          }
-        }
-      } catch (e) {
-        console.warn('Storage upload fallback to data/url:', e);
+      if (filteredProducts.length === 0) {
+        setNewProductDraft((prev) => ({
+          ...prev,
+          barcode: /^\d+$/.test(q) ? q : prev.barcode,
+          name: !/^\d+$/.test(q) ? searchQuery.trim().toUpperCase() : prev.name,
+        }));
+        setShowNewProductModal(true);
       }
     }
-    const clean = (preparedDataUrl || npImageUrl).trim();
-    if (clean) {
-      cacheProductImage([productName, npBarcode1, npBarcode2, npSku], clean);
-      return clean;
-    }
-    return null;
   };
 
-  const computedMarginPct = useMemo(() => {
-    const c = Number(npCost) || 0;
-    const s = Number(npSalePrice) || 0;
-    if (c <= 0 || s <= 0) return '0.0';
-    return (((s - c) / c) * 100).toFixed(1);
-  }, [npCost, npSalePrice]);
+  // ==========================================================================
+  // TOTALES GENERALES DEL DOCUMENTO
+  // ==========================================================================
 
-  const handleCreateFullProduct = async () => {
-    if (!npName.trim()) return;
-    setNpSaving(true);
+  const totals = useMemo(() => {
+    let subtotal = 0;
+    let tax = 0;
+    let total = 0;
+    let totalPieces = 0;
+
+    for (const item of lineItems) {
+      subtotal += item.subtotal_without_tax;
+      tax += item.tax_amount;
+      total += item.total_with_tax;
+      totalPieces += item.total_pieces;
+    }
+
+    return {
+      subtotal: round2(subtotal),
+      tax: round2(tax),
+      total: round2(total),
+      totalPieces,
+    };
+  }, [lineItems]);
+
+  // ==========================================================================
+  // CREACIÓN DE PRODUCTO NUEVO DESDE COMPRA
+  // ==========================================================================
+
+  const handleCreateNewProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newProductDraft.name.trim()) {
+      showMessage('error', 'El nombre del producto es obligatorio.');
+      return;
+    }
+
     try {
-      const costNum = Math.max(0, Number(npCost) || 0);
-      const saleNum = Math.max(0, Number(npSalePrice) || 0);
-      const finalImageUrl = await resolveProductImageUrl(npName.trim());
-      const basePayload: Record<string, unknown> = {
-        name: npName.trim(),
-        sku: npSku.trim() || null,
-        barcode: npBarcode1.trim() || null,
-        barcode_2: npBarcode2.trim() || null,
-        department: npDepartment.trim() || null,
-        category: npCategory.trim() || null,
-        supplier_id: npSupplierId || null,
-        unit: npBulk ? 'kg' : npUnit,
-        track_inventory: npTrackInventory,
-        bulk: npBulk,
-        prices_shared: npSharedPrices,
-        cost_price: costNum,
-        sale_price: saleNum,
-        tax_rate: npTaxMode === 'iva_16' ? 16 : 0,
-        ieps_rate: npTaxMode === 'ieps_8' ? 8 : 0,
-        image_url: finalImageUrl,
-        favorite: npFavorite,
-        earn_points: npEarnPoints,
+      const cleanSalePrice = roundCommercialUp(Number(newProductDraft.sale_price) || 0);
+      const cleanCostPrice = round6(Number(newProductDraft.cost_price) || 0);
+      const cleanPpb = Math.max(1, Math.floor(Number(newProductDraft.pieces_per_box) || 1));
+
+      const payload = {
+        barcode: newProductDraft.barcode.trim() || `INT-${Date.now()}`,
+        name: newProductDraft.name.trim().toUpperCase(),
+        category: newProductDraft.category || 'Abarrotes',
+        pieces_per_box: cleanPpb,
+        cost_price: cleanCostPrice,
+        sale_price: cleanSalePrice,
+        stock: 0,
+        min_stock: Number(newProductDraft.min_stock) || 5,
+        tax_type: newProductDraft.tax_type,
+        supplier_id: supplierId || null,
+        branch_id: branchId,
         active: true,
       };
 
-      let createdData: Product | null = null;
-      let lastErr: { message?: string; details?: string; hint?: string } | null = null;
-      const candidatePayloads: Array<Record<string, unknown>> = [
-        basePayload,
-        Object.fromEntries(Object.entries(basePayload).filter(([k]) => k !== 'prices_shared')),
-        Object.fromEntries(Object.entries(basePayload).filter(([k]) => !['prices_shared', 'barcode_2', 'earn_points'].includes(k))),
-        {
-          name: npName.trim(),
-          barcode: npBarcode1.trim() || null,
-          sku: npSku.trim() || null,
-          cost_price: costNum,
-          sale_price: saleNum,
-          image_url: finalImageUrl,
-          active: true,
-        },
-      ];
+      const { data, error } = await supabase
+        .from('products')
+        .insert([payload])
+        .select()
+        .single();
 
-      for (const candidate of candidatePayloads) {
-        const res = await supabase.from('products').insert(candidate).select('*').maybeSingle();
-        if (!res.error && res.data) {
-          createdData = res.data as Product;
-          lastErr = null;
-          break;
-        }
-        lastErr = res.error;
-      }
+      if (error) throw error;
 
-      if (!createdData) {
-        console.error('full product create failed', lastErr);
-        const reason = lastErr?.message ? ` (${lastErr.message})` : '';
-        setError(`No se pudo guardar el nuevo producto${reason}.`);
-        return;
-      }
-      let resolvedImg = (createdData as Product).image_url || finalImageUrl || null;
-      if (finalImageUrl && !(createdData as Product).image_url && (createdData as Product).id) {
-        const { error: imgUpdErr } = await supabase
-          .from('products')
-          .update({ image_url: finalImageUrl })
-          .eq('id', (createdData as Product).id);
-        if (!imgUpdErr) {
-          resolvedImg = finalImageUrl;
-        }
-      }
-      const created: Product = {
-        ...(createdData as Product),
-        image_url: resolvedImg,
-      };
-      cacheProductImage(
-        [created.id, created.barcode, created.barcode_2, created.sku, created.name, npBarcode1, npBarcode2, npSku],
-        resolvedImg,
-      );
-      if (currentBranch && (Number(npStockQty) > 0 || Number(npMinStock) > 0)) {
-        await supabase.from('product_stock').insert({
-          product_id: created.id,
-          branch_id: currentBranch.id,
-          quantity: Number(npStockQty) || 0,
-          min_stock: Number(npMinStock) || 0,
+      if (data) {
+        setProducts((prev) => [data, ...prev]);
+        selectProductForCapture(data);
+        sessionStorage.removeItem(NEW_PRODUCT_DRAFT_KEY);
+        localStorage.removeItem(NEW_PRODUCT_DRAFT_KEY);
+        setNewProductDraft({
+          barcode: '',
+          name: '',
+          category: 'Abarrotes',
+          pieces_per_box: 1,
+          cost_price: 0,
+          sale_price: 0,
+          tax_type: 'none',
+          min_stock: 5,
         });
+        setShowNewProductModal(false);
+        showMessage('success', 'Producto creado y listo para capturar.');
       }
-      setProducts((prev) => [created, ...prev]);
-      clearNewProductDraft();
-      setNpDraftAvailable(false);
-      setError(null);
-      setLiveDropdownOpen(false);
-      setNpSavedSuccess({ product: created, name: created.name });
-    } finally {
-      setNpSaving(false);
+    } catch (err: any) {
+      showMessage('error', err?.message || 'Error al crear el producto.');
     }
   };
 
-  const save = async () => {
-    if (!user || !currentBranch) return;
-    if (!supplierId) { setError('Selecciona un proveedor.'); return; }
-    if (tab === 'purchases' && cashExit && !cashBoxId) { setError('Selecciona la caja de origen para registrar la salida.'); return; }
-    const selectedCashBox = cashBoxes.find((box) => box.id === cashBoxId);
-    if (tab === 'purchases' && cashExit && selectedCashBox?.active === false) { setError('La caja seleccionada no está activa.'); return; }
-    const canRegisterCashExit = Boolean(tab === 'purchases' && cashExit && selectedCashBox?.registerId);
-    const validLines = lineItems.filter((l) => l.product_id);
-    if (validLines.length === 0) { setError('Agrega al menos un producto.'); return; }
-    if (validLines.some((line) => calculateLine(line).pieces <= 0)) { setError('Cada producto debe tener una cantidad válida.'); return; }
-    setSaving(true); setError(null); setEmailMessage(null);
+  // ==========================================================================
+  // CONFIRMACIÓN DE COMPRA / PEDIDO Y FLUJO DE CAMBIO DE PRECIOS
+  // ==========================================================================
 
-    for (const line of validLines) {
-      saveRememberedFormat(line.product_id, {
-        purchase_unit: line.purchase_unit,
-        pieces_per_box: Math.max(1, Number(line.pieces_per_box) || 1),
-        box_count: Math.max(1, Number(line.box_count) || 1),
-        tax_type: line.tax_type,
-        updatedAt: new Date().toISOString(),
-      });
+  const handleInitiateConfirm = () => {
+    if (lineItems.length === 0) {
+      showMessage('error', 'Agrega al menos un producto antes de confirmar.');
+      return;
     }
-    setRememberedFormats(readRememberedFormats());
 
-    const itemPayload: PurchaseReceiptLine[] = validLines.map((line) => {
-      const value = calculateLine(line);
-      return {
-        product_id: line.product_id, product_name: line.product_name, quantity: value.pieces,
-        unit_cost: value.after, line_total: value.afterTotal, purchase_unit: line.purchase_unit,
-        box_count: (line.purchase_unit === 'caja' || line.purchase_unit === 'media_caja') ? Number(line.box_count) : 0,
-        pieces_per_box: (line.purchase_unit === 'caja' || line.purchase_unit === 'media_caja') ? Number(line.pieces_per_box) : 1,
-        piece_quantity: value.pieces, tax_type: line.tax_type, includes_tax: line.includes_tax,
-        unit_cost_before_tax: value.before, unit_cost_after_tax: value.after,
-        line_subtotal_before_tax: value.beforeTotal, line_subtotal_after_tax: value.afterTotal,
-        tax_amount: value.taxTotal,
-      } as PurchaseReceiptLine & Record<string, unknown>;
-    });
-    const folio = purchaseFolio || generateFolio(tab === 'purchases' ? 'C' : 'P');
-    const common = {
-      branch_id: currentBranch.id, supplier_id: supplierId, user_id: user.id, folio,
-      subtotal_before_tax: totals.before, subtotal_after_tax: totals.after,
-      tax_total: totals.tax, total: totals.after,
-      status: tab === 'purchases' ? 'recibida' : 'pendiente',
-    };
-
-    if (tab === 'purchases') {
-      const selectedBoxObj = cashBoxes.find((box) => box.id === cashBoxId);
-      const creatorName = (profile?.full_name || user.email || 'Usuario').trim();
-      const creatorContact = [profile?.position, profile?.email || user.email].filter(Boolean).join(' · ');
-      const linkedOrderObj = sourceOrderId ? orders.find((o) => o.id === sourceOrderId) : undefined;
-      const initialMeta: PurchaseExtraMeta = {
-        payment_method: paymentMethod,
-        cash_box_id: cashBoxId || undefined,
-        cash_box_name: selectedBoxObj?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : undefined),
-        cash_exit: Boolean(cashExit),
-        cash_register_id: selectedBoxObj?.registerId ?? null,
-        created_by_name: creatorName,
-        created_by_contact: creatorContact,
-        source_order_folio: linkedOrderObj?.folio,
-        applied_price_changes: [],
-      };
-      const purchasePayloadWithMeta = {
-        ...common,
-        notes: JSON.stringify(initialMeta),
-      };
-      let insertRes = await supabase.from('purchases').insert(purchasePayloadWithMeta).select().maybeSingle();
-      if (insertRes.error && /notes/i.test(insertRes.error.message || '')) {
-        insertRes = await supabase.from('purchases').insert(common).select().maybeSingle();
-      }
-      const { data, error: purchaseError } = insertRes;
-      if (purchaseError || !data) { console.error(purchaseError); setError('No se pudo guardar la compra.'); setSaving(false); return; }
-      const { error: itemError } = await supabase.from('purchase_items').insert(itemPayload.map((item) => ({ ...item, purchase_id: data.id })));
-      if (itemError) { console.error(itemError); setError('La compra se guardó, pero no se pudieron guardar sus productos.'); setSaving(false); return; }
-      for (const item of itemPayload) {
-        const pid = (item as unknown as { product_id: string }).product_id;
-        const { data: stock } = await supabase.from('product_stock').select('id, quantity').eq('product_id', pid).eq('branch_id', currentBranch.id).maybeSingle();
-        if (stock) await supabase.from('product_stock').update({ quantity: Number(stock.quantity) + item.quantity }).eq('id', stock.id);
-        else await supabase.from('product_stock').insert({ product_id: pid, branch_id: currentBranch.id, quantity: item.quantity, min_stock: 0 });
-      }
-
-      if (sourceOrderId) {
-        await supabase.from('supplier_orders').update({ status: 'recibido' }).eq('id', sourceOrderId);
-        setSourceOrderId(null);
-      }
-
-      const changes: PriceChangeEntry[] = [];
-      const uniqueProductCosts = new Map<string, number>();
-      for (const item of itemPayload) {
-        const pid = (item as unknown as { product_id: string }).product_id;
-        if (!uniqueProductCosts.has(pid)) {
-          uniqueProductCosts.set(pid, item.unit_cost_after_tax);
+    // Si es compra real (entrada de mercancía), revisar si hubo variación de costo
+    if (activeTab === 'purchase') {
+      const changes: PriceChangeItem[] = [];
+      for (const item of lineItems) {
+        const diff = Math.abs(item.final_unit_cost - item.previous_cost);
+        if (diff >= 0.01) {
+          const suggested = roundCommercialUp(
+            item.suggested_sale_price > 0
+              ? item.suggested_sale_price
+              : item.final_unit_cost * 1.25
+          );
+          const margin =
+            suggested > 0
+              ? round2(((suggested - item.final_unit_cost) / suggested) * 100)
+              : 0;
+          changes.push({
+            product_id: item.product_id,
+            barcode: item.barcode,
+            name: item.name,
+            old_cost: item.previous_cost,
+            new_cost: item.final_unit_cost,
+            old_sale_price: item.current_sale_price,
+            new_sale_price: suggested,
+            margin_percent: margin,
+            apply_change: true,
+          });
         }
       }
-      for (const [productId, newCost] of uniqueProductCosts) {
-        const { data: prod } = await supabase.from('products').select('id, name, cost_price, sale_price, price_2, price_3, tax_rate, ieps_rate, sku, barcode, barcode_2, prices_shared').eq('id', productId).maybeSingle();
-        if (prod) {
-          const product = prod as Product;
-          const { data: branchRow } = await supabase.from('product_branch_prices').select('*').eq('product_id', productId).eq('branch_id', currentBranch.id).maybeSingle();
-          const current = effectivePrices(product, (branchRow as ProductBranchPrice | null) ?? undefined);
-          const oldCost = current.cost_price;
-          const marginRatio = oldCost > 0 && current.sale_price > 0 ? current.sale_price / oldCost : 1;
-          const suggestedSalePrice = oldCost > 0 && Math.abs(oldCost - newCost) > 0.001
-            ? Math.ceil(newCost * marginRatio)
-            : current.sale_price;
-          if (Math.abs(oldCost - newCost) > 0.001) {
-            changes.push({
-              product: { ...product, ...current },
-              oldCost,
-              newCost,
-              diff: newCost - oldCost,
-              newSalePrice: String(suggestedSalePrice),
-              newPrice2: String(current.price_2 ?? 0),
-              newPrice3: String(current.price_3 ?? 0),
-            });
-          }
-          const saved = await saveProductPrices(product, currentBranch.id, { ...current, cost_price: newCost });
-          if (!saved) console.error('Failed to update cost_price', productId);
-        }
-      }
-      if (canRegisterCashExit && selectedCashBox?.registerId) {
-        const { error: cashError } = await supabase.from('cash_movements').insert({
-          cash_register_id: selectedCashBox.registerId,
-          type: 'egreso',
-          amount: totals.after,
-          reason: `Compra ${folio} · ${selectedSupplier?.commercial_name || selectedSupplier?.name || 'Proveedor'}`,
-        });
-        if (cashError) console.error('purchase cash exit failed', cashError);
-      }
-
-      const defaultRecipient = await fetchCashReportRecipient().catch(() => '');
-      if (defaultRecipient && !recipientEmail) setRecipientEmail(defaultRecipient);
-
-      const createdAt = purchaseDate ? `${purchaseDate} ${new Date().toLocaleTimeString('es-MX')}` : new Date().toLocaleString('es-MX');
-      const supplierName = selectedSupplier?.commercial_name || selectedSupplier?.name || 'Proveedor';
-      const payment = paymentMethod === 'efectivo' ? 'Efectivo' : paymentMethod === 'transferencia' ? 'Transferencia' : paymentMethod === 'tarjeta' ? 'Tarjeta' : 'Crédito';
-      const userName = profile?.full_name || user.email || 'Usuario';
-      const userContact = [profile?.position, profile?.email || user.email].filter(Boolean).join(' · ');
-      const cashBoxLabel = selectedCashBox?.name ?? '';
-      const pdf = await buildPurchasePdfDocument({
-        branchName: currentBranch.name,
-        supplierName,
-        folio,
-        userName,
-        userContact,
-        lines: itemPayload,
-        subtotal: totals.before,
-        tax: totals.tax,
-        total: totals.after,
-        payment,
-        cashBox: cashBoxLabel,
-        createdAt,
-      });
-      const receiptData: PurchaseReceipt = {
-        folio,
-        pdfUrl: pdf.url,
-        pdfBase64: pdf.pdfBase64,
-        report: pdf.report,
-        supplierName,
-        branchName: currentBranch.name,
-        payment,
-        cashBox: cashBoxLabel,
-        subtotal: totals.before,
-        tax: totals.tax,
-        total: totals.after,
-        cashExit: Boolean(tab === 'purchases' && cashExit),
-        createdAt,
-        userName,
-        userContact,
-        validationCode: pdf.validationCode,
-        lines: itemPayload,
-        pendingPriceChanges: changes,
-      };
-      setPurchaseReceipt(receiptData);
-      setSaving(false); setOpen(false); setShowCheckoutStep(false); clearDraft(); setHasDraft(false); await load();
 
       if (changes.length > 0) {
         setPriceChanges(changes);
         setPriceChangeIndex(0);
-        setPriceChangeFolio(folio);
-        setPriceChangePurchaseId((data as { id?: string })?.id);
-        setReviewOpen(true);
-      } else {
-        clearPriceChangeDraft();
-        setPriceChangeDraftAvailable(null);
-      }
-    } else {
-      const { data, error: orderError } = await supabase.from('supplier_orders').insert(common).select().maybeSingle();
-      if (orderError || !data) { console.error(orderError); setError('No se pudo guardar el pedido.'); setSaving(false); return; }
-      const { error: itemError } = await supabase.from('supplier_order_items').insert(itemPayload.map((item) => ({ ...item, supplier_order_id: data.id })));
-      if (itemError) { console.error(itemError); setError('El pedido se guardó, pero no se pudieron guardar sus productos.'); setSaving(false); return; }
-      setSaving(false); setOpen(false); setShowCheckoutStep(false); clearDraft(); setHasDraft(false); await load();
-    }
-  };
-
-  const handleConfirmPriceChanges = async () => {
-    if (!currentBranch) return;
-    setConfirmingPriceChanges(true);
-    try {
-      const editedNames: string[] = [];
-      const appliedRecords: AppliedPriceChangeRecord[] = [];
-      for (const ch of priceChanges) {
-        const parsedSale = Math.max(0, Number(ch.newSalePrice) || 0);
-        const parsedP2 = Math.max(0, Number(ch.newPrice2) || 0);
-        const parsedP3 = Math.max(0, Number(ch.newPrice3) || 0);
-        const savedOk = await saveProductPrices(ch.product, currentBranch.id, {
-          cost_price: ch.newCost,
-          sale_price: parsedSale,
-          price_2: parsedP2,
-          price_3: parsedP3,
-        });
-        if (savedOk) {
-          editedNames.push(`${ch.product.name} (${formatCurrency(parsedSale)})`);
-          const profitPerPiece = parsedSale - ch.newCost;
-          const marginPct = parsedSale > 0 ? (profitPerPiece / parsedSale) * 100 : 0;
-          appliedRecords.push({
-            product_id: ch.product.id,
-            product_name: ch.product.name,
-            old_cost: ch.oldCost,
-            new_cost: ch.newCost,
-            old_sale_price: Number(ch.product.sale_price || 0),
-            new_sale_price: parsedSale,
-            old_price_2: Number(ch.product.price_2 || 0),
-            new_price_2: parsedP2,
-            old_price_3: Number(ch.product.price_3 || 0),
-            new_price_3: parsedP3,
-            profit_per_piece: profitPerPiece,
-            margin_pct: marginPct,
-          });
-        }
-      }
-
-      if (priceChangePurchaseId && appliedRecords.length > 0) {
-        const targetPurchase = purchases.find((p) => p.id === priceChangePurchaseId);
-        const existingMeta = parsePurchaseMeta(targetPurchase?.notes);
-        const nextMeta: PurchaseExtraMeta = {
-          ...existingMeta,
-          applied_price_changes: appliedRecords,
-        };
-        await supabase.from('purchases').update({ notes: JSON.stringify(nextMeta) }).eq('id', priceChangePurchaseId);
-      }
-
-      clearPriceChangeDraft();
-      setPriceChangeDraftAvailable(null);
-      setPurchaseReceipt((prev) => prev ? { ...prev, pendingPriceChanges: [] } : prev);
-      setReviewOpen(false);
-      setPriceChangeIndex(0);
-      await load();
-      if (editedNames.length > 0 && viewItem) {
-        setViewNotice({
-          type: 'warning',
-          text: `Precios actualizados en esta compra: ${editedNames.join(', ')}. Si cancelas esta compra, revisa o restaura manualmente los precios editados de venta.`,
-        });
-      }
-    } finally {
-      setConfirmingPriceChanges(false);
-    }
-  };
-
-  const sendReceiptEmail = async () => {
-    if (!purchaseReceipt) return;
-    setEmailSending(true); setEmailMessage(null);
-    try {
-      const targetEmail = (recipientEmail.trim() || (await fetchCashReportRecipient()) || user?.email || '').trim();
-      if (!targetEmail) {
-        throw new Error('Ingresa un correo destino o configura el correo de gerencia.');
-      }
-      const linesSummary = purchaseReceipt.lines
-        .map((l) => `- ${l.product_name} (${l.quantity} pzas): ${formatCurrency(l.line_subtotal_after_tax)}`)
-        .join('\n');
-
-      const result = await sendBusinessEmail('PURCHASE_ORDER', {
-        to: targetEmail,
-        to_email: targetEmail,
-        email: targetEmail,
-        recipient: targetEmail,
-        subject: `Comprobante de Compra ${purchaseReceipt.folio} — ${purchaseReceipt.branchName}`,
-        folio: purchaseReceipt.folio,
-        branchName: purchaseReceipt.branchName,
-        storeName: purchaseReceipt.branchName,
-        supplierName: purchaseReceipt.supplierName,
-        total: formatCurrency(purchaseReceipt.total),
-        subtotal: formatCurrency(purchaseReceipt.subtotal),
-        tax: formatCurrency(purchaseReceipt.tax),
-        paymentMethod: purchaseReceipt.payment,
-        cashBox: purchaseReceipt.cashBox || 'No aplica',
-        validationCode: purchaseReceipt.validationCode,
-        report: `${purchaseReceipt.report}\n\nDetalle de partidas:\n${linesSummary}`,
-        pdfBase64: purchaseReceipt.pdfBase64,
-        attachmentBase64: purchaseReceipt.pdfBase64,
-        pdfName: `Compra_${purchaseReceipt.folio}.pdf`,
-      });
-      if (!result?.success) {
-        throw new Error(result?.error || 'El servicio de correo no confirmó el envío.');
-      }
-      setEmailMessage({ ok: true, text: `Comprobante enviado a ${targetEmail}.` });
-    } catch (err) {
-      setEmailMessage({
-        ok: false,
-        text: err instanceof Error ? err.message : 'No se pudo enviar el correo.',
-      });
-    } finally {
-      setEmailSending(false);
-    }
-  };
-
-  const printPurchaseTicketAndExit = () => {
-    if (!purchaseReceipt || !currentBranch) return;
-    const totalArticles = purchaseReceipt.lines.reduce((s, l) => s + Number(l.quantity || 0), 0);
-    const originBoxLabel = (purchaseReceipt.cashBox || (purchaseReceipt.cashExit ? 'CAJA 1' : 'NO APLICA')).toUpperCase();
-    const rows = buildOrderedPurchaseTicketRows({
-      lines: purchaseReceipt.lines,
-      totalArticles,
-      subVal: purchaseReceipt.subtotal,
-      taxVal: purchaseReceipt.tax,
-      totalVal: purchaseReceipt.total,
-      paymentLabel: purchaseReceipt.payment.toUpperCase(),
-      originBoxLabel,
-      createdLabel: purchaseReceipt.createdAt,
-      folioLabel: purchaseReceipt.folio,
-      supplierLabel: purchaseReceipt.supplierName.toUpperCase(),
-      userLabel: purchaseReceipt.userName.toUpperCase(),
-    });
-
-    void printCashTicket({
-      branch: currentBranch as Branch,
-      logoUrl: PROGRAM_LOGO,
-      storeName: currentBranch.name,
-      title: 'TICKET COMPROBANTE DE COMPRA',
-      folio: purchaseReceipt.folio,
-      cashierName: purchaseReceipt.userName.toUpperCase(),
-      createdAt: purchaseReceipt.createdAt,
-      currencySymbol: '$',
-      rows,
-      signatureLine: true,
-    });
-  };
-
-  const view = async (item: Purchase | SupplierOrder, type: Tab) => {
-    setViewItem(item);
-    setViewType(type);
-    setViewNotice(null);
-    setViewLoading(true);
-    try {
-      const { data } = type === 'purchases'
-        ? await supabase.from('purchase_items').select('*').eq('purchase_id', item.id)
-        : await supabase.from('supplier_order_items').select('*').eq('supplier_order_id', item.id);
-      setViewItems((data as typeof viewItems) ?? []);
-    } finally {
-      setViewLoading(false);
-    }
-  };
-
-  const mapViewItemsToReceiptLines = (): PurchaseReceiptLine[] => {
-    return viewItems.map((it) => {
-      const qty = Number(it.quantity) || 0;
-      const lineTotal = Number(it.line_total ?? it.line_subtotal_after_tax ?? 0);
-      const unitAfter = Number(it.unit_cost_after_tax ?? it.unit_cost ?? (qty > 0 ? lineTotal / qty : 0));
-      const tType: TaxType = it.tax_type ?? 'sin_impuesto';
-      const rate = taxRate(tType) / 100;
-      const unitBefore = Number(it.unit_cost_before_tax ?? (rate > 0 ? unitAfter / (1 + rate) : unitAfter));
-      const subBefore = Number(it.line_subtotal_before_tax ?? unitBefore * qty);
-      const taxAmt = Number(it.tax_amount ?? Math.max(0, lineTotal - subBefore));
-      return {
-        product_id: it.product_id,
-        product_name: it.product_name,
-        purchase_unit: (it.purchase_unit as PurchaseUnit) || 'pieza',
-        quantity: qty,
-        box_count: Number(it.box_count) || 0,
-        pieces_per_box: Number(it.pieces_per_box) || 1,
-        unit_cost_before_tax: unitBefore,
-        unit_cost_after_tax: unitAfter,
-        line_subtotal_before_tax: subBefore,
-        line_subtotal_after_tax: lineTotal,
-        tax_amount: taxAmt,
-        tax_type: tType,
-      };
-    });
-  };
-
-  const handleDownloadPdfFromView = async () => {
-    if (!viewItem || !currentBranch) return;
-    const lines = mapViewItemsToReceiptLines();
-    const totalVal = Number(viewItem.total) || lines.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
-    const subVal = lines.reduce((s, l) => s + l.line_subtotal_before_tax, 0);
-    const taxVal = lines.reduce((s, l) => s + l.tax_amount, 0);
-    const supplierLabel = viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'Proveedor';
-    const createdLabel = formatDateTime(viewItem.created_at);
-    const recUser = resolveRecordUser((viewItem as { user_id?: string | null }).user_id, (viewItem as Purchase).notes);
-    const userLabel = recUser.name;
-    const userContactLabel = recUser.contact;
-
-    const pdf = await buildPurchasePdfDocument({
-      branchName: currentBranch.name,
-      supplierName: supplierLabel,
-      folio: viewItem.folio,
-      userName: userLabel,
-      userContact: userContactLabel,
-      lines,
-      subtotal: subVal,
-      tax: taxVal,
-      total: totalVal,
-      payment: 'Efectivo',
-      cashBox: 'Caja 1',
-      createdAt: createdLabel,
-    });
-    pdf.doc.save(`${viewType === 'purchases' ? 'Compra' : 'Pedido'}_${viewItem.folio}.pdf`);
-  };
-
-  const buildOrderedPurchaseTicketRows = ({
-    lines,
-    totalArticles,
-    subVal,
-    taxVal,
-    totalVal,
-    paymentLabel,
-    originBoxLabel,
-    createdLabel,
-    folioLabel,
-    supplierLabel,
-    userLabel,
-    isCancellationReceipt = false,
-    reasonText = '',
-  }: {
-    lines: PurchaseReceiptLine[];
-    totalArticles: number;
-    subVal: number;
-    taxVal: number;
-    totalVal: number;
-    paymentLabel: string;
-    originBoxLabel: string;
-    createdLabel: string;
-    folioLabel: string;
-    supplierLabel: string;
-    userLabel: string;
-    isCancellationReceipt?: boolean;
-    reasonText?: string;
-  }) => {
-    const fullDivider = '------------------------------------------------';
-    const fitOneLine = (text: string, maxLen = 28) => {
-      const clean = text.trim();
-      return clean.length > maxLen ? clean.slice(0, maxLen) : clean;
-    };
-
-    const formattedItemRows = lines.flatMap((l) => {
-      const prodMatch = l.product_id ? products.find((p) => p.id === l.product_id) : undefined;
-      const eff = prodMatch ? effectivePrices(prodMatch, branchRowByProduct.get(prodMatch.id)) : undefined;
-      const diffCost = eff ? l.unit_cost_after_tax - eff.cost_price : 0;
-      const statusTxt = !eff
-        ? 'NUEVO'
-        : Math.abs(diffCost) < 0.001
-          ? 'IGUAL'
-          : diffCost > 0
-            ? `MAS CARO +${formatCurrency(diffCost)}`
-            : `MAS BARATO ${formatCurrency(diffCost)}`;
-      const keyCode = prodMatch?.sku || prodMatch?.barcode || '-';
-
-      return [
-        { label: fullDivider, value: '' },
-        { label: fitOneLine(l.product_name.toUpperCase(), 32), value: '' },
-        { label: 'CODIGO:', value: fitOneLine(String(keyCode), 18) },
-        { label: 'PIEZAS COMPRADAS:', value: String(l.quantity) },
-        { label: 'COSTO POR PIEZA:', value: formatCurrency(l.unit_cost_after_tax) },
-        { label: 'SUBTOTAL:', value: formatCurrency(l.line_subtotal_after_tax) },
-        { label: 'ESTADO:', value: fitOneLine(statusTxt, 20) },
-        { label: fullDivider, value: '' },
-      ];
-    });
-
-    return [
-      ...formattedItemRows,
-      { label: 'ARTICULOS RECIBIDOS:', value: String(totalArticles) },
-      { label: 'SUBTOTAL:', value: formatCurrency(subVal) },
-      { label: 'IMPUESTOS:', value: formatCurrency(taxVal) },
-      {
-        label: isCancellationReceipt ? 'MONTO CANCELADO:' : 'TOTAL PAGADO:',
-        value: formatCurrency(totalVal),
-      },
-      { label: 'METODO:', value: paymentLabel },
-      { label: 'CAJA:', value: originBoxLabel },
-      ...(isCancellationReceipt ? [{ label: 'MOTIVO CANC.:', value: fitOneLine(reasonText || 'No especificado', 22) }] : []),
-      { label: fullDivider, value: '' },
-      { label: 'FECHA:', value: createdLabel },
-      { label: 'FOLIO:', value: folioLabel },
-      { label: 'CAJA:', value: originBoxLabel },
-      { label: 'SUCURSAL:', value: fitOneLine((currentBranch?.name || 'SUCURSAL').toUpperCase(), 24) },
-      { label: 'PROVEEDOR:', value: fitOneLine(supplierLabel, 24) },
-      { label: 'REALIZO:', value: fitOneLine(userLabel, 24) },
-    ];
-  };
-
-  const handleReprintTicketFromView = (isCancellationReceipt = false, reasonText = '') => {
-    if (!viewItem || !currentBranch) return;
-    const meta = parsePurchaseMeta((viewItem as Purchase).notes);
-    const lines = mapViewItemsToReceiptLines();
-    const totalVal = Number(viewItem.total) || lines.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
-    const subVal = lines.reduce((s, l) => s + l.line_subtotal_before_tax, 0);
-    const taxVal = lines.reduce((s, l) => s + l.tax_amount, 0);
-    const totalArticles = lines.reduce((s, l) => s + Number(l.quantity || 0), 0);
-    const supplierLabel = (viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'PROVEEDOR').toUpperCase();
-    const createdLabel = formatDateTime(viewItem.created_at);
-    const userLabel = resolveRecordUser((viewItem as { user_id?: string | null }).user_id, (viewItem as Purchase).notes).name.toUpperCase();
-    const matchedBox = cashBoxes.find((b) => b.id === (meta.cash_box_id || cashBoxId));
-    const originBoxLabel = (meta.cash_box_name || matchedBox?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : 'CAJA 1')).toUpperCase();
-    const paymentLabel = (meta.payment_method || paymentMethod || 'efectivo').toUpperCase();
-
-    const rows = buildOrderedPurchaseTicketRows({
-      lines,
-      totalArticles,
-      subVal,
-      taxVal,
-      totalVal,
-      paymentLabel,
-      originBoxLabel,
-      createdLabel,
-      folioLabel: viewItem.folio,
-      supplierLabel,
-      userLabel,
-      isCancellationReceipt,
-      reasonText,
-    });
-
-    void printCashTicket({
-      branch: currentBranch as Branch,
-      logoUrl: PROGRAM_LOGO,
-      storeName: currentBranch.name,
-      title: isCancellationReceipt
-        ? 'COMPROBANTE DE CANCELACIÓN DE COMPRA'
-        : 'REIMPRESIÓN TICKET DE COMPRA',
-      folio: viewItem.folio,
-      cashierName: userLabel,
-      createdAt: createdLabel,
-      currencySymbol: '$',
-      rows,
-      signatureLine: true,
-    });
-  };
-
-  const handleCancelPurchase = async (printAfterCancel: boolean) => {
-    if (!isOwnerUser) {
-      setViewNotice({ type: 'error', text: 'Solo el usuario administrador/encargado autorizado puede cancelar compras.' });
-      return;
-    }
-    if (!viewItem || !currentBranch) return;
-    const targetBranchId = String((viewItem as { branch_id?: string | null }).branch_id || currentBranch.id);
-    const cleanReason = deleteReason.trim();
-    if (!cleanReason) {
-      setViewNotice({ type: 'error', text: 'Escribe el motivo para cancelar la compra.' });
-      return;
-    }
-
-    setDeletingPurchase(true);
-    try {
-      const currentP = viewItem as Purchase;
-      const meta = parsePurchaseMeta(currentP.notes);
-      const alreadyCancelled = (currentP.status || '').toLowerCase() === 'cancelada';
-      if (alreadyCancelled) {
-        setViewNotice({ type: 'warning', text: 'Esta compra ya se encuentra cancelada.' });
-        setDeleteModalOpen(false);
+        setShowPriceModal(true);
         return;
       }
+    }
 
-      const linesToRevert = mapViewItemsToReceiptLines();
-      const editedPricesWarnings: string[] = [];
+    executeFinalSave([]);
+  };
 
-      for (const line of linesToRevert) {
-        if (!line.product_id || line.quantity <= 0) continue;
-        const { data: stockRow } = await supabase
-          .from('product_stock')
-          .select('id, quantity')
-          .eq('product_id', line.product_id)
-          .eq('branch_id', targetBranchId)
-          .maybeSingle();
+  const executeFinalSave = async (approvedPriceChanges: PriceChangeItem[]) => {
+    setSaving(true);
+    try {
+      const isOrder = activeTab === 'order';
+      const supplierObj = suppliers.find((s) => s.id === supplierId);
 
-        if (stockRow) {
-          const nextQty = Math.max(0, Number(stockRow.quantity) - Number(line.quantity));
-          await supabase.from('product_stock').update({ quantity: nextQty }).eq('id', stockRow.id);
-        }
+      // 1. Insertar encabezado en purchases
+      const purchasePayload = {
+        folio: purchaseFolio,
+        purchase_date: purchaseDate,
+        supplier_id: supplierId || null,
+        branch_id: branchId,
+        type: isOrder ? 'order' : 'purchase',
+        status: isOrder ? 'pending' : 'completed',
+        payment_method: paymentMethod,
+        subtotal: totals.subtotal,
+        tax_total: totals.tax,
+        total: totals.total,
+        user_id: user?.id || null,
+      };
 
-        const prodMatch = products.find((p) => p.id === line.product_id);
-        if (prodMatch) {
-          const branchRow = branchRowByProduct.get(prodMatch.id);
-          const eff = effectivePrices(prodMatch, branchRow);
-          if (Math.abs(eff.cost_price - line.unit_cost_after_tax) < 0.01) {
-            editedPricesWarnings.push(`${prodMatch.name} (costo ${formatCurrency(eff.cost_price)} / venta ${formatCurrency(eff.sale_price)})`);
+      const { data: savedPurchase, error: purchaseError } = await supabase
+        .from('purchases')
+        .insert([purchasePayload])
+        .select()
+        .single();
+
+      if (purchaseError) throw purchaseError;
+
+      // 2. Insertar partidas en purchase_items
+      const itemsPayload = lineItems.map((item) => ({
+        purchase_id: savedPurchase.id,
+        product_id: item.product_id,
+        unit_type: item.unit_type,
+        pieces_per_box: item.pieces_per_box,
+        quantity: item.quantity,
+        total_pieces: item.total_pieces,
+        unit_cost: item.final_unit_cost,
+        tax_type: item.tax_type,
+        tax_amount: item.tax_amount,
+        subtotal: item.subtotal_without_tax,
+        total: item.total_with_tax,
+      }));
+
+      const { error: itemsError } = await supabase.from('purchase_items').insert(itemsPayload);
+      if (itemsError) throw itemsError;
+
+      // 3. Si es compra confirmada (no solo pedido), actualizar inventario, costos y precios
+      if (!isOrder) {
+        const priceMap = new Map<string, PriceChangeItem>();
+        approvedPriceChanges
+          .filter((c) => c.apply_change)
+          .forEach((c) => priceMap.set(c.product_id, c));
+
+        for (const item of lineItems) {
+          const prod = products.find((p) => p.id === item.product_id);
+          const currentStock = Number(prod?.stock) || 0;
+          const newStock = currentStock + item.total_pieces;
+          const approvedPrice = priceMap.get(item.product_id);
+
+          const updateData: any = {
+            stock: newStock,
+            cost_price: item.final_unit_cost,
+            pieces_per_box: item.pieces_per_box,
+            supplier_id: supplierId || prod?.supplier_id || null,
+          };
+
+          if (approvedPrice) {
+            updateData.sale_price = roundCommercialUp(approvedPrice.new_sale_price);
+          }
+
+          await supabase.from('products').update(updateData).eq('id', item.product_id);
+
+          // Registrar movimiento de inventario
+          await supabase.from('inventory_movements').insert([
+            {
+              product_id: item.product_id,
+              branch_id: branchId,
+              type: 'purchase',
+              quantity: item.total_pieces,
+              previous_stock: currentStock,
+              new_stock: newStock,
+              reference_id: savedPurchase.id,
+              notes: `Compra ${purchaseFolio} (${supplierObj?.name || 'Proveedor'})`,
+              user_id: user?.id || null,
+            },
+          ]);
+
+          // Registrar bitácora de cambio de precio si cambió
+          if (approvedPrice) {
+            await supabase.from('price_history').insert([
+              {
+                product_id: item.product_id,
+                branch_id: branchId,
+                old_cost: approvedPrice.old_cost,
+                new_cost: approvedPrice.new_cost,
+                old_price: approvedPrice.old_sale_price,
+                new_price: roundCommercialUp(approvedPrice.new_sale_price),
+                reason: `Compra ${purchaseFolio}`,
+                user_id: user?.id || null,
+              },
+            ]);
           }
         }
-      }
 
-      let refundedToCash = false;
-      const totalVal = Number(currentP.total) || linesToRevert.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
-      let targetRegisterId = meta.cash_register_id || null;
-      if (!targetRegisterId && meta.cash_box_id) {
-        const { data: regRow } = await supabase
-          .from('cash_registers')
-          .select('id, status, closed_at')
-          .eq('cash_box_id', meta.cash_box_id)
-          .is('closed_at', null)
-          .maybeSingle();
-        if (regRow?.id) targetRegisterId = String(regRow.id);
-      }
-      if (!targetRegisterId && cashBoxes.length > 0) {
-        const boxMatch = cashBoxes.find((b) => b.id === (meta.cash_box_id || cashBoxId) && b.registerId) || cashBoxes.find((b) => b.registerId);
-        if (boxMatch?.registerId) targetRegisterId = boxMatch.registerId;
-      }
-      if ((meta.cash_exit || currentP.total > 0) && targetRegisterId && totalVal > 0) {
-        const { error: refundErr } = await supabase.from('cash_movements').insert({
-          cash_register_id: targetRegisterId,
-          type: 'ingreso',
-          amount: totalVal,
-          reason: `Devolución por cancelación de compra ${currentP.folio} · ${cleanReason}`,
-        });
-        if (!refundErr) refundedToCash = true;
-      }
+        // Registrar salida de caja si aplica
+        if (cashExit && paymentMethod === 'efectivo' && totals.total > 0) {
+          await supabase.from('cash_movements').insert([
+            {
+              branch_id: branchId,
+              type: 'expense',
+              amount: totals.total,
+              concept: `Pago compra ${purchaseFolio} - ${supplierObj?.name || 'Proveedor'}`,
+              reference_id: savedPurchase.id,
+              user_id: user?.id || null,
+            },
+          ]);
+        }
 
-      const updatedMeta: PurchaseExtraMeta = {
-        ...meta,
-        cancel_reason: cleanReason,
-        cancelled_at: new Date().toISOString(),
-        cancelled_by: profile?.full_name || user?.email || 'Usuario',
-        refunded_to_cash: refundedToCash,
-        stock_reverted: true,
-      };
-
-      const { error: updErr } = await supabase
-        .from('purchases')
-        .update({
-          status: 'cancelada',
-          notes: JSON.stringify(updatedMeta),
-        })
-        .eq('id', currentP.id);
-
-      if (updErr) {
-        const fallbackUpd = await supabase
-          .from('purchases')
-          .update({ status: 'cancelada' })
-          .eq('id', currentP.id);
-        if (fallbackUpd.error) {
-          console.error('cancel purchase failed', fallbackUpd.error);
-          setViewNotice({ type: 'error', text: 'No se pudo cancelar la compra en la base de datos.' });
-          return;
+        // Si provenía de un pedido pendiente, marcarlo como completado
+        if (sourceOrderId) {
+          await supabase
+            .from('purchases')
+            .update({ status: 'completed' })
+            .eq('id', sourceOrderId);
         }
       }
 
-      if (printAfterCancel) {
-        handleReprintTicketFromView(true, cleanReason);
-      }
+      // 4. Limpiar borradores y reiniciar captura
+      sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+      localStorage.removeItem(DRAFT_STORAGE_KEY);
+      sessionStorage.removeItem(PRICE_CHANGE_DRAFT_KEY);
+      localStorage.removeItem(PRICE_CHANGE_DRAFT_KEY);
 
-      const updatedPurchase: Purchase = {
-        ...currentP,
-        status: 'cancelada',
-        notes: JSON.stringify(updatedMeta),
-      };
+      setShowPriceModal(false);
+      setPriceChanges([]);
+      setLineItems([]);
+      setEditingItem(null);
+      setSourceOrderId(null);
+      setPurchaseFolio(generateFolio(isOrder ? 'P' : 'C'));
 
-      setDeleteModalOpen(false);
-      setDeleteReason('');
-      setViewItem(updatedPurchase);
-      setViewNotice({
-        type: 'success',
-        text: `Compra ${currentP.folio} cancelada. Existencias descontadas del inventario${refundedToCash ? ' y monto devuelto a caja.' : '.'}`,
-      });
-      await load();
-
-      if (editedPricesWarnings.length > 0) {
-        window.alert(
-          `Compra ${currentP.folio} cancelada.\n\nAviso sobre precios editados:\nLos siguientes productos tienen precios asociados a esta compra; revísalos en tu catálogo si deseas ajustarlos:\n- ${editedPricesWarnings.join('\n- ')}`
-        );
-      }
+      await loadInitialData();
+      showMessage(
+        'success',
+        isOrder
+          ? `Pedido ${savedPurchase.folio} guardado correctamente.`
+          : `Compra ${savedPurchase.folio} registrada e inventario actualizado.`
+      );
+    } catch (err: any) {
+      console.error('Error guardando compra:', err);
+      showMessage('error', err?.message || 'No se pudo guardar el registro.');
     } finally {
-      setDeletingPurchase(false);
+      setSaving(false);
     }
   };
 
-  const updateOrderStatus = async (order: SupplierOrder, status: string) => { await supabase.from('supplier_orders').update({ status }).eq('id', order.id); await load(); };
+  // ==========================================================================
+  // IMPRESIÓN DE TICKET TÉRMICO (58MM / 80MM)
+  // ==========================================================================
 
-  if (loading) return <div className="p-6"><Spinner size={32} /></div>;
+  const printPurchaseTicket = (record: {
+    folio: string;
+    date: string;
+    supplierName: string;
+    type: string;
+    items: {
+      name: string;
+      qty: number;
+      unitType: string;
+      totalPieces: number;
+      unitCost: number;
+      total: number;
+    }[];
+    subtotal: number;
+    tax: number;
+    total: number;
+  }) => {
+    const win = window.open('', '_blank', 'width=380,height=650');
+    if (!win) return;
 
-  const resolveRecordUser = (recordUserId?: string | null, recordNotes?: unknown) => {
-    const meta = parsePurchaseMeta(recordNotes);
-    if (meta.created_by_name && meta.created_by_name.trim()) {
-      return {
-        name: meta.created_by_name.trim(),
-        contact: (meta.created_by_contact || '').trim(),
-      };
-    }
-    if (recordUserId && profilesById[recordUserId]) {
-      const p = profilesById[recordUserId];
-      const name = (p.full_name || p.name || p.display_name || p.email || '').trim();
-      const contact = [p.position, p.email].filter(Boolean).join(' · ');
-      if (name) return { name, contact };
-    }
-    if (recordUserId && user?.id && recordUserId === user.id) {
-      const name = (profile?.full_name || user.email || 'Usuario').trim();
-      const contact = [profile?.position, profile?.email || user.email].filter(Boolean).join(' · ');
-      return { name, contact };
-    }
-    if (recordUserId) {
-      return { name: `Usuario #${recordUserId.slice(0, 8)}`, contact: '' };
-    }
-    return {
-      name: 'Sin usuario asignado',
-      contact: '',
-    };
+    const rowsHtml = record.items
+      .map(
+        (it) => `
+        <tr>
+          <td colspan="3" style="padding-top:4px;font-weight:bold;">${it.name}</td>
+        </tr>
+        <tr>
+          <td>${it.qty} ${it.unitType === 'box' ? 'CAJA' : 'PZA'} (${it.totalPieces} pzas)</td>
+          <td style="text-align:right;">$${it.unitCost.toFixed(2)}</td>
+          <td style="text-align:right;">$${it.total.toFixed(2)}</td>
+        </tr>
+      `
+      )
+      .join('');
+
+    win.document.write(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8" />
+        <title>Ticket ${record.folio}</title>
+        <style>
+          body {
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+            width: 270px;
+            margin: 0 auto;
+            padding: 8px;
+            color: #000;
+          }
+          .center { text-align: center; }
+          .bold { font-weight: bold; }
+          .line { border-top: 1px dashed #000; margin: 6px 0; }
+          table { width: 100%; border-collapse: collapse; font-size: 11px; }
+        </style>
+      </head>
+      <body onload="window.print(); window.close();">
+        <div class="center bold">${branchName}</div>
+        <div class="center">${record.type === 'order' ? 'PEDIDO A PROVEEDOR' : 'COMPROBANTE DE COMPRA'}</div>
+        <div class="line"></div>
+        <div>Folio: <b>${record.folio}</b></div>
+        <div>Fecha: ${record.date}</div>
+        <div>Proveedor: ${record.supplierName}</div>
+        <div class="line"></div>
+        <table>
+          <thead>
+            <tr>
+              <th style="text-align:left;">Cant</th>
+              <th style="text-align:right;">C.Unit</th>
+              <th style="text-align:right;">Importe</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div class="line"></div>
+        <table>
+          <tr><td>Subtotal:</td><td style="text-align:right;">$${record.subtotal.toFixed(2)}</td></tr>
+          <tr><td>Impuestos:</td><td style="text-align:right;">$${record.tax.toFixed(2)}</td></tr>
+          <tr class="bold" style="font-size:14px;"><td>TOTAL:</td><td style="text-align:right;">$${record.total.toFixed(2)}</td></tr>
+        </table>
+        <div class="line"></div>
+        <div class="center">PDV DRISRED</div>
+      </body>
+      </html>
+    `);
+    win.document.close();
   };
 
-  // Vista integrada de detalle de compra / pedido (no flotante)
-  if (viewItem && !open) {
-    const lines = mapViewItemsToReceiptLines();
-    const totalVal = Number(viewItem.total) || lines.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
-    const subVal = lines.reduce((s, l) => s + l.line_subtotal_before_tax, 0);
-    const taxVal = lines.reduce((s, l) => s + l.tax_amount, 0);
-    const totalArticlesReceived = lines.reduce((s, l) => s + Number(l.quantity || 0), 0);
-    const itemBranchId = String((viewItem as { branch_id?: string | null }).branch_id || currentBranch?.id || '');
-    const itemBranchName = branchNameById.get(itemBranchId) || currentBranch?.name || 'Sucursal';
-    const supplierLabel = viewItem.supplier?.commercial_name || viewItem.supplier?.name || 'Proveedor';
-    const recordUser = resolveRecordUser((viewItem as { user_id?: string | null }).user_id, (viewItem as Purchase).notes);
-    const buyerLabel = recordUser.name;
-    const matchedBox = cashBoxes.find((b) => b.id === cashBoxId);
-    const boxLabel = matchedBox?.name || (cashBoxes.length === 1 ? cashBoxes[0].name : 'CAJA 1');
-    const paymentLabel = (paymentMethod || 'efectivo').toUpperCase();
+  // ==========================================================================
+  // RENDERIZADO DE INTERFAZ
+  // ==========================================================================
 
-    return (
-      <div className="space-y-4 p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+  const activeSupplier = suppliers.find((s) => s.id === supplierId);
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-800 pb-10">
+      {/* NOTIFICACIÓN FLOTANTE */}
+      {toast && (
+        <div
+          className={`fixed bottom-4 right-4 z-50 flex items-center gap-2 px-4 py-3 rounded-xl shadow-lg text-sm font-medium text-white ${
+            toast.type === 'success'
+              ? 'bg-emerald-600'
+              : toast.type === 'error'
+              ? 'bg-rose-600'
+              : 'bg-slate-800'
+          }`}
+        >
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{toast.message}</span>
+        </div>
+      )}
+
+      {/* BANNER DE RECUPERACIÓN DE BORRADOR */}
+      {pendingDraft && (
+        <div className="bg-amber-50 border-b border-amber-300 px-4 py-3">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-amber-900 text-sm">
+              <RotateCcw className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                Tienes un borrador sin terminar ({pendingDraft.lineItems?.length || 0} partidas,
+                folio <strong>{pendingDraft.purchaseFolio}</strong>). ¿Deseas continuarlo?
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={discardDraft}
+                className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-300 bg-white text-amber-800 hover:bg-amber-100"
+              >
+                Descartar
+              </button>
+              <button
+                onClick={restoreDraft}
+                className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-600 text-white hover:bg-amber-700"
+              >
+                Continuar borrador
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BARRA SUPERIOR DE MÓDULO */}
+      <div className="bg-slate-900 text-white px-4 py-3 shadow-sm">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <Button variant="secondary" onClick={() => { setViewItem(null); setViewItems([]); setViewNotice(null); }}>
-              <ArrowLeft size={16} /> Volver a {viewType === 'purchases' ? 'compras' : 'pedidos'}
-            </Button>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg font-bold text-slate-900">
-                  {viewType === 'purchases' ? 'Detalle de Compra' : 'Detalle de Pedido'} · {viewItem.folio}
-                </h2>
-                <Badge>{viewItem.status || (viewType === 'purchases' ? 'recibida' : 'pendiente')}</Badge>
-              </div>
-              <p className="text-xs text-slate-500">
-                Proveedor: <strong>{supplierLabel}</strong> · Sucursal: <strong>{itemBranchName}</strong> · Realizó: <strong>{buyerLabel}</strong> · Fecha: {formatDateTime(viewItem.created_at)}
-              </p>
+            <div className="flex bg-slate-800 p-1 rounded-xl">
+              <button
+                onClick={() => {
+                  setActiveTab('order');
+                  setPurchaseFolio(generateFolio('P'));
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                  activeTab === 'order'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Pedido a Proveedor
+              </button>
+              <button
+                onClick={() => {
+                  setActiveTab('purchase');
+                  setPurchaseFolio(generateFolio('C'));
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                  activeTab === 'purchase'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Nueva Compra
+              </button>
+              <button
+                onClick={() => setActiveTab('history')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                  activeTab === 'history'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Historial ({purchasesHistory.length})
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {viewType === 'orders' && (
-              <button
-                type="button"
-                onClick={() => void loadOrderIntoEditor(viewItem as SupplierOrder, 'purchases')}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+          <div className="flex items-center gap-2">
+            <span className="px-3 py-1.5 rounded-xl bg-slate-800 text-xs font-semibold text-slate-200">
+              {branchName}
+            </span>
+            <div className="flex items-center gap-1.5 bg-amber-500/15 border border-amber-400/40 rounded-xl px-2.5 py-1">
+              <Truck className="w-4 h-4 text-amber-400" />
+              <select
+                value={supplierId}
+                onChange={(e) => setSupplierId(e.target.value)}
+                className="bg-transparent text-xs font-bold text-amber-300 focus:outline-none"
               >
-                <PackageCheck size={15} /> Recibir pedido
-              </button>
-            )}
-            {isOwnerUser && (
-              <Button variant="secondary" onClick={() => setSummaryModalOpen(true)}>
-                <FileText size={15} /> Ver resumen
-              </Button>
-            )}
-            <Button variant="secondary" onClick={() => void handleDownloadPdfFromView()}>
-              <Download size={15} /> Descargar PDF
-            </Button>
-            <Button variant="secondary" onClick={() => handleReprintTicketFromView(false)}>
-              <Printer size={15} /> Reimprimir ticket
-            </Button>
-            {isOwnerUser && viewType === 'purchases' && (viewItem.status || '').toLowerCase() !== 'cancelada' && (
-              <button
-                type="button"
-                onClick={() => { setDeleteReason(''); setDeleteModalOpen(true); }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-red-700"
-              >
-                <Trash2 size={15} /> Cancelar compra
-              </button>
-            )}
-          </div>
-        </div>
-
-        {viewNotice && (
-          <div className={`flex items-start gap-2 rounded-xl border px-4 py-3 text-sm ${
-            viewNotice.type === 'error'
-              ? 'border-red-200 bg-red-50 text-red-800'
-              : viewNotice.type === 'warning'
-                ? 'border-amber-300 bg-amber-50 text-amber-900'
-                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-          }`}>
-            <AlertTriangle size={18} className="mt-0.5 shrink-0" />
-            <span>{viewNotice.text}</span>
-          </div>
-        )}
-
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <span className="text-xs text-slate-500">Sucursal</span>
-            <div className="mt-1 text-sm font-bold text-slate-900">{itemBranchName}</div>
-          </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <span className="text-xs text-slate-500">Realizó</span>
-            <div className="mt-1 text-sm font-bold text-slate-900">{buyerLabel}</div>
-          </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <span className="text-xs text-slate-500">Caja / Método de pago</span>
-            <div className="mt-1 text-sm font-bold text-slate-900">{boxLabel} · {paymentLabel}</div>
-          </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <span className="text-xs text-slate-500">Total artículos</span>
-            <div className="mt-1 text-base font-extrabold text-slate-900">{totalArticlesReceived}</div>
-          </div>
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
-            <span className="text-xs font-semibold text-emerald-700">Total</span>
-            <div className="mt-1 text-lg font-extrabold text-emerald-800">{formatCurrency(totalVal)}</div>
-            <div className="mt-0.5 text-[11px] text-slate-600">
-              Sub: {formatCurrency(subVal)} · Imp: {formatCurrency(taxVal)}
+                <option value="" className="text-slate-900">
+                  Seleccionar proveedor...
+                </option>
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id} className="text-slate-900">
+                    {s.name}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
         </div>
+      </div>
 
-        <Card>
-          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-800">
-              <FileText size={16} className="text-emerald-700" /> Productos ({lines.length}) · Total piezas: {totalArticlesReceived}
-            </h3>
-          </div>
-          {viewLoading ? (
-            <div className="p-6"><Spinner size={24} /></div>
-          ) : (
+      {/* CONTENIDO PRINCIPAL */}
+      {activeTab === 'history' ? (
+        <div className="max-w-7xl mx-auto px-4 mt-5">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+              <h2 className="font-bold text-slate-800 flex items-center gap-2">
+                <History className="w-5 h-5 text-emerald-600" />
+                Historial de Compras y Pedidos
+              </h2>
+              <button
+                onClick={loadInitialData}
+                className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                Actualizar
+              </button>
+            </div>
+
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 text-slate-600 text-xs uppercase">
                   <tr>
-                    <th className="px-4 py-3">Foto</th>
-                    <th className="px-4 py-3">Producto</th>
-                    <th className="px-4 py-3">Comparativa / Cambio</th>
-                    <th className="px-4 py-3">Presentación</th>
-                    <th className="px-4 py-3 text-right">Cantidad</th>
-                    <th className="px-4 py-3 text-right">Costo unitario</th>
-                    <th className="px-4 py-3">Impuesto</th>
-                    <th className="px-4 py-3 text-right">Importe</th>
+                    <th className="px-4 py-3 text-left">Folio</th>
+                    <th className="px-4 py-3 text-left">Tipo</th>
+                    <th className="px-4 py-3 text-left">Fecha</th>
+                    <th className="px-4 py-3 text-left">Proveedor</th>
+                    <th className="px-4 py-3 text-right">Total</th>
+                    <th className="px-4 py-3 text-center">Estado</th>
+                    <th className="px-4 py-3 text-right">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {lines.map((it, idx) => {
-                    const prodMatch = it.product_id ? products.find((p) => p.id === it.product_id) : undefined;
-                    const eff = prodMatch ? effectivePrices(prodMatch, branchRowByProduct.get(prodMatch.id)) : undefined;
-                    const diffCost = eff ? it.unit_cost_after_tax - eff.cost_price : 0;
-                    const priceStatusText = !eff
-                      ? 'Sin historial'
-                      : Math.abs(diffCost) < 0.001
-                        ? 'Igual'
-                        : diffCost > 0
-                          ? `Más caro (+${formatCurrency(diffCost)})`
-                          : `Más barato (${formatCurrency(diffCost)})`;
-                    const priceBadgeClass = !eff
-                      ? 'bg-slate-100 text-slate-600'
-                      : Math.abs(diffCost) < 0.001
-                        ? 'bg-slate-100 text-slate-700'
-                        : diffCost > 0
-                          ? 'bg-red-100 text-red-700'
-                          : 'bg-emerald-100 text-emerald-700';
-
-                    return (
-                      <tr key={idx} className="hover:bg-slate-50">
-                        <td className="px-4 py-3">
-                          {prodMatch?.image_url ? (
-                            <img src={resolveCachedProductImage(prodMatch, [prodMatch?.sku, prodMatch?.barcode, it.product_name], prodMatch?.image_url) || ''} alt={it.product_name} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="h-10 w-10 rounded-lg border border-slate-200 object-cover" />
-                          ) : (
-                            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
-                              <ImageIcon size={16} />
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 font-semibold text-slate-900">
-                          <div>{it.product_name}</div>
-                          {prodMatch?.sku || prodMatch?.barcode ? (
-                            <div className="text-xs font-normal text-slate-500">
-                              Clave: {prodMatch.sku || prodMatch.barcode}
-                            </div>
-                          ) : null}
-                        </td>
-                        <td className="px-4 py-3 text-xs">
-                          <span className={`rounded-full px-2 py-0.5 font-bold ${priceBadgeClass}`}>
-                            {priceStatusText}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-slate-600">
-                          {formatPresentationLabel(it.purchase_unit, it.box_count, it.pieces_per_box, it.quantity)}
-                        </td>
-                        <td className="px-4 py-3 text-right font-medium text-slate-800">{it.quantity}</td>
-                        <td className="px-4 py-3 text-right text-slate-700">{formatCurrency(it.unit_cost_after_tax)}</td>
-                        <td className="px-4 py-3 text-xs text-slate-600">{taxLabel(it.tax_type)}</td>
-                        <td className="px-4 py-3 text-right font-bold text-slate-900">{formatCurrency(it.line_subtotal_after_tax)}</td>
-                      </tr>
-                    );
-                  })}
+                  {purchasesHistory.map((rec) => (
+                    <tr key={rec.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-3 font-mono font-bold text-slate-800">{rec.folio}</td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+                            rec.type === 'order'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-blue-100 text-blue-800'
+                          }`}
+                        >
+                          {rec.type === 'order' ? 'Pedido' : 'Compra'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-slate-600">{rec.purchase_date}</td>
+                      <td className="px-4 py-3 font-medium">{rec.supplier_name}</td>
+                      <td className="px-4 py-3 text-right font-bold text-slate-900">
+                        {formatCurrency(rec.total)}
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+                            rec.status === 'completed'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-slate-100 text-slate-700'
+                          }`}
+                        >
+                          {rec.status === 'completed' ? 'Surtido' : 'Pendiente'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          onClick={async () => {
+                            const { data } = await supabase
+                              .from('purchase_items')
+                              .select('*, products(name, barcode)')
+                              .eq('purchase_id', rec.id);
+                            setSelectedHistoryPurchase({
+                              ...rec,
+                              items: data || [],
+                            });
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          Ver / Ticket
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {purchasesHistory.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                        No hay registros en el historial todavía.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
-          )}
-        </Card>
-
-        {/* Modal de Resumen Detallado */}
-        <Modal open={summaryModalOpen} onClose={() => setSummaryModalOpen(false)} title={`Resumen detallado · ${viewItem.folio}`}>
-          {(() => {
-            const pMeta = parsePurchaseMeta((viewItem as Purchase).notes);
-            const isCancelled = (viewItem.status || '').toLowerCase() === 'cancelada';
-            const changedList = pMeta.applied_price_changes ?? [];
-
-            return (
-              <div className="max-h-[75vh] space-y-3.5 overflow-y-auto pr-1 text-xs text-slate-700">
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-sm text-slate-800">
-                  <p className="leading-relaxed">
-                    Se realizó {viewType === 'purchases' ? 'la compra' : 'el pedido'} con folio <strong>{viewItem.folio}</strong> al proveedor <strong>{supplierLabel}</strong> en la sucursal <strong>{itemBranchName}</strong>, con un total de <strong>{totalArticlesReceived}</strong> artículo(s) y monto de <strong>{formatCurrency(totalVal)}</strong> ({boxLabel} · {paymentLabel}).
-                  </p>
-                  {isCancelled && (
-                    <p className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800">
-                      ESTADO: CANCELADA · Motivo: {pMeta.cancel_reason || 'No especificado'}. {pMeta.refunded_to_cash ? 'El monto fue devuelto a caja.' : ''} Se descontaron las existencias ingresadas del inventario.
-                    </p>
-                  )}
-                </div>
-
-                <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-                  <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Productos ({lines.length} partida(s) · {totalArticlesReceived} piezas)
-                  </h4>
-                  <div className="divide-y divide-slate-100">
-                    {lines.map((ln, i) => (
-                      <div key={i} className="flex items-center justify-between py-2">
-                        <div>
-                          <div className="font-bold text-slate-900">{ln.product_name}</div>
-                          <div className="text-[11px] text-slate-500">
-                            Cantidad: {ln.quantity} · Costo unitario: {formatCurrency(ln.unit_cost_after_tax)} · {taxLabel(ln.tax_type)}
-                          </div>
-                        </div>
-                        <div className="font-bold text-slate-900">{formatCurrency(ln.line_subtotal_after_tax)}</div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-                  <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Cambios de precio aplicados en esta compra ({changedList.length})
-                  </h4>
-                  {changedList.length === 0 ? (
-                    <p className="text-slate-500">No se registraron cambios de precio guardados en esta compra.</p>
-                  ) : (
-                    <div className="space-y-2">
-                      {changedList.map((ch, idx) => (
-                        <div key={idx} className="rounded-lg border border-slate-200 bg-white p-2.5">
-                          <div className="font-bold text-slate-900">{ch.product_name}</div>
-                          <div className="mt-1 flex flex-wrap gap-3 text-[11px] text-slate-600">
-                            <span>Costo: {formatCurrency(ch.old_cost)} → <strong>{formatCurrency(ch.new_cost)}</strong></span>
-                            <span>Precio venta: {formatCurrency(ch.old_sale_price)} → <strong className="text-emerald-700">{formatCurrency(ch.new_sale_price)}</strong></span>
-                            <span>Margen de ganancia: <strong>{ch.margin_pct.toFixed(1)}%</strong></span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex justify-end pt-1">
-                  <Button type="button" variant="secondary" onClick={() => setSummaryModalOpen(false)}>
-                    Cerrar resumen
-                  </Button>
-                </div>
-              </div>
-            );
-          })()}
-        </Modal>
-
-        {/* Modal para pedir motivo al cancelar compra */}
-        <Modal open={deleteModalOpen} onClose={() => setDeleteModalOpen(false)} title={`Cancelar compra ${viewItem.folio}`}>
-          <div className="space-y-4 text-sm">
-            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-              Al cancelar esta compra se <strong>devolverá a caja lo que se sacó</strong> (si hubo salida de caja), se <strong>restarán del inventario</strong> las existencias ingresadas y la compra quedará registrada como <strong>CANCELADA</strong> para consulta.
-            </div>
-            <Field label="Motivo de cancelación *">
-              <Input
-                value={deleteReason}
-                onChange={(e) => setDeleteReason(e.target.value)}
-                placeholder="Ej. Error de captura, devolución al proveedor, factura duplicada..."
-              />
-            </Field>
-            <div className="flex flex-wrap justify-end gap-2 pt-2">
-              <Button type="button" variant="secondary" onClick={() => setDeleteModalOpen(false)}>
-                Volver
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={deletingPurchase || !deleteReason.trim()}
-                onClick={() => void handleCancelPurchase(false)}
-              >
-                {deletingPurchase && <Loader2 size={14} className="animate-spin" />}
-                Cancelar sin ticket
-              </Button>
-              <button
-                type="button"
-                disabled={deletingPurchase || !deleteReason.trim()}
-                onClick={() => void handleCancelPurchase(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
-              >
-                {deletingPurchase ? <Loader2 size={14} className="animate-spin" /> : <Printer size={15} />}
-                Cancelar e imprimir ticket
-              </button>
-            </div>
-          </div>
-        </Modal>
-      </div>
-    );
-  }
-
-  if (open) {
-    const activeLine = lineItems[activeLineIndex] ?? lineItems[0];
-    const activeCalc = calculateLine(activeLine);
-    const activeCmp = priceComparisonLabel(activeLine.original_cost_price, activeCalc.unitCostAfter);
-    const selectedBoxObj = cashBoxes.find((b) => b.id === cashBoxId);
-    const activeHistory = activeLine.product_id ? productSupplierHistory[activeLine.product_id] : undefined;
-    const latestOrderForSupplier = supplierId
-      ? orders.find((o) => o.supplier_id === supplierId)
-      : undefined;
-
-    return (
-      <div className="flex h-[calc(100vh-4rem)] flex-col overflow-hidden bg-slate-100">
-        {/* Encabezado superior */}
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 px-4 py-2 text-white">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={closeModal}
-              className="inline-flex items-center gap-1 rounded bg-white/15 px-2.5 py-1 text-xs font-semibold hover:bg-white/25"
-            >
-              <X size={14} /> Salir
-            </button>
-            <span className="text-sm font-bold tracking-wide">
-              {tab === 'purchases' ? 'Compras' : 'Pedido a Proveedor'}
-            </span>
-            <span className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold uppercase">
-              SERIE: DEFAULT
-            </span>
-            {sourceOrderId && (
-              <span className="rounded bg-amber-500 px-2 py-0.5 text-[11px] font-bold text-slate-950">
-                DESDE PEDIDO
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {latestOrderForSupplier && (
-              <button
-                type="button"
-                onClick={() => void loadOrderIntoEditor(latestOrderForSupplier, tab)}
-                className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700"
-                title={`Precargar pedido ${latestOrderForSupplier.folio}`}
-              >
-                <Sparkles size={13} /> Precargar {latestOrderForSupplier.folio}
-              </button>
-            )}
-            <span className="rounded bg-white/15 px-2.5 py-1 text-xs font-semibold">
-              {currentBranch?.name || 'DEFAULT'}
-            </span>
-            <button
-              type="button"
-              onClick={() => { setSupplierSearch(''); setSupplierModalOpen(true); }}
-              className="inline-flex items-center gap-1.5 rounded border border-amber-300 bg-white px-3 py-1 text-xs font-bold text-slate-800 hover:bg-amber-50"
-            >
-              <Truck size={14} className="text-orange-600" />
-              {selectedSupplier ? (selectedSupplier.commercial_name || selectedSupplier.name) : 'Proveedor'}
-            </button>
           </div>
         </div>
-
-        {/* Vista dividida en 2 mitades (estilo POS): Izquierda captura/escaneo, Derecha lista de compra */}
-        <div className="grid min-h-0 flex-1 gap-3 overflow-hidden p-3 lg:grid-cols-12">
-          {/* MITAD IZQUIERDA (50%): Búsqueda, escaneo y formulario de captura */}
-          <div
-            ref={leftCaptureScrollRef}
-            className="flex min-h-0 flex-col justify-between overflow-y-auto rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs lg:col-span-6"
-          >
-            <div className="space-y-3">
-              {/* Folio y Fecha */}
-              <div className="grid grid-cols-2 gap-2">
-                <div className="flex items-center rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5">
-                  <Hash size={14} className="mr-1.5 shrink-0 text-slate-500" />
-                  <span className="mr-1.5 text-xs font-semibold text-slate-500">Folio</span>
-                  <input
-                    type="text"
-                    value={purchaseFolio}
-                    onChange={(e) => setPurchaseFolio(e.target.value)}
-                    className="w-full bg-transparent text-xs font-bold text-slate-800 outline-none"
-                  />
-                </div>
-                <div className="flex items-center rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5">
-                  <Calendar size={14} className="mr-1.5 shrink-0 text-slate-500" />
-                  <span className="mr-1.5 text-xs font-semibold text-slate-500">Fecha</span>
-                  <input
-                    type="date"
-                    value={purchaseDate}
-                    onChange={(e) => setPurchaseDate(e.target.value)}
-                    className="w-full bg-transparent text-xs font-medium text-slate-800 outline-none"
-                  />
-                </div>
+      ) : (
+        <div className="max-w-7xl mx-auto px-4 mt-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* COLUMNA IZQUIERDA: CAPTURA */}
+          <div className="lg:col-span-7 space-y-3">
+            {/* Folio y Fecha */}
+            <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                <span className="text-xs font-semibold text-slate-400"># Folio</span>
+                <input
+                  type="text"
+                  value={purchaseFolio}
+                  onChange={(e) => setPurchaseFolio(e.target.value)}
+                  className="bg-transparent text-sm font-bold text-slate-800 w-full focus:outline-none"
+                />
               </div>
-
-              {/* Buscador / Escáner */}
-              <div className="relative">
-                <div className="flex flex-wrap items-center gap-1.5 rounded-xl border-2 border-emerald-700 bg-white px-2.5 py-2 shadow-2xs">
-                  <SearchIcon size={16} className="shrink-0 text-emerald-700" />
-                  <input
-                    ref={captureSearchRef}
-                    type="text"
-                    value={captureQuery}
-                    onFocus={() => { if (captureQuery.trim()) setLiveDropdownOpen(true); }}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setCaptureQuery(val);
-                      setLiveDropdownOpen(Boolean(val.trim()));
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleCaptureSearchSubmit();
-                      } else if (e.key === 'Escape') {
-                        setLiveDropdownOpen(false);
-                      }
-                    }}
-                    placeholder="Escanea un código o busca un producto..."
-                    className="min-w-[160px] flex-1 bg-transparent text-sm text-slate-800 outline-none"
-                  />
-                  {captureQuery && (
-                    <button
-                      type="button"
-                      onClick={() => { setCaptureQuery(''); setLiveDropdownOpen(false); }}
-                      className="text-slate-400 hover:text-slate-600"
-                      title="Limpiar"
-                    >
-                      <X size={14} />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void handleCaptureSearchSubmit()}
-                    className="rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200"
-                    title="Buscar"
-                  >
-                    <CornerDownLeft size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openScannerForLine(activeLineIndex)}
-                    className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800"
-                    title="Escanear código"
-                  >
-                    <ScanLine size={14} /> Escanear
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openFullNewProductModal(captureQuery)}
-                    className="inline-flex items-center gap-1 rounded bg-orange-500 px-2.5 py-1 text-xs font-semibold text-white hover:bg-orange-600"
-                    title="Nuevo producto"
-                  >
-                    <Plus size={14} /> Nuevo
-                  </button>
-                </div>
-
-                {liveDropdownOpen && captureQuery.trim() && (
-                  <div className="absolute left-0 right-0 z-30 mt-1 max-h-72 overflow-y-auto rounded-xl border border-slate-300 bg-white shadow-xl">
-                    {liveSearchProducts.length === 0 ? (
-                      <div className="flex items-center justify-between gap-2 px-4 py-3 text-sm">
-                        <span className="text-slate-600">Sin coincidencias para &ldquo;{captureQuery}&rdquo;</span>
-                        <button
-                          type="button"
-                          onClick={() => openFullNewProductModal(captureQuery)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-600"
-                        >
-                          <Plus size={14} /> Nuevo producto
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="divide-y divide-slate-100">
-                        {liveSearchProducts.map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => {
-                              applyProductToLine(p, -1);
-                            }}
-                            className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm hover:bg-amber-50"
-                          >
-                            <div className="flex items-center gap-3">
-                              {p.image_url ? (
-                                <img src={resolveCachedProductImage(p, [p.barcode, p.sku, p.name], p.image_url) || ''} alt={p.name} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="h-9 w-9 rounded-lg border border-slate-200 object-cover" />
-                              ) : (
-                                <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
-                                  <ImageIcon size={15} />
-                                </div>
-                              )}
-                              <div>
-                                <div className="font-semibold text-slate-900">{p.name}</div>
-                                <div className="text-xs text-slate-500">
-                                  {p.barcode || p.sku || 'Sin código'} · Venta: {formatCurrency(p.sale_price ?? 0)}
-                                </div>
-                              </div>
-                            </div>
-                            <div className="text-right">
-                              <div className="font-bold text-emerald-700">{formatCurrency(branchCost(p))}</div>
-                              <div className="text-[11px] text-slate-500">Costo actual</div>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {error && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
-                  {error}
-                </div>
-              )}
-
-              {/* Tarjeta de producto en captura */}
-              <div className="rounded-xl border-2 border-orange-300 bg-amber-50/60 p-3.5">
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-orange-300 pb-2.5">
-                  <div className="flex items-center gap-2.5">
-                    {activeLine.image_url ? (
-                      <img
-                        src={resolveCachedProductImage(products.find((p) => p.id === activeLine.product_id), [activeLine.product_code, activeLine.product_name], activeLine.image_url) || ''}
-                        alt={activeLine.product_name || 'Producto'}
-                        onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
-                        className="h-12 w-12 shrink-0 rounded-xl border border-orange-300 bg-white object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-dashed border-orange-300 bg-white text-orange-400">
-                        <ImageIcon size={20} />
-                      </div>
-                    )}
-                    <div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded bg-orange-500 px-2 py-0.5 text-[11px] font-bold text-white">
-                          Captura #{activeLineIndex + 1}
-                        </span>
-                        {activeLine.product_id && (
-                          <span className={`inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold ${activeCmp.color}`}>
-                            {activeCmp.icon} {activeCmp.label}
-                          </span>
-                        )}
-                        {activeLine.product_id && rememberedFormats[activeLine.product_id] && (
-                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                            Recordado: {rememberedFormats[activeLine.product_id].purchase_unit === 'media_caja'
-                              ? `1/2 caja (${getHalfBoxPieces(rememberedFormats[activeLine.product_id].pieces_per_box)} pzas)`
-                              : rememberedFormats[activeLine.product_id].purchase_unit === 'caja'
-                                ? `Caja (${rememberedFormats[activeLine.product_id].pieces_per_box} pzas)`
-                                : rememberedFormats[activeLine.product_id].purchase_unit}
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-1 text-sm font-extrabold text-slate-900">
-                        {activeLine.product_name || 'Escanea o escribe un producto arriba'}
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => advanceToNextLineAfterSave(activeLineIndex)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-600"
-                  >
-                    <CheckCircle2 size={14} /> Guardar partida
-                  </button>
-                </div>
-
-                {/* Sugerencia de último proveedor y proveedor más barato */}
-                {activeLine.product_id && activeHistory && (
-                  <div className="mb-3 grid gap-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs sm:grid-cols-2">
-                    <div className="flex items-center justify-between gap-2 rounded bg-slate-50 px-2.5 py-1.5">
-                      <div>
-                        <span className="block text-[10px] font-bold uppercase text-slate-400">Último proveedor</span>
-                        <span className="font-bold text-slate-800">{activeHistory.lastSupplierName}</span>
-                        <span className="ml-1.5 font-semibold text-slate-600">
-                          ({formatCurrency(activeHistory.lastUnitCost)})
-                        </span>
-                      </div>
-                      {activeHistory.lastUnitCost > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => applySuggestedSupplierCostToLine(activeLineIndex, activeHistory.lastSupplierId, activeHistory.lastUnitCost)}
-                          className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-100"
-                        >
-                          Usar
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 rounded bg-emerald-50/70 px-2.5 py-1.5">
-                      <div>
-                        <span className="block text-[10px] font-bold uppercase text-emerald-700">Llega más barato</span>
-                        <span className="font-bold text-emerald-950">{activeHistory.cheapestSupplierName}</span>
-                        <span className="ml-1.5 font-extrabold text-emerald-700">
-                          a {formatCurrency(activeHistory.cheapestUnitCost)}
-                        </span>
-                        {activeCalc.unitCostAfter > 0 && Math.abs(activeCalc.unitCostAfter - activeHistory.cheapestUnitCost) > 0.001 && (
-                          <span className="ml-1 text-[10px] font-semibold text-emerald-800">
-                            ({activeCalc.unitCostAfter > activeHistory.cheapestUnitCost
-                              ? `ahorras ${formatCurrency(activeCalc.unitCostAfter - activeHistory.cheapestUnitCost)}/u`
-                              : `+${formatCurrency(activeHistory.cheapestUnitCost - activeCalc.unitCostAfter)}/u`})
-                          </span>
-                        )}
-                      </div>
-                      {activeHistory.cheapestUnitCost > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => applySuggestedSupplierCostToLine(activeLineIndex, activeHistory.cheapestSupplierId, activeHistory.cheapestUnitCost)}
-                          className="rounded bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-emerald-700"
-                        >
-                          Elegir
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <span className="mb-1 block text-xs font-semibold text-slate-700">Unidad compra</span>
-                    <Select
-                      value={activeLine.purchase_unit}
-                      onChange={(e) => updateLine(activeLineIndex, 'purchase_unit', e.target.value)}
-                    >
-                      <option value="pieza">Pieza</option>
-                      <option value="caja">Caja</option>
-                      <option value="media_caja">Media caja</option>
-                      <option value="granel">Granel</option>
-                    </Select>
-                  </div>
-
-                  <div>
-                    <span className="mb-1 block text-xs font-semibold text-slate-700">Impuesto</span>
-                    <Select
-                      value={activeLine.tax_type}
-                      onChange={(e) => updateLine(activeLineIndex, 'tax_type', e.target.value)}
-                    >
-                      <option value="sin_impuesto">Sin impuesto</option>
-                      <option value="iva_16">IVA 16%</option>
-                      <option value="ieps_8">IEPS 8%</option>
-                      <option value="iva_16_ieps_8">IVA 16% + IEPS 8%</option>
-                    </Select>
-                  </div>
-
-                  {activeLine.purchase_unit === 'caja' || activeLine.purchase_unit === 'media_caja' ? (
-                    <>
-                      <div>
-                        <span className="mb-1 block text-xs font-semibold text-slate-700">
-                          {activeLine.purchase_unit === 'media_caja' ? 'Medias cajas' : 'Cajas'}
-                        </span>
-                        <Input
-                          id="purchase-box-count-input"
-                          type="number"
-                          min="0"
-                          value={activeLine.box_count}
-                          onChange={(e) => updateLine(activeLineIndex, 'box_count', e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              advanceToNextLineAfterSave(activeLineIndex);
-                            }
-                          }}
-                        />
-                      </div>
-                      <div>
-                        <span className="mb-1 block text-xs font-semibold text-slate-700">
-                          {activeLine.purchase_unit === 'media_caja'
-                            ? `Piezas / caja (${getHalfBoxPieces(Number(activeLine.pieces_per_box || 1))} en 1/2)`
-                            : 'Piezas / caja'}
-                        </span>
-                        <Input
-                          type="number"
-                          min="1"
-                          value={activeLine.pieces_per_box}
-                          onChange={(e) => updateLine(activeLineIndex, 'pieces_per_box', e.target.value)}
-                        />
-                      </div>
-                      <div>
-                        <span className="mb-1 block text-xs font-semibold text-slate-700">
-                          {activeLine.purchase_unit === 'media_caja' ? 'Precio por caja base' : 'Precio por caja'}
-                        </span>
-                        <Input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={activeLine.box_price}
-                          onChange={(e) => updateLine(activeLineIndex, 'box_price', e.target.value)}
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div>
-                        <span className="mb-1 block text-xs font-semibold text-slate-700">Cantidad</span>
-                        <Input
-                          ref={(el) => {
-                            lineInputRefs.current[activeLineIndex] = el;
-                            quantityInputRef.current = el;
-                            qtyFocusRef.current = el;
-                          }}
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={activeLine.piece_quantity}
-                          onChange={(e) => updateLine(activeLineIndex, 'piece_quantity', e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              advanceToNextLineAfterSave(activeLineIndex);
-                            }
-                          }}
-                        />
-                      </div>
-                      <div>
-                        <span className="mb-1 block text-xs font-semibold text-slate-700">Costo unitario</span>
-                        <Input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={activeLine.price_input}
-                          onChange={(e) => updateLine(activeLineIndex, 'price_input', e.target.value)}
-                        />
-                      </div>
-                      <div>
-                        <span className="mb-1 block text-xs font-semibold text-slate-700">Costo s/impuesto</span>
-                        <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700">
-                          {formatCurrency(activeCalc.before)}
-                        </div>
-                      </div>
-                    </>
-                  )}
-
-                  <div>
-                    <span className="mb-1 block text-xs font-semibold text-slate-700">
-                      Importe ({activeCalc.pieces} pzas)
-                    </span>
-                    <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800">
-                      {formatCurrency(activeCalc.afterTotal)}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Opciones de pago / caja en la parte inferior de la mitad izquierda */}
-            <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
-              {showCheckoutStep && tab === 'purchases' && (
-                <div className="space-y-2 rounded-xl border border-slate-300 bg-slate-50 p-3">
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <Select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
-                      <option value="efectivo">Efectivo</option>
-                      <option value="transferencia">Transferencia</option>
-                      <option value="tarjeta">Tarjeta</option>
-                      <option value="credito">Crédito</option>
-                    </Select>
-                    <Select value={cashBoxId} onChange={(e) => setCashBoxId(e.target.value)}>
-                      <option value="">Caja de salida...</option>
-                      {cashBoxes.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name} {b.registerId ? '(Turno abierto)' : '(Sin turno abierto)'}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                    <input type="checkbox" checked={cashExit} onChange={(e) => setCashExit(e.target.checked)} />
-                    Registrar salida de caja
-                  </label>
-                  {cashExit && selectedBoxObj && !selectedBoxObj.registerId && (
-                    <p className="text-[11px] font-medium text-amber-700">
-                      La caja &ldquo;{selectedBoxObj.name}&rdquo; está activa pero sin turno abierto. Se guardará la compra y se omitirá el movimiento en caja.
-                    </p>
-                  )}
-                </div>
-              )}
-
-              <div className="flex items-center justify-between text-[11px] font-bold">
-                <span className="text-emerald-700">MANTENER MARGEN DE UTILIDAD</span>
-                <Button type="button" variant="secondary" onClick={closeModal}>
-                  Cancelar
-                </Button>
-              </div>
-            </div>
-          </div>
-
-          {/* MITAD DERECHA (50%): Únicamente la lista de compra (estilo carrito POS) y botón de confirmar abajo */}
-          <div className="flex min-h-0 flex-col justify-between overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs lg:col-span-6">
-            {/* Encabezado de la lista con botones de desplazamiento */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-bold text-slate-900">
-                  Lista de {tab === 'purchases' ? 'compra' : 'pedido'} ({totalPartidas})
-                </span>
-                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-                  Último agregado arriba
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    purchaseListScrollRef.current?.scrollBy({ top: -220, behavior: 'smooth' });
-                  }}
-                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                  title="Desplazar lista hacia arriba"
-                >
-                  <ChevronUp size={14} /> Subir
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    purchaseListScrollRef.current?.scrollBy({ top: 220, behavior: 'smooth' });
-                  }}
-                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                  title="Desplazar lista hacia abajo"
-                >
-                  <ChevronDown size={14} /> Bajar
-                </button>
-                {lineItems.some((l) => Boolean(l.product_id)) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLineItems([blankLine()]);
-                      setActiveLineIndex(0);
-                    }}
-                    className="ml-1 text-xs font-semibold text-red-600 hover:underline"
-                  >
-                    Vaciar
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Cuerpo scrollable independiente con los renglones de la lista */}
-            <div
-              ref={purchaseListScrollRef}
-              className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-scroll px-3 py-2"
-            >
-              {lineItems.filter((l) => Boolean(l.product_id)).length === 0 ? (
-                <div className="flex h-full min-h-[260px] flex-col items-center justify-center text-center text-slate-400">
-                  <ImageIcon size={32} className="mb-2 opacity-40" />
-                  <p className="text-sm font-medium text-slate-500">Tu lista está vacía</p>
-                  <p className="text-xs">Escanea o busca productos en la mitad izquierda para agregarlos aquí.</p>
-                </div>
-              ) : (
-                lineItems.map((line, idx) => {
-                  if (!line.product_id) return null;
-                  const calc = calculateLine(line);
-                  const isSelectedRow = activeLineIndex === idx;
-                  const unitFactorLabel = line.purchase_unit === 'caja'
-                    ? `CAJA (${line.pieces_per_box} pzas)`
-                    : line.purchase_unit === 'media_caja'
-                      ? `1/2 CAJA (${getHalfBoxPieces(Number(line.pieces_per_box || 1))} pzas/u)`
-                      : line.purchase_unit === 'granel'
-                        ? 'GRANEL / KG'
-                        : 'PIEZA';
-                  const prodObj = products.find((p) => p.id === line.product_id);
-                  const displayCode = line.product_code || prodObj?.barcode || prodObj?.sku || prodObj?.barcode_2 || 'Sin código';
-
-                  return (
-                    <div
-                      key={idx}
-                      onClick={() => setActiveLineIndex(idx)}
-                      className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2.5 transition-colors ${
-                        isSelectedRow ? 'bg-amber-50 ring-1 ring-amber-300' : 'hover:bg-slate-50'
-                      }`}
-                    >
-                      <div className="flex min-w-0 flex-1 items-center gap-3">
-                        {line.image_url ? (
-                          <img
-                            src={resolveCachedProductImage(prodObj, [line.product_code, line.product_name], line.image_url) || ''}
-                            alt={line.product_name}
-                            onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
-                            className="h-11 w-11 shrink-0 rounded-lg border border-slate-200 object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
-                            <ImageIcon size={16} />
-                          </div>
-                        )}
-
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-bold text-slate-900">
-                            {line.product_name}
-                          </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                            <span className="font-mono">{displayCode}</span>
-                            <span>·</span>
-                            <span>{unitFactorLabel}</span>
-                            <span>·</span>
-                            <span>Costo: {formatCurrency(calc.unitCostAfter)}</span>
-                          </div>
-                          <div className="mt-1.5 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                            <span className="rounded bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-800">
-                              Cant: {calc.pieces}
-                            </span>
-                            <span className="text-[11px] text-slate-400">
-                              Sub s/imp: {formatCurrency(calc.beforeTotal)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col items-end gap-1.5" onClick={(e) => e.stopPropagation()}>
-                        <div className="text-base font-extrabold text-slate-900">
-                          {formatCurrency(calc.afterTotal)}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => removeLine(idx)}
-                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                          title="Eliminar de la lista"
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            {/* Totales y botón principal abajo (estilo POS) */}
-            <div className="border-t border-slate-200 bg-slate-50/70 p-4">
-              <div className="space-y-1 text-xs text-slate-600">
-                <div className="flex justify-between">
-                  <span>Subtotal</span>
-                  <span className="font-semibold text-slate-800">{formatCurrency(totals.before)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Impuestos</span>
-                  <span className="font-semibold text-slate-800">{formatCurrency(totals.tax)}</span>
-                </div>
-                <div className="flex justify-between border-t border-slate-200 pt-1.5 text-base font-extrabold text-slate-900">
-                  <span>Total</span>
-                  <span className="text-emerald-700">{formatCurrency(totals.after)}</span>
-                </div>
-              </div>
-
-              <div className="mt-3 flex flex-col gap-2">
-                {showCheckoutStep && tab === 'purchases' ? (
-                  <div className="flex gap-2">
-                    <Button type="button" variant="secondary" onClick={() => setShowCheckoutStep(false)}>
-                      Volver
-                    </Button>
-                    <button
-                      type="button"
-                      onClick={() => void save()}
-                      disabled={saving}
-                      className="flex-1 rounded-xl bg-emerald-600 py-3 text-sm font-extrabold tracking-wide text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
-                    >
-                      {saving ? 'GUARDANDO...' : `CONFIRMAR Y GUARDAR · ${formatCurrency(totals.after)}`}
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (tab === 'purchases') {
-                        setShowCheckoutStep(true);
-                      } else {
-                        void save();
-                      }
-                    }}
-                    disabled={saving}
-                    className="w-full rounded-xl bg-emerald-600 py-3 text-sm font-extrabold tracking-wide text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
-                  >
-                    {saving ? 'GUARDANDO...' : `Confirmar ${tab === 'purchases' ? 'compra' : 'pedido'} (${totalPartidas}) · ${formatCurrency(totals.after)}`}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Catálogo de proveedores */}
-        <Modal open={supplierModalOpen} onClose={() => setSupplierModalOpen(false)} title="Catálogo de proveedores">
-          <div className="space-y-3">
-            <Input
-              value={supplierSearch}
-              onChange={(e) => setSupplierSearch(e.target.value)}
-              placeholder="Buscar proveedor..."
-            />
-            <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
-              {filteredSuppliers.length === 0 ? (
-                <div className="p-4 text-center text-sm text-slate-500">No se encontraron proveedores.</div>
-              ) : (
-                filteredSuppliers.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => {
-                      setSupplierId(s.id);
-                      setSupplierModalOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between px-3 py-2.5 text-left text-sm hover:bg-amber-50 ${supplierId === s.id ? 'bg-amber-50 font-semibold text-emerald-800' : 'text-slate-800'}`}
-                  >
-                    <span>{s.commercial_name || s.name}</span>
-                    <span className="text-xs text-slate-400">Seleccionar</span>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-        </Modal>
-
-        {/* Modal "Nuevo producto" */}
-        <Modal
-          open={newProductOpen}
-          onClose={() => {
-            if (!npSavedSuccess && (npName.trim() || npBarcode1.trim() || npSku.trim() || Number(npCost) > 0 || Number(npSalePrice) > 0)) {
-              saveNewProductDraft({
-                npName, npSku, npBarcode1, npBarcode2, npDepartment, npCategory,
-                npSupplierId, npUnit, npTrackInventory, npBulk, npSharedPrices,
-                npCost, npSalePrice, npTaxMode, npMarginMode, npMarginPct,
-                npImageUrl, npStockQty, npMinStock, npFavorite, npEarnPoints,
-              });
-              setNpDraftAvailable(true);
-            }
-            setNpSavedSuccess(null);
-            setNewProductOpen(false);
-          }}
-          title="Nuevo producto"
-        >
-          {npSavedSuccess ? (
-            <div className="space-y-4 py-2 text-sm">
-              <div className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">
-                <CheckCircle2 size={22} className="mt-0.5 shrink-0 text-emerald-600" />
-                <div>
-                  <div className="text-base font-extrabold">Guardado con éxito</div>
-                  <p className="mt-1 text-xs text-emerald-800">
-                    El producto <strong>{npSavedSuccess.name}</strong> ya quedó guardado en el catálogo. ¿Deseas agregar otro producto o cerrar y usarlo en la compra?
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap justify-end gap-2 pt-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => {
-                    const createdProd = npSavedSuccess.product;
-                    applyProductToLine(createdProd, 0);
-                    setNpSavedSuccess(null);
-                    setNewProductOpen(false);
-                  }}
-                >
-                  Cerrar y usar en compra
-                </Button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const createdProd = npSavedSuccess.product;
-                    applyProductToLine(createdProd, 0);
-                    resetNewProductFields('');
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
-                >
-                  <Plus size={14} /> Agregar otro producto
-                </button>
-              </div>
-            </div>
-          ) : (
-          <div className="max-h-[75vh] space-y-5 overflow-y-auto pr-1 text-sm">
-            {error && (
-              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
-                {error}
-              </div>
-            )}
-            <div>
-              <h4 className="mb-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                Información general
-              </h4>
-              <div className="grid gap-3 sm:grid-cols-3">
-                <Field label="Nombre *">
-                  <Input value={npName} onChange={(e) => setNpName(e.target.value)} placeholder="Nombre del producto" />
-                </Field>
-                <Field label="SKU / Clave">
-                  <Input value={npSku} onChange={(e) => setNpSku(e.target.value)} placeholder="Clave o SKU" />
-                </Field>
-                <Field label="Código de barras 1">
-                  <Input value={npBarcode1} onChange={(e) => setNpBarcode1(e.target.value)} placeholder="Código de barras" />
-                </Field>
-                <Field label="Código de barras 2">
-                  <Input value={npBarcode2} onChange={(e) => setNpBarcode2(e.target.value)} placeholder="Opcional" />
-                </Field>
-                <Field label="Departamento">
-                  <Select value={npDepartment} onChange={(e) => setNpDepartment(e.target.value)}>
-                    <option value="">Sin departamento</option>
-                    {departments.map((d) => <option key={d} value={d}>{d}</option>)}
-                  </Select>
-                </Field>
-                <Field label="Categoría">
-                  <div className="flex items-center gap-1.5">
-                    <Select value={npCategory} onChange={(e) => setNpCategory(e.target.value)} className="flex-1">
-                      <option value="">Sin categoría</option>
-                      {categories.map((c) => <option key={c} value={c}>{c}</option>)}
-                    </Select>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const typed = window.prompt('Escribe el nombre de la nueva categoría:');
-                        if (typed && typed.trim()) {
-                          const cleanCat = typed.trim();
-                          setExtraCategories((prev) => (prev.includes(cleanCat) ? prev : [...prev, cleanCat]));
-                          setNpCategory(cleanCat);
-                        }
-                      }}
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-50"
-                      title="Agregar categoría"
-                    >
-                      +
-                    </button>
-                  </div>
-                </Field>
-                <Field label="Proveedor">
-                  <Select value={npSupplierId} onChange={(e) => setNpSupplierId(e.target.value)}>
-                    <option value="">Sin proveedor</option>
-                    {suppliers.map((s) => <option key={s.id} value={s.id}>{s.commercial_name || s.name}</option>)}
-                  </Select>
-                </Field>
-                <Field label="Unidad de venta">
-                  <Select value={npUnit} onChange={(e) => setNpUnit(e.target.value)}>
-                    <option value="pieza">pieza</option>
-                    <option value="caja">caja</option>
-                    <option value="kg">kg</option>
-                    <option value="litro">litro</option>
-                  </Select>
-                </Field>
-                <Field label="Control de inventario">
-                  <Select
-                    value={npTrackInventory ? 'si' : 'no'}
-                    onChange={(e) => setNpTrackInventory(e.target.value === 'si')}
-                  >
-                    <option value="si">Sí, llevar inventario</option>
-                    <option value="no">No llevar inventario</option>
-                  </Select>
-                </Field>
-              </div>
-              <label className="mt-3 flex items-center gap-2 text-xs font-medium text-slate-700">
-                <input type="checkbox" checked={npBulk} onChange={(e) => setNpBulk(e.target.checked)} />
-                Venta a granel (Solicitar peso o importe al vender)
-              </label>
-            </div>
-
-            <div>
-              <h4 className="mb-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                Precio e impuestos
-              </h4>
-              <label className="mb-3 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs font-medium text-slate-800">
-                <input type="checkbox" checked={npSharedPrices} onChange={(e) => setNpSharedPrices(e.target.checked)} />
-                Precio compartido en todas las sucursales
-              </label>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Precio de costo">
-                  <Input type="number" step="0.01" value={npCost} onChange={(e) => setNpCost(e.target.value)} />
-                </Field>
-                <Field label="Precio de venta">
-                  <Input type="number" step="0.01" value={npSalePrice} onChange={(e) => setNpSalePrice(e.target.value)} />
-                </Field>
-              </div>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {(['iva_16', 'ieps_8', 'sin_impuesto'] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setNpTaxMode(mode)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-bold ${npTaxMode === mode ? 'bg-emerald-600 text-white' : 'border border-slate-200 bg-white text-slate-700'}`}
-                  >
-                    {mode === 'iva_16' ? 'IVA 16%' : mode === 'ieps_8' ? 'IEPS 8%' : 'Sin impuesto'}
-                  </button>
-                ))}
-              </div>
-              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-semibold text-slate-600">Calcular precio por ganancia</span>
-                <button
-                  type="button"
-                  onClick={() => setNpMarginMode('porcentaje')}
-                  className={`rounded px-2.5 py-1 font-semibold ${npMarginMode === 'porcentaje' ? 'bg-slate-800 text-white' : 'border border-slate-200 bg-white text-slate-700'}`}
-                >
-                  Por porcentaje
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNpMarginMode('manual')}
-                  className={`rounded px-2.5 py-1 font-semibold ${npMarginMode === 'manual' ? 'bg-emerald-600 text-white' : 'border border-slate-200 bg-white text-slate-700'}`}
-                >
-                  Manual
-                </button>
-                {npMarginMode === 'porcentaje' && (
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={npMarginPct}
-                    onChange={(e) => {
-                      const pct = e.target.value;
-                      setNpMarginPct(pct);
-                      const c = Number(npCost) || 0;
-                      const m = Number(pct) || 0;
-                      if (c > 0) setNpSalePrice((c * (1 + m / 100)).toFixed(2));
-                    }}
-                    className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
-                    placeholder="% margen"
-                  />
-                )}
-                <span className="text-slate-500">Margen real: <strong>{computedMarginPct}%</strong></span>
-              </div>
-            </div>
-
-            <div>
-              <h4 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                Foto del producto
-              </h4>
-              <div className="flex flex-wrap items-center gap-3">
-                {npImageUrl ? (
-                  <img src={npImageUrl} alt="Vista previa" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} className="h-14 w-14 rounded-lg border border-slate-200 object-cover" />
-                ) : (
-                  <div className="flex h-14 w-14 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
-                    <ImageIcon size={20} />
-                  </div>
-                )}
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
-                  Subir foto
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => handlePhotoFileChange(e.target.files?.[0])}
-                  />
-                </label>
-                <Input
-                  value={npImageUrl}
-                  onChange={(e) => setNpImageUrl(e.target.value)}
-                  placeholder="O pega una URL: https://..."
-                  className="flex-1"
+              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                <Calendar className="w-4 h-4 text-slate-400" />
+                <span className="text-xs font-semibold text-slate-400">Fecha</span>
+                <input
+                  type="date"
+                  value={purchaseDate}
+                  onChange={(e) => setPurchaseDate(e.target.value)}
+                  className="bg-transparent text-sm font-bold text-slate-800 w-full focus:outline-none"
                 />
               </div>
             </div>
 
-            <div>
-              <h4 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                Inventario por sucursal ({currentBranch?.name || 'Sucursal actual'})
-              </h4>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Cantidad inicial">
-                  <Input type="number" step="0.01" value={npStockQty} onChange={(e) => setNpStockQty(e.target.value)} />
-                </Field>
-                <Field label="Stock mínimo">
-                  <Input type="number" step="0.01" value={npMinStock} onChange={(e) => setNpMinStock(e.target.value)} />
-                </Field>
+            {/* Buscador de Productos */}
+            <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-sm relative">
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setShowDropdown(true);
+                    }}
+                    onFocus={() => setShowDropdown(true)}
+                    onKeyDown={handleSearchKeyDown}
+                    placeholder="Escanea un código o busca un producto..."
+                    className="w-full pl-9 pr-3 py-2.5 rounded-xl border-2 border-emerald-600 text-sm font-medium focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowNewProductModal(true)}
+                  className="px-3.5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  Nuevo
+                </button>
               </div>
-            </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Producto favorito (aparece arriba en POS)">
-                <Select value={npFavorite ? 'si' : 'no'} onChange={(e) => setNpFavorite(e.target.value === 'si')}>
-                  <option value="no">No</option>
-                  <option value="si">Sí</option>
-                </Select>
-              </Field>
-              <Field label="Acumula puntos (monedero)">
-                <Select value={npEarnPoints ? 'si' : 'no'} onChange={(e) => setNpEarnPoints(e.target.value === 'si')}>
-                  <option value="si">Sí, acumula 1% en el monedero del cliente</option>
-                  <option value="no">No acumula puntos</option>
-                </Select>
-              </Field>
-            </div>
-
-            <div className="sticky bottom-0 flex justify-end gap-2 border-t border-slate-200 bg-white pt-3">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => {
-                  if (npName.trim() || npBarcode1.trim() || npSku.trim() || Number(npCost) > 0 || Number(npSalePrice) > 0) {
-                    saveNewProductDraft({
-                      npName, npSku, npBarcode1, npBarcode2, npDepartment, npCategory,
-                      npSupplierId, npUnit, npTrackInventory, npBulk, npSharedPrices,
-                      npCost, npSalePrice, npTaxMode, npMarginMode, npMarginPct,
-                      npImageUrl, npStockQty, npMinStock, npFavorite, npEarnPoints,
-                    });
-                    setNpDraftAvailable(true);
-                  }
-                  setNewProductOpen(false);
-                }}
-              >
-                Salir (guardar borrador)
-              </Button>
-              <Button type="button" onClick={() => void handleCreateFullProduct()} disabled={npSaving || !npName.trim()}>
-                {npSaving && <Loader2 size={14} className="animate-spin" />} {npSaving ? 'Guardando...' : 'Guardar'}
-              </Button>
-            </div>
-          </div>
-          )}
-        </Modal>
-
-        {/* Escáner de código por renglón */}
-        <Modal open={scannerOpen} onClose={() => { setScannerOpen(false); setScannerLineIndex(null); }} title="Escanear o buscar código">
-          <div className="space-y-3">
-            <Input
-              placeholder="Escribe o escanea código de barras, código 2 o SKU y presiona Enter"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleScan((e.target as HTMLInputElement).value);
-                }
-              }}
-            />
-            <Button variant="secondary" onClick={() => { setScannerOpen(false); setScannerLineIndex(null); }}>
-              Cerrar
-            </Button>
-          </div>
-        </Modal>
-      </div>
-    );
-  }
-
-  return (
-    <div className="p-6">
-      <PageHeader title="Compras y Pedidos" subtitle="Órdenes por cajas, medias cajas, piezas o kilos con desglose de impuestos" />
-
-      {hasDraft && !open && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          <span>Tienes un borrador de compra o pedido sin guardar.</span>
-          <div className="flex gap-2">
-            <Button variant="secondary" onClick={restoreDraft}>Continuar borrador</Button>
-            <Button variant="secondary" onClick={discardDraft}>Descartar</Button>
-          </div>
-        </div>
-      )}
-
-      {npDraftAvailable && !newProductOpen && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950">
-          <span>Tienes un borrador de <strong>Nuevo producto</strong> capturado sin guardar.</span>
-          <div className="flex gap-2">
-            <Button
-              variant="secondary"
-              onClick={() => {
-                if (!open) openNew(tab);
-                window.setTimeout(() => restoreNewProductDraft(), 40);
-              }}
-            >
-              Continuar producto
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                clearNewProductDraft();
-                setNpDraftAvailable(false);
-              }}
-            >
-              Descartar
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {priceChangeDraftAvailable && !open && !reviewOpen && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-300 bg-orange-50 px-4 py-3 text-sm text-orange-950">
-          <span>
-            Tienes un borrador de <strong>cambio de precio</strong> pendiente ({priceChangeDraftAvailable.folio} · {priceChangeDraftAvailable.items.length} producto(s)).
-          </span>
-          <div className="flex gap-2">
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setPriceChanges(priceChangeDraftAvailable.items);
-                setPriceChangeIndex(Math.min(priceChangeDraftAvailable.currentIndex || 0, priceChangeDraftAvailable.items.length - 1));
-                setPriceChangeFolio(priceChangeDraftAvailable.folio);
-                setPriceChangePurchaseId(priceChangeDraftAvailable.purchaseId);
-                setReviewOpen(true);
-              }}
-            >
-              Continuar cambio de precio
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                clearPriceChangeDraft();
-                setPriceChangeDraftAvailable(null);
-              }}
-            >
-              Descartar borrador
-            </Button>
-          </div>
-        </div>
-      )}
-
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => setTab('purchases')}
-            className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === 'purchases' ? 'bg-emerald-600 text-white' : 'border border-slate-200 bg-white text-slate-700'}`}
-          >
-            Compras
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('orders')}
-            className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === 'orders' ? 'bg-emerald-600 text-white' : 'border border-slate-200 bg-white text-slate-700'}`}
-          >
-            Pedidos a Proveedor
-          </button>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          {tab === 'orders' && orders.length > 0 && (
-            <Button variant="secondary" onClick={() => void loadOrderIntoEditor(orders[0], 'orders')}>
-              <Sparkles size={15} /> Precargar último pedido
-            </Button>
-          )}
-          <Button variant="secondary" onClick={() => setBienestarOpen(true)}>
-            Pedido Bienestar
-          </Button>
-          <Button onClick={() => openNew(tab)}>
-            <Plus size={16} /> Nuevo {tab === 'purchases' ? 'compra' : 'pedido'}
-          </Button>
-        </div>
-      </div>
-
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-[240px] flex-1">
-          <SearchInput value={search} onChange={setSearch} placeholder="Buscar por folio, proveedor o sucursal..." />
-        </div>
-        {isOwnerUser && (
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold text-slate-600">Sucursal:</span>
-            <select
-              value={selectedBranchFilter}
-              onChange={(e) => setSelectedBranchFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 shadow-2xs"
-            >
-              <option value="current">Actual ({currentBranch?.name || 'Sucursal'})</option>
-              <option value="all">Todas las sucursales</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>{b.name}</option>
-              ))}
-            </select>
-          </div>
-        )}
-      </div>
-
-      {tab === 'purchases' ? (
-        <Card>
-          {filteredPurchases.length === 0 ? (
-            <EmptyState title="Sin compras registradas" description="Aún no hay compras registradas en esta sucursal." />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                  <tr>
-                    <th className="px-4 py-3">Folio</th>
-                    <th className="px-4 py-3">Proveedor</th>
-                    {isOwnerUser && <th className="px-4 py-3">Sucursal</th>}
-                    <th className="px-4 py-3">Realizó</th>
-                    <th className="px-4 py-3">Fecha</th>
-                    <th className="px-4 py-3">Estado</th>
-                    <th className="px-4 py-3 text-right">Total</th>
-                    <th className="px-4 py-3 text-right">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredPurchases.map((p) => {
-                    const who = resolveRecordUser((p as { user_id?: string | null }).user_id, p.notes);
-                    return (
-                      <tr key={p.id} className="hover:bg-slate-50">
-                        <td className="px-4 py-3 font-semibold text-slate-800">{p.folio}</td>
-                        <td className="px-4 py-3 text-slate-700">{p.supplier?.name || 'Proveedor'}</td>
-                        {isOwnerUser && (
-                          <td className="px-4 py-3 text-xs font-semibold text-slate-600">
-                            {branchNameById.get(String((p as { branch_id?: string }).branch_id ?? '')) || currentBranch?.name || 'Sucursal'}
-                          </td>
-                        )}
-                        <td className="px-4 py-3 text-xs font-medium text-slate-700">{who.name}</td>
-                        <td className="px-4 py-3 text-slate-500">{formatDateTime(p.created_at)}</td>
-                        <td className="px-4 py-3"><Badge>{p.status || 'recibida'}</Badge></td>
-                        <td className="px-4 py-3 text-right font-bold text-slate-900">{formatCurrency(Number(p.total) || 0)}</td>
-                        <td className="px-4 py-3 text-right">
-                          <Button variant="secondary" onClick={() => void view(p, 'purchases')}>
-                            <Eye size={15} /> Ver
-                          </Button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-      ) : (
-        <Card>
-          {filteredOrders.length === 0 ? (
-            <EmptyState title="Sin pedidos a proveedor" description="Crea un pedido normal o abre Pedido Bienestar." />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                  <tr>
-                    <th className="px-4 py-3">Folio</th>
-                    <th className="px-4 py-3">Proveedor</th>
-                    {isOwnerUser && <th className="px-4 py-3">Sucursal</th>}
-                    <th className="px-4 py-3">Realizó</th>
-                    <th className="px-4 py-3">Fecha</th>
-                    <th className="px-4 py-3">Estado</th>
-                    <th className="px-4 py-3 text-right">Total</th>
-                    <th className="px-4 py-3 text-right">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredOrders.map((o) => {
-                    const who = resolveRecordUser((o as { user_id?: string | null }).user_id);
-                    const isAlreadyReceived = (o.status || '').toLowerCase() === 'recibido';
-                    return (
-                    <tr key={o.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3 font-semibold text-slate-800">{o.folio}</td>
-                      <td className="px-4 py-3 text-slate-700">{o.supplier?.name || 'Proveedor'}</td>
-                      {isOwnerUser && (
-                        <td className="px-4 py-3 text-xs font-semibold text-slate-600">
-                          {branchNameById.get(String((o as { branch_id?: string }).branch_id ?? '')) || currentBranch?.name || 'Sucursal'}
-                        </td>
-                      )}
-                      <td className="px-4 py-3 text-xs font-medium text-slate-700">{who.name}</td>
-                      <td className="px-4 py-3 text-slate-500">{formatDateTime(o.created_at)}</td>
-                      <td className="px-4 py-3">
-                        <select
-                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs"
-                          value={o.status || 'pendiente'}
-                          onChange={(e) => void updateOrderStatus(o, e.target.value)}
-                        >
-                          <option value="pendiente">Pendiente</option>
-                          <option value="enviado">Enviado</option>
-                          <option value="recibido">Recibido</option>
-                          <option value="cancelado">Cancelado</option>
-                        </select>
-                      </td>
-                      <td className="px-4 py-3 text-right font-bold text-slate-900">{formatCurrency(Number(o.total) || 0)}</td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="flex flex-wrap justify-end gap-1.5">
-                          {!isAlreadyReceived && (
-                            <button
-                              type="button"
-                              disabled={receivingOrderId === o.id}
-                              onClick={() => void loadOrderIntoEditor(o, 'purchases')}
-                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-                            >
-                              {receivingOrderId === o.id ? <Loader2 size={13} className="animate-spin" /> : <PackageCheck size={13} />}
-                              Recibir pedido
-                            </button>
-                          )}
-                          <Button variant="secondary" onClick={() => void view(o, 'orders')}>
-                            <Eye size={15} /> Ver
-                          </Button>
+              {/* Resultados desplegables */}
+              {showDropdown && filteredProducts.length > 0 && (
+                <div className="absolute left-3 right-3 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-30 max-h-64 overflow-y-auto divide-y divide-slate-100">
+                  {filteredProducts.map((prod) => (
+                    <button
+                      key={prod.id}
+                      type="button"
+                      onClick={() => selectProductForCapture(prod)}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-emerald-50 flex items-center justify-between gap-2"
+                    >
+                      <div>
+                        <div className="text-sm font-bold text-slate-800">{prod.name}</div>
+                        <div className="text-xs text-slate-500">
+                          Código: {prod.barcode} · Existencia: {prod.stock} · Caja:{' '}
+                          {prod.pieces_per_box || 1} pzas
                         </div>
-                      </td>
-                    </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-xs font-bold text-emerald-700">
+                          Costo: {formatCurrency(prod.cost_price)}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Venta: {formatCurrency(prod.sale_price)}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
-          )}
-        </Card>
-      )}
 
-      {/* Modal de cambios de precio */}
-      <Modal
-        open={reviewOpen && priceChanges.length > 0}
-        onClose={() => {
-          if (currentBranch && priceChanges.length > 0) {
-            savePriceChangeDraft({
-              folio: priceChangeFolio || purchaseFolio || 'COMPRA',
-              purchaseId: priceChangePurchaseId,
-              branchId: currentBranch.id,
-              items: priceChanges,
-              currentIndex: priceChangeIndex,
-              savedAt: new Date().toISOString(),
-            });
-            setPriceChangeDraftAvailable({
-              folio: priceChangeFolio || purchaseFolio || 'COMPRA',
-              purchaseId: priceChangePurchaseId,
-              branchId: currentBranch.id,
-              items: priceChanges,
-              currentIndex: priceChangeIndex,
-              savedAt: new Date().toISOString(),
-            });
-          }
-          setReviewOpen(false);
-        }}
-        title={`Cambios de precio · ${priceChangeIndex + 1} de ${priceChanges.length}`}
-      >
-        {(() => {
-          const safeIdx = Math.min(Math.max(0, priceChangeIndex), priceChanges.length - 1);
-          const ch = priceChanges[safeIdx];
-          if (!ch) return null;
-          const saleNum = Math.max(0, Number(ch.newSalePrice) || 0);
-          const profitAmount = saleNum - ch.newCost;
-          const marginGainPct = saleNum > 0 ? ((profitAmount / saleNum) * 100) : 0;
-          const isLastItem = safeIdx >= priceChanges.length - 1;
+            {/* TARJETA DE CAPTURA ACTIVA */}
+            {editingItem && (
+              <div className="bg-orange-50/40 border-2 border-orange-300 rounded-2xl p-4 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="px-2.5 py-0.5 rounded-lg bg-orange-500 text-white text-xs font-bold">
+                        Captura #{lineItems.length + 1}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-600">
+                        {Math.abs(editingItem.final_unit_cost - editingItem.previous_cost) < 0.01
+                          ? '— Mismo precio de compra'
+                          : editingItem.final_unit_cost > editingItem.previous_cost
+                          ? `▲ Subió +${formatCurrency(
+                              editingItem.final_unit_cost - editingItem.previous_cost
+                            )}`
+                          : `▼ Bajó -${formatCurrency(
+                              editingItem.previous_cost - editingItem.final_unit_cost
+                            )}`}
+                      </span>
+                    </div>
+                    <h3 className="text-base font-extrabold text-slate-900 mt-1">
+                      {editingItem.name}
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Código: {editingItem.barcode} · Precio actual en tienda:{' '}
+                      <strong>{formatCurrency(editingItem.previous_cost)}</strong>
+                    </p>
+                  </div>
 
-          return (
-            <div className="space-y-4 text-sm">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="rounded-full bg-slate-900 px-3 py-1 font-bold text-white">
-                  Producto {safeIdx + 1} de {priceChanges.length}
-                </span>
-                <span className="text-slate-500">
-                  Guardado en borrador automáticamente si sales del módulo
-                </span>
+                  <button
+                    type="button"
+                    onClick={handleSaveEditingLine}
+                    className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-bold flex items-center gap-1.5 shadow-sm"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    Guardar partida
+                  </button>
+                </div>
+
+                {/* COMPARATIVA DE PROVEEDORES (SIN DUPLICAR MISMO PROVEEDOR NI PRECIOS VIEJOS) */}
+                {(editingItem.last_supplier_name || editingItem.cheaper_supplier_name) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {editingItem.last_supplier_name && (
+                      <div className="bg-white border border-slate-200 rounded-xl p-3 flex items-center justify-between">
+                        <div>
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            PROVEEDOR ACTUAL
+                          </div>
+                          <div className="text-xs font-bold text-slate-800">
+                            {editingItem.last_supplier_name}{' '}
+                            <span className="text-slate-600">
+                              ({formatCurrency(editingItem.previous_cost || editingItem.last_supplier_cost || 0)}/pza)
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const refCost =
+                              editingItem.previous_cost || editingItem.last_supplier_cost || 0;
+                            setEditingItem(
+                              recalculateLineItem({
+                                ...editingItem,
+                                unit_cost: refCost,
+                                box_cost: round6(refCost * editingItem.pieces_per_box),
+                              })
+                            );
+                          }}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700"
+                        >
+                          Usar
+                        </button>
+                      </div>
+                    )}
+
+                    {/* SOLO SE MUESTRA SI EXISTE OTRO PROVEEDOR DISTINTO CON PRECIO VIGENTE MÁS BARATO */}
+                    {editingItem.cheaper_supplier_id &&
+                      editingItem.cheaper_supplier_id !== supplierId &&
+                      editingItem.cheaper_supplier_name &&
+                      typeof editingItem.cheaper_supplier_cost === 'number' &&
+                      editingItem.cheaper_supplier_cost < editingItem.unit_cost - 0.009 && (
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between">
+                          <div>
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                              OTRO PROVEEDOR MÁS BARATO
+                            </div>
+                            <div className="text-xs font-bold text-emerald-900">
+                              {editingItem.cheaper_supplier_name} a{' '}
+                              {formatCurrency(editingItem.cheaper_supplier_cost)}{' '}
+                              <span className="font-normal">
+                                (ahorras{' '}
+                                {formatCurrency(
+                                  editingItem.unit_cost - editingItem.cheaper_supplier_cost
+                                )}
+                                /u)
+                              </span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const cheaperCost = editingItem.cheaper_supplier_cost || 0;
+                              if (editingItem.cheaper_supplier_id) {
+                                setSupplierId(editingItem.cheaper_supplier_id);
+                              }
+                              setEditingItem(
+                                recalculateLineItem({
+                                  ...editingItem,
+                                  unit_cost: cheaperCost,
+                                  box_cost: round6(cheaperCost * editingItem.pieces_per_box),
+                                })
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                          >
+                            Elegir
+                          </button>
+                        </div>
+                      )}
+                  </div>
+                )}
+
+                {/* CAMPOS DE CAPTURA */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Unidad compra
+                    </label>
+                    <select
+                      value={editingItem.unit_type}
+                      onChange={(e) =>
+                        handleUnitTypeChange(e.target.value as 'piece' | 'box')
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold focus:outline-none focus:border-emerald-600"
+                    >
+                      <option value="piece">Pieza</option>
+                      <option value="box">Caja</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Impuesto
+                    </label>
+                    <select
+                      value={editingItem.tax_type}
+                      onChange={(e) =>
+                        handleTaxChange(
+                          e.target.value as 'none' | 'iva' | 'ieps' | 'both'
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold focus:outline-none focus:border-emerald-600"
+                    >
+                      <option value="none">Sin impuesto</option>
+                      <option value="iva">IVA (16%)</option>
+                      <option value="ieps">IEPS (8%)</option>
+                      <option value="both">IVA + IEPS (24%)</option>
+                    </select>
+                  </div>
+
+                  {editingItem.unit_type === 'box' && (
+                    <div className="sm:col-span-2 bg-amber-50 border border-amber-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex-1 min-w-[160px]">
+                        <label className="block text-xs font-bold text-amber-900 mb-1">
+                          Piezas que trae cada caja
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={editingItem.pieces_per_box}
+                          onChange={(e) =>
+                            handlePiecesPerBoxChange(Number(e.target.value))
+                          }
+                          className="w-full px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-sm font-bold text-slate-900"
+                        />
+                      </div>
+                      <div className="text-right text-xs text-amber-900">
+                        <div>
+                          Total piezas a ingresar:{' '}
+                          <strong className="text-sm">
+                            {editingItem.total_pieces} pzas
+                          </strong>
+                        </div>
+                        <div>
+                          Costo por pieza calculado:{' '}
+                          <strong>${editingItem.unit_cost.toFixed(6)}</strong>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Cantidad ({editingItem.unit_type === 'box' ? 'Cajas' : 'Piezas'})
+                    </label>
+                    <input
+                      type="number"
+                      min={0.01}
+                      step="any"
+                      value={editingItem.quantity}
+                      onChange={(e) => handleQuantityChange(Number(e.target.value))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      {editingItem.unit_type === 'box'
+                        ? 'Costo por caja (s/imp)'
+                        : 'Costo unitario por pieza'}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={
+                        editingItem.unit_type === 'box'
+                          ? editingItem.box_cost
+                          : editingItem.unit_cost
+                      }
+                      onChange={(e) => handleCostInputChange(Number(e.target.value))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                </div>
+
+                {/* RESUMEN DE IMPORTE DE LA PARTIDA */}
+                <div className="grid grid-cols-2 gap-3 pt-2 border-t border-orange-200/70">
+                  <div className="bg-white rounded-xl p-2.5 border border-slate-200">
+                    <div className="text-[11px] font-semibold text-slate-500">
+                      Costo s/impuesto ({editingItem.total_pieces} pzas)
+                    </div>
+                    <div className="text-sm font-extrabold text-slate-800">
+                      {formatCurrency(editingItem.subtotal_without_tax)}
+                    </div>
+                  </div>
+                  <div className="bg-emerald-50 rounded-xl p-2.5 border border-emerald-200">
+                    <div className="text-[11px] font-semibold text-emerald-700">
+                      Importe total ({editingItem.total_pieces} pzas)
+                    </div>
+                    <div className="text-sm font-extrabold text-emerald-800">
+                      {formatCurrency(editingItem.total_with_tax)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* COLUMNA DERECHA: LISTA DE PARTIDAS Y TOTALES */}
+          <div className="lg:col-span-5">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-col justify-between min-h-[420px]">
+              <div>
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <h2 className="font-extrabold text-slate-900 text-sm">
+                      {activeTab === 'order' ? 'Lista de pedido' : 'Lista de compra'} (
+                      {lineItems.length})
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-full bg-slate-100 text-[11px] text-slate-500">
+                      Último agregado arriba
+                    </span>
+                  </div>
+
+                  {lineItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLineItems([]);
+                        setSelectedLineId(null);
+                      }}
+                      className="text-xs font-bold text-rose-600 hover:text-rose-700"
+                    >
+                      Vaciar
+                    </button>
+                  )}
+                </div>
+
+                {/* PARTIDAS AGREGADAS */}
+                <div className="mt-3 space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
+                  {lineItems.map((item) => (
+                    <div
+                      key={item.id}
+                      onClick={() => {
+                        setSelectedLineId(item.id);
+                        setEditingItem(item);
+                      }}
+                      className={`p-3 rounded-xl border cursor-pointer transition ${
+                        selectedLineId === item.id
+                          ? 'bg-amber-50/70 border-amber-300'
+                          : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-sm font-extrabold text-slate-900">
+                            {item.name}
+                          </div>
+                          <div className="text-xs text-slate-500">
+                            {item.barcode} ·{' '}
+                            {item.unit_type === 'box'
+                              ? `CAJA (${item.pieces_per_box} pzas/caja · $${item.box_cost.toFixed(
+                                  2
+                                )}/caja)`
+                              : `PIEZA · Costo: $${item.unit_cost.toFixed(2)}`}
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-sm font-extrabold text-slate-900">
+                            {formatCurrency(item.total_with_tax)}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLineItems((prev) => prev.filter((x) => x.id !== item.id));
+                            }}
+                            className="text-slate-400 hover:text-rose-600 mt-1"
+                            title="Eliminar partida"
+                          >
+                            <Trash2 className="w-4 h-4 inline" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="mt-2 flex items-center gap-2 text-xs">
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold">
+                          Cant: {item.quantity}{' '}
+                          {item.unit_type === 'box'
+                            ? `caja(s) = ${item.total_pieces} pzas`
+                            : 'pza(s)'}
+                        </span>
+                        <span className="text-slate-500">
+                          Sub s/imp: {formatCurrency(item.subtotal_without_tax)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+
+                  {lineItems.length === 0 && (
+                    <div className="py-12 text-center text-slate-400 text-sm">
+                      Escanea o busca un producto para agregarlo a la lista.
+                    </div>
+                  )}
+                </div>
               </div>
 
-              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-                  <span className="font-bold text-slate-900">{ch.product.name}</span>
-                  <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${ch.diff > 0 ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>
-                    {ch.diff > 0 ? `Subió +${formatCurrency(ch.diff)}` : `Bajó ${formatCurrency(ch.diff)}`}
+              {/* TOTALES Y BOTÓN CONFIRMAR */}
+              <div className="pt-4 mt-4 border-t border-slate-200 space-y-2">
+                <div className="flex justify-between text-xs text-slate-600">
+                  <span>Subtotal ({totals.totalPieces} piezas)</span>
+                  <span className="font-semibold">{formatCurrency(totals.subtotal)}</span>
+                </div>
+                <div className="flex justify-between text-xs text-slate-600">
+                  <span>Impuestos</span>
+                  <span className="font-semibold">{formatCurrency(totals.tax)}</span>
+                </div>
+                <div className="flex justify-between items-center pt-1">
+                  <span className="text-base font-extrabold text-slate-900">Total</span>
+                  <span className="text-xl font-black text-emerald-700">
+                    {formatCurrency(totals.total)}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs sm:grid-cols-4">
-                  <div>
-                    <span className="block text-slate-500">Costo anterior</span>
-                    <strong className="text-sm text-slate-800">{formatCurrency(ch.oldCost)}</strong>
-                  </div>
-                  <div>
-                    <span className="block text-slate-500">Nuevo costo</span>
-                    <strong className="text-sm text-emerald-700">{formatCurrency(ch.newCost)}</strong>
-                  </div>
-                  <div>
-                    <span className="block text-slate-500">Ganancia por pza</span>
-                    <strong className={`text-sm ${profitAmount >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
-                      {profitAmount >= 0 ? `+${formatCurrency(profitAmount)}` : formatCurrency(profitAmount)}
-                    </strong>
-                  </div>
-                  <div>
-                    <span className="block text-slate-500">Margen de ganancia</span>
-                    <strong className={`text-sm ${marginGainPct >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
-                      {marginGainPct.toFixed(1)}%
-                    </strong>
-                  </div>
-                </div>
-
-                <div className="grid gap-2.5 sm:grid-cols-3">
-                  <div>
-                    <span className="mb-1 block text-[11px] font-semibold text-slate-600">Nuevo precio venta</span>
-                    <Input
-                      type="number"
-                      step="0.01"
-                      value={ch.newSalePrice}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setPriceChanges((prev) => prev.map((item, i) => i === safeIdx ? { ...item, newSalePrice: val } : item));
-                      }}
-                    />
-                  </div>
-                  <div>
-                    <span className="mb-1 block text-[11px] font-semibold text-slate-600">Precio 2 (mayoreo)</span>
-                    <Input
-                      type="number"
-                      step="0.01"
-                      value={ch.newPrice2}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setPriceChanges((prev) => prev.map((item, i) => i === safeIdx ? { ...item, newPrice2: val } : item));
-                      }}
-                    />
-                  </div>
-                  <div>
-                    <span className="mb-1 block text-[11px] font-semibold text-slate-600">Precio 3</span>
-                    <Input
-                      type="number"
-                      step="0.01"
-                      value={ch.newPrice3}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setPriceChanges((prev) => prev.map((item, i) => i === safeIdx ? { ...item, newPrice3: val } : item));
-                      }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                <div className="flex gap-2">
-                  {safeIdx > 0 && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => setPriceChangeIndex((prev) => Math.max(0, prev - 1))}
-                    >
-                      Anterior
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => {
-                      if (currentBranch) {
-                        savePriceChangeDraft({
-                          folio: priceChangeFolio || purchaseFolio || 'COMPRA',
-                          purchaseId: priceChangePurchaseId,
-                          branchId: currentBranch.id,
-                          items: priceChanges,
-                          currentIndex: safeIdx,
-                          savedAt: new Date().toISOString(),
-                        });
-                        setPriceChangeDraftAvailable({
-                          folio: priceChangeFolio || purchaseFolio || 'COMPRA',
-                          purchaseId: priceChangePurchaseId,
-                          branchId: currentBranch.id,
-                          items: priceChanges,
-                          currentIndex: safeIdx,
-                          savedAt: new Date().toISOString(),
-                        });
-                      }
-                      setReviewOpen(false);
-                    }}
-                  >
-                    Guardar borrador y salir
-                  </Button>
-                </div>
-
-                {!isLastItem ? (
-                  <button
-                    type="button"
-                    onClick={() => setPriceChangeIndex((prev) => Math.min(priceChanges.length - 1, prev + 1))}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
-                  >
-                    Siguiente ({safeIdx + 1} de {priceChanges.length})
-                  </button>
-                ) : (
-                  <Button type="button" onClick={() => void handleConfirmPriceChanges()} disabled={confirmingPriceChanges}>
-                    {confirmingPriceChanges && <Loader2 size={14} className="animate-spin" />}
-                    Confirmar cambios de precio
-                  </Button>
-                )}
-              </div>
-            </div>
-          );
-        })()}
-      </Modal>
-
-      {/* Modal de comprobante */}
-      <Modal open={Boolean(purchaseReceipt)} onClose={() => setPurchaseReceipt(null)} title={purchaseReceipt ? `Compra guardada · ${purchaseReceipt.folio}` : 'Comprobante'}>
-        {purchaseReceipt && (
-          <div className="space-y-3.5 text-sm">
-            <div className="flex items-center gap-2 font-semibold text-emerald-700">
-              <CheckCircle2 size={18} /> Compra registrada correctamente.
-            </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-1">
-              <div>Proveedor: <strong>{purchaseReceipt.supplierName}</strong></div>
-              <div>Pago: <strong>{purchaseReceipt.payment}</strong> · Caja salida: <strong>{purchaseReceipt.cashBox || 'No aplica'}</strong></div>
-              <div>Subtotal: <strong>{formatCurrency(purchaseReceipt.subtotal)}</strong> · Impuestos: <strong>{formatCurrency(purchaseReceipt.tax)}</strong> · Total: <strong>{formatCurrency(purchaseReceipt.total)}</strong></div>
-            </div>
-
-            <div>
-              <span className="mb-1 block text-xs font-semibold text-slate-600">Correo destino del comprobante</span>
-              <Input
-                type="email"
-                value={recipientEmail}
-                onChange={(e) => setRecipientEmail(e.target.value)}
-                placeholder="correo@ejemplo.com"
-              />
-            </div>
-
-            {emailMessage && (
-              <div className={`rounded-lg px-3 py-2 text-xs font-medium ${emailMessage.ok ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>
-                {emailMessage.text}
-              </div>
-            )}
-
-            <div className="flex flex-wrap gap-2">
-              {Boolean(purchaseReceipt.pendingPriceChanges && purchaseReceipt.pendingPriceChanges.length > 0) && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setPriceChanges(purchaseReceipt.pendingPriceChanges ?? []);
-                    setReviewOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-orange-500 px-3 py-2 text-xs font-bold text-white hover:bg-orange-600"
+                  disabled={saving || lineItems.length === 0}
+                  onClick={handleInitiateConfirm}
+                  className="w-full mt-2 py-3.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-extrabold text-sm shadow-sm transition"
                 >
-                  Confirmar cambios de precio ({purchaseReceipt.pendingPriceChanges?.length})
+                  {saving
+                    ? 'Guardando...'
+                    : `${activeTab === 'order' ? 'Confirmar pedido' : 'Confirmar compra'} (${
+                        lineItems.length
+                      }) · ${formatCurrency(totals.total)}`}
                 </button>
-              )}
-              <Button onClick={printPurchaseTicketAndExit}>
-                <Printer size={15} /> Imprimir ticket (salida caja + firma)
-              </Button>
-              <a
-                href={purchaseReceipt.pdfUrl}
-                download={`Compra_${purchaseReceipt.folio}.pdf`}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-              >
-                <Download size={15} /> Descargar PDF
-              </a>
-              <Button variant="secondary" onClick={() => void sendReceiptEmail()} disabled={emailSending}>
-                {emailSending ? <Loader2 size={15} className="animate-spin" /> : <Mail size={15} />}
-                {emailSending ? 'Enviando...' : 'Enviar por correo'}
-              </Button>
+              </div>
             </div>
           </div>
-        )}
-      </Modal>
+        </div>
+      )}
 
-      <BienestarOrderModal open={bienestarOpen} onClose={() => setBienestarOpen(false)} />
+      {/* MODAL: PRODUCTO NUEVO */}
+      {showNewProductModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-slate-900">Nuevo Producto</h3>
+              <button
+                onClick={() => setShowNewProductModal(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateNewProduct} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Código de barras
+                </label>
+                <input
+                  type="text"
+                  value={newProductDraft.barcode}
+                  onChange={(e) =>
+                    setNewProductDraft({ ...newProductDraft, barcode: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Nombre del producto *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newProductDraft.name}
+                  onChange={(e) =>
+                    setNewProductDraft({ ...newProductDraft, name: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm uppercase"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Piezas por caja
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={newProductDraft.pieces_per_box}
+                    onChange={(e) =>
+                      setNewProductDraft({
+                        ...newProductDraft,
+                        pieces_per_box: Number(e.target.value),
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Impuesto
+                  </label>
+                  <select
+                    value={newProductDraft.tax_type}
+                    onChange={(e) =>
+                      setNewProductDraft({
+                        ...newProductDraft,
+                        tax_type: e.target.value as any,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  >
+                    <option value="none">Sin impuesto</option>
+                    <option value="iva">IVA 16%</option>
+                    <option value="ieps">IEPS 8%</option>
+                    <option value="both">IVA + IEPS</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Costo por pieza
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0}
+                    value={newProductDraft.cost_price}
+                    onChange={(e) =>
+                      setNewProductDraft({
+                        ...newProductDraft,
+                        cost_price: Number(e.target.value),
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Precio venta (redondeo arriba)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0}
+                    value={newProductDraft.sale_price}
+                    onChange={(e) =>
+                      setNewProductDraft({
+                        ...newProductDraft,
+                        sale_price: Number(e.target.value),
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewProductModal(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+                >
+                  Guardar producto
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CAMBIOS DE PRECIO DETECTADOS */}
+      {showPriceModal && priceChanges.length > 0 && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-slate-900">
+                Cambio de Costo Detectado ({priceChangeIndex + 1} de {priceChanges.length})
+              </h3>
+              <button
+                onClick={() => setShowPriceModal(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {(() => {
+              const current = priceChanges[priceChangeIndex];
+              if (!current) return null;
+              return (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="font-bold text-slate-900">{current.name}</div>
+                    <div className="text-xs text-slate-500 mt-1">
+                      Costo anterior: <strong>{formatCurrency(current.old_cost, 4)}</strong> →
+                      Costo nuevo: <strong>{formatCurrency(current.new_cost, 4)}</strong>
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      Precio venta actual: <strong>{formatCurrency(current.old_sale_price)}</strong>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Nuevo precio de venta al público (entero hacia arriba)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={current.new_sale_price}
+                      onChange={(e) => {
+                        const val = roundCommercialUp(Number(e.target.value));
+                        setPriceChanges((prev) =>
+                          prev.map((item, idx) =>
+                            idx === priceChangeIndex
+                              ? { ...item, new_sale_price: val, apply_change: true }
+                              : item
+                          )
+                        );
+                      }}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-base font-extrabold text-emerald-700"
+                    />
+                  </div>
+
+                  <div className="flex justify-between items-center pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const updated = priceChanges.map((item, idx) =>
+                          idx === priceChangeIndex ? { ...item, apply_change: false } : item
+                        );
+                        setPriceChanges(updated);
+                        if (priceChangeIndex + 1 < updated.length) {
+                          setPriceChangeIndex(priceChangeIndex + 1);
+                        } else {
+                          executeFinalSave(updated);
+                        }
+                      }}
+                      className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600"
+                    >
+                      Mantener precio actual
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const updated = priceChanges.map((item, idx) =>
+                          idx === priceChangeIndex ? { ...item, apply_change: true } : item
+                        );
+                        setPriceChanges(updated);
+                        if (priceChangeIndex + 1 < updated.length) {
+                          setPriceChangeIndex(priceChangeIndex + 1);
+                        } else {
+                          executeFinalSave(updated);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+                    >
+                      {priceChangeIndex + 1 < priceChanges.length
+                        ? 'Aplicar y siguiente'
+                        : 'Aplicar y finalizar compra'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: DETALLE Y REIMPRESIÓN DE TICKET */}
+      {selectedHistoryPurchase && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-slate-900">
+                Detalle {selectedHistoryPurchase.folio}
+              </h3>
+              <button
+                onClick={() => setSelectedHistoryPurchase(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-xs text-slate-600 space-y-1">
+              <div>
+                Proveedor: <strong>{selectedHistoryPurchase.supplier_name}</strong>
+              </div>
+              <div>
+                Fecha: <strong>{selectedHistoryPurchase.purchase_date}</strong>
+              </div>
+            </div>
+
+            <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 border rounded-xl">
+              {(selectedHistoryPurchase.items || []).map((it: any) => (
+                <div key={it.id} className="p-2.5 flex justify-between text-xs">
+                  <div>
+                    <div className="font-bold text-slate-800">{it.products?.name}</div>
+                    <div className="text-slate-500">
+                      {it.quantity} {it.unit_type === 'box' ? 'caja(s)' : 'pza(s)'} (
+                      {it.total_pieces} pzas) × {formatCurrency(it.unit_cost)}
+                    </div>
+                  </div>
+                  <div className="font-bold text-slate-900">{formatCurrency(it.total)}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-between items-center pt-2">
+              <div className="text-sm font-extrabold">
+                Total: {formatCurrency(selectedHistoryPurchase.total)}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  printPurchaseTicket({
+                    folio: selectedHistoryPurchase.folio,
+                    date: selectedHistoryPurchase.purchase_date,
+                    supplierName: selectedHistoryPurchase.supplier_name || 'Proveedor',
+                    type: selectedHistoryPurchase.type,
+                    items: (selectedHistoryPurchase.items || []).map((it: any) => ({
+                      name: it.products?.name || 'Producto',
+                      qty: it.quantity,
+                      unitType: it.unit_type,
+                      totalPieces: it.total_pieces,
+                      unitCost: it.unit_cost,
+                      total: it.total,
+                    })),
+                    subtotal: selectedHistoryPurchase.subtotal,
+                    tax: selectedHistoryPurchase.tax_total,
+                    total: selectedHistoryPurchase.total,
+                  })
+                }
+                className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5"
+              >
+                <Printer className="w-4 h-4" />
+                Imprimir Ticket
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
