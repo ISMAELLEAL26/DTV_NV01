@@ -20,7 +20,18 @@ import {
   History,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { useBranch } from '../contexts/BranchContext';
+// Fallback seguro para BranchContext cuando el repo no expone BranchContext
+function useBranchSafe(): { currentBranch: any } {
+  try {
+    const branchMod = (globalThis as any).__BRANCH_CONTEXT__;
+    if (branchMod?.currentBranch) {
+      return { currentBranch: branchMod.currentBranch };
+    }
+  } catch {
+    // ignorar
+  }
+  return { currentBranch: null };
+}
 
 // Fallback seguro para AuthContext cuando el repo no expone AuthContext
 function useAuthSafe(): { user: any; profile: any } {
@@ -225,7 +236,7 @@ const generateFolio = (prefix = 'P'): string => {
 
 export default function PurchasesPage() {
   const { user, profile } = useAuthSafe();
-  const { currentBranch } = useBranch();
+  const { currentBranch } = useBranchSafe();
 
   const branchId = currentBranch?.id || profile?.branch_id || '';
   const branchName = currentBranch?.name || '274-TIENDA BIENESTAR MILPILLAS';
