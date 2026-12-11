@@ -581,7 +581,10 @@ async function buildPurchasePdfDocument({
     .slice(0, 24)
     .toUpperCase();
   const qrData = await generateQrDataUrl(
-    `Compra ${folio}\nProveedor: ${supplierName}\nTotal: ${formatCurrency(total)}\nValidación: ${validationCode}`,
+    `Compra ${folio}
+Proveedor: ${supplierName}
+Total: ${formatCurrency(total)}
+Validación: ${validationCode}`,
   );
   const doc = new jsPDF({ unit: 'mm', format: 'letter' });
   const logo = await logoDataUrl();
@@ -685,7 +688,17 @@ async function buildPurchasePdfDocument({
   doc.setFontSize(8);
   doc.setTextColor(130, 130, 130);
   doc.text('Generado automáticamente por el sistema de punto de venta.', 18, 282);
-  const report = `Compra ${folio}\nFecha: ${createdAt}\nSucursal: ${branchName}\nProveedor: ${supplierName}\nUsuario: ${userName} (${userContact})\nMétodo de pago: ${payment}\nCaja de salida: ${cashBox || 'No aplica'}\nSubtotal: ${formatCurrency(subtotal)}\nImpuestos: ${formatCurrency(tax)}\nTotal: ${formatCurrency(total)}\nCadena de validación: ${validationCode}`;
+  const report = `Compra ${folio}
+Fecha: ${createdAt}
+Sucursal: ${branchName}
+Proveedor: ${supplierName}
+Usuario: ${userName} (${userContact})
+Método de pago: ${payment}
+Caja de salida: ${cashBox || 'No aplica'}
+Subtotal: ${formatCurrency(subtotal)}
+Impuestos: ${formatCurrency(tax)}
+Total: ${formatCurrency(total)}
+Cadena de validación: ${validationCode}`;
   const dataUri = doc.output('datauristring');
   return { doc, url: String(doc.output('bloburl')), pdfBase64: dataUri.slice(dataUri.indexOf(',') + 1), report, validationCode };
 }
@@ -2340,7 +2353,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       }
       const linesSummary = purchaseReceipt.lines
         .map((l) => `- ${l.product_name} (${l.quantity} pzas): ${formatCurrency(l.line_subtotal_after_tax)}`)
-        .join('\n');
+        .join('
+');
 
       const result = await sendBusinessEmail('PURCHASE_ORDER', {
         to: targetEmail,
@@ -2358,7 +2372,10 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         paymentMethod: purchaseReceipt.payment,
         cashBox: purchaseReceipt.cashBox || 'No aplica',
         validationCode: purchaseReceipt.validationCode,
-        report: `${purchaseReceipt.report}\n\nDetalle de partidas:\n${linesSummary}`,
+        report: `${purchaseReceipt.report}
+
+Detalle de partidas:
+${linesSummary}`,
         pdfBase64: purchaseReceipt.pdfBase64,
         attachmentBase64: purchaseReceipt.pdfBase64,
         pdfName: `Compra_${purchaseReceipt.folio}.pdf`,
@@ -2761,7 +2778,12 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
       if (editedPricesWarnings.length > 0) {
         window.alert(
-          `Compra ${currentP.folio} cancelada.\n\nAviso sobre precios editados:\nLos siguientes productos tienen precios asociados a esta compra; revísalos en tu catálogo si deseas ajustarlos:\n- ${editedPricesWarnings.join('\n- ')}`,
+          `Compra ${currentP.folio} cancelada.
+
+Aviso sobre precios editados:
+Los siguientes productos tienen precios asociados a esta compra; revísalos en tu catálogo si deseas ajustarlos:
+- ${editedPricesWarnings.join('
+- ')}`,
         );
       }
     } finally {
@@ -2782,7 +2804,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     );
   }
 
-  // Vista integrada de detalle de compra / pedido (no flotante)
+  // Vista integrada de detalle de compra / pedido
   if (viewItem && !open) {
     const lines = mapViewItemsToReceiptLines();
     const totalVal = Number(viewItem.total) || lines.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
@@ -2796,10 +2818,11 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const buyerLabel = recordUser.name;
 
     return (
-      <div className="space-y-4 p-6">
+      <div className="relative z-10 pointer-events-auto space-y-4 p-6">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
           <div className="flex items-center gap-3">
             <Button
+              type="button"
               variant="secondary"
               onClick={() => {
                 setViewItem(null);
@@ -2833,10 +2856,10 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                 <PackageCheck size={15} /> Recibir como compra
               </button>
             )}
-            <Button variant="secondary" onClick={() => void handleDownloadPdfFromView()}>
+            <Button type="button" variant="secondary" onClick={() => void handleDownloadPdfFromView()}>
               <Download size={16} /> Descargar PDF
             </Button>
-            <Button variant="secondary" onClick={() => handleReprintTicketFromView(false)}>
+            <Button type="button" variant="secondary" onClick={() => handleReprintTicketFromView(false)}>
               <Printer size={16} /> Reimprimir ticket
             </Button>
             {viewType === 'purchases' && (viewItem.status || '').toLowerCase() !== 'cancelada' && (
@@ -2965,6 +2988,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
               </Field>
               <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <Button
+                  type="button"
                   variant="secondary"
                   disabled={deletingPurchase}
                   onClick={() => {
@@ -2975,6 +2999,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   Cerrar
                 </Button>
                 <Button
+                  type="button"
                   variant="secondary"
                   disabled={deletingPurchase || !deleteReason.trim()}
                   onClick={() => void handleCancelPurchase(false)}
@@ -2982,6 +3007,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   {deletingPurchase ? 'Cancelando...' : 'Confirmar cancelación'}
                 </Button>
                 <Button
+                  type="button"
                   disabled={deletingPurchase || !deleteReason.trim()}
                   onClick={() => void handleCancelPurchase(true)}
                 >
@@ -2997,7 +3023,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
   // Vista principal de listado de compras y pedidos
   return (
-    <div className="space-y-4 p-6">
+    <div className="relative z-10 pointer-events-auto space-y-4 p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Compras y Pedidos</h1>
@@ -3006,7 +3032,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="relative z-20 flex flex-wrap items-center gap-2">
           {isOwnerUser && branches.length > 0 && (
             <Select value={selectedBranchFilter} onChange={(e) => setSelectedBranchFilter(e.target.value)} className="w-48">
               <option value="current">Sucursal actual ({currentBranch?.name})</option>
@@ -3018,13 +3044,13 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
               ))}
             </Select>
           )}
-          <Button variant="secondary" onClick={() => setBienestarOpen(true)}>
+          <Button type="button" variant="secondary" onClick={() => setBienestarOpen(true)}>
             <Sparkles size={16} /> Pedido Bienestar
           </Button>
-          <Button variant="secondary" onClick={() => openNew('orders')}>
+          <Button type="button" variant="secondary" onClick={() => openNew('orders')}>
             <Truck size={16} /> Nuevo pedido
           </Button>
-          <Button onClick={() => openNew('purchases')}>
+          <Button type="button" onClick={() => openNew('purchases')}>
             <Plus size={16} /> Nueva compra
           </Button>
         </div>
@@ -3034,10 +3060,10 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           <span>Tienes un borrador de captura sin terminar.</span>
           <div className="flex items-center gap-2">
-            <Button size="sm" onClick={restoreDraft}>
+            <Button type="button" size="sm" onClick={restoreDraft}>
               Continuar borrador
             </Button>
-            <Button size="sm" variant="secondary" onClick={discardDraft}>
+            <Button type="button" size="sm" variant="secondary" onClick={discardDraft}>
               Descartar
             </Button>
           </div>
@@ -3051,6 +3077,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </span>
           <div className="flex items-center gap-2">
             <Button
+              type="button"
               size="sm"
               onClick={() => {
                 setPriceChanges(priceChangeDraftAvailable.items);
@@ -3063,6 +3090,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
               Revisar precios
             </Button>
             <Button
+              type="button"
               size="sm"
               variant="secondary"
               onClick={() => {
@@ -3076,12 +3104,12 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="relative z-20 flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1">
           <button
             type="button"
             onClick={() => setTab('purchases')}
-            className={`rounded-lg px-4 py-1.5 text-sm font-semibold transition ${
+            className={`cursor-pointer rounded-lg px-4 py-1.5 text-sm font-semibold transition ${
               tab === 'purchases' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
@@ -3090,7 +3118,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           <button
             type="button"
             onClick={() => setTab('orders')}
-            className={`rounded-lg px-4 py-1.5 text-sm font-semibold transition ${
+            className={`cursor-pointer rounded-lg px-4 py-1.5 text-sm font-semibold transition ${
               tab === 'orders' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
@@ -3141,7 +3169,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                           <button
                             type="button"
                             onClick={() => void view(p, 'purchases')}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                           >
                             <Eye size={14} /> Ver detalle
                           </button>
@@ -3195,7 +3223,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                           <button
                             type="button"
                             onClick={() => void view(o, 'orders')}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                           >
                             <Eye size={14} /> Ver
                           </button>
@@ -3204,7 +3232,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                               type="button"
                               disabled={receivingOrderId === o.id}
                               onClick={() => void loadOrderIntoEditor(o, 'purchases')}
-                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                             >
                               <PackageCheck size={14} /> {receivingOrderId === o.id ? 'Cargando...' : 'Recibir'}
                             </button>
@@ -3218,6 +3246,650 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             </table>
           </div>
         </Card>
+      )}
+
+      {/* Modal principal de captura de Compra o Pedido */}
+      {open && (
+        <Modal
+          open={open}
+          onClose={closeModal}
+          title={tab === 'purchases' ? 'Nueva compra a proveedor' : 'Nuevo pedido a proveedor'}
+        >
+          <div className="space-y-4">
+            {error && (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
+                {error}
+              </div>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="Proveedor" required>
+                <div className="flex gap-1.5">
+                  <Select value={supplierId} onChange={(e) => setSupplierId(e.target.value)} className="w-full">
+                    <option value="">Selecciona un proveedor...</option>
+                    {suppliers.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.commercial_name || s.name}
+                      </option>
+                    ))}
+                  </Select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSupplierSearch('');
+                      setSupplierModalOpen(true);
+                    }}
+                    title="Buscar proveedor"
+                    className="inline-flex cursor-pointer shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 text-slate-700 hover:bg-slate-50"
+                  >
+                    <SearchIcon size={15} />
+                  </button>
+                </div>
+              </Field>
+
+              <Field label="Folio">
+                <Input value={purchaseFolio} onChange={(e) => setPurchaseFolio(e.target.value)} />
+              </Field>
+
+              <Field label="Fecha">
+                <Input type="date" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} />
+              </Field>
+            </div>
+
+            {tab === 'purchases' && (
+              <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-3">
+                <Field label="Método de pago">
+                  <Select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
+                    <option value="efectivo">Efectivo</option>
+                    <option value="transferencia">Transferencia</option>
+                    <option value="tarjeta">Tarjeta</option>
+                    <option value="credito">Crédito</option>
+                  </Select>
+                </Field>
+
+                <Field label="Salida de caja">
+                  <div className="flex h-10 items-center gap-2">
+                    <input
+                      id="purchase-cash-exit"
+                      type="checkbox"
+                      checked={cashExit}
+                      onChange={(e) => setCashExit(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300"
+                    />
+                    <label htmlFor="purchase-cash-exit" className="text-xs font-medium text-slate-700">
+                      Registrar egreso en caja
+                    </label>
+                  </div>
+                </Field>
+
+                <Field label="Caja" required={cashExit}>
+                  <Select
+                    value={cashBoxId}
+                    onChange={(e) => setCashBoxId(e.target.value)}
+                    disabled={!cashExit}
+                  >
+                    <option value="">Selecciona caja...</option>
+                    {cashBoxes.map((box) => (
+                      <option key={box.id} value={box.id}>
+                        {box.name} {box.registerId ? '(Abierta)' : '(Sin turno abierto)'}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
+            )}
+
+            {/* Buscador rápido de productos */}
+            <div className="relative">
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Buscar o escanear producto
+              </label>
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <Input
+                    ref={captureSearchRef}
+                    value={captureQuery}
+                    onChange={(e) => {
+                      setCaptureQuery(e.target.value);
+                      setLiveDropdownOpen(true);
+                    }}
+                    onFocus={() => {
+                      if (captureQuery.trim()) setLiveDropdownOpen(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleCaptureSearchSubmit();
+                      }
+                    }}
+                    placeholder="Escribe nombre, SKU o código de barras y presiona Enter..."
+                  />
+                </div>
+                <Button type="button" variant="secondary" onClick={() => openScannerForLine(activeLineIndex)}>
+                  <ScanLine size={16} /> Escanear
+                </Button>
+                <Button type="button" variant="secondary" onClick={() => openFullNewProductModal(captureQuery)}>
+                  <Plus size={16} /> Nuevo producto
+                </Button>
+              </div>
+
+              {liveDropdownOpen && captureQuery.trim() && (
+                <div className="absolute z-30 mt-1 max-h-60 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg">
+                  {liveSearchProducts.length === 0 ? (
+                    <div className="flex items-center justify-between px-3.5 py-3 text-xs text-slate-600">
+                      <span>No se encontraron coincidencias para "{captureQuery}".</span>
+                      <button
+                        type="button"
+                        onClick={() => openFullNewProductModal(captureQuery)}
+                        className="font-semibold text-emerald-700 hover:underline"
+                      >
+                        Crear producto
+                      </button>
+                    </div>
+                  ) : (
+                    liveSearchProducts.map((prod) => (
+                      <button
+                        key={prod.id}
+                        type="button"
+                        onClick={() => applyProductToLine(prod, activeLineIndex)}
+                        className="flex w-full cursor-pointer items-center justify-between border-b border-slate-100 px-3.5 py-2.5 text-left text-xs hover:bg-slate-50"
+                      >
+                        <div>
+                          <div className="font-semibold text-slate-900">{prod.name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {prod.barcode || prod.sku || 'Sin código'} · Costo actual: {formatCurrency(branchCost(prod))}
+                          </div>
+                        </div>
+                        <span className="font-semibold text-emerald-700">Seleccionar</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Partidas capturadas */}
+            <div ref={leftCaptureScrollRef} className="max-h-72 space-y-2.5 overflow-y-auto pr-1">
+              {lineItems.map((line, idx) => {
+                const calc = calculateLine(line);
+                const comp = priceComparisonLabel(line.original_cost_price, calc.unitCostAfter);
+                const hist = line.product_id ? productSupplierHistory[line.product_id] : undefined;
+
+                return (
+                  <div
+                    key={`line-${idx}`}
+                    onClick={() => setActiveLineIndex(idx)}
+                    className={`rounded-xl border p-3 transition ${
+                      activeLineIndex === idx ? 'border-emerald-500 bg-emerald-50/20' : 'border-slate-200 bg-white'
+                    }`}
+                  >
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                          #{idx + 1}
+                        </span>
+                        <span className="text-sm font-semibold text-slate-900">
+                          {line.product_name || 'Sin producto seleccionado'}
+                        </span>
+                        {line.product_id && (
+                          <span className={`inline-flex items-center gap-1 text-[11px] font-medium ${comp.color}`}>
+                            {comp.icon} {comp.label}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeLine(idx);
+                        }}
+                        className="cursor-pointer rounded-lg p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                        title="Eliminar partida"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+
+                    <div className="grid gap-2 sm:grid-cols-5">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-600">Presentación</label>
+                        <Select
+                          value={line.purchase_unit}
+                          onChange={(e) => updateLine(idx, 'purchase_unit', e.target.value)}
+                        >
+                          <option value="pieza">Pieza</option>
+                          <option value="caja">Caja</option>
+                          <option value="media_caja">1/2 Caja</option>
+                          <option value="granel">Granel</option>
+                        </Select>
+                      </div>
+
+                      {line.purchase_unit === 'caja' || line.purchase_unit === 'media_caja' ? (
+                        <>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                              {line.purchase_unit === 'media_caja' ? 'Cant. 1/2 cajas' : 'Cant. cajas'}
+                            </label>
+                            <Input
+                              id={idx === 0 ? 'purchase-box-count-input' : undefined}
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={line.box_count}
+                              onChange={(e) => updateLine(idx, 'box_count', e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-slate-600">Pzas / caja</label>
+                            <Input
+                              type="number"
+                              step="any"
+                              min="1"
+                              value={line.pieces_per_box}
+                              onChange={(e) => updateLine(idx, 'pieces_per_box', e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-slate-600">Costo caja</label>
+                            <Input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={line.box_price}
+                              onChange={(e) => updateLine(idx, 'box_price', e.target.value)}
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-slate-600">Cantidad</label>
+                            <Input
+                              ref={(el) => {
+                                lineInputRefs.current[idx] = el;
+                                if (idx === 0) {
+                                  quantityInputRef.current = el;
+                                  qtyFocusRef.current = el;
+                                }
+                              }}
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={line.piece_quantity}
+                              onChange={(e) => updateLine(idx, 'piece_quantity', e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-slate-600">Costo unitario</label>
+                            <Input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={line.price_input}
+                              onChange={(e) => updateLine(idx, 'price_input', e.target.value)}
+                            />
+                          </div>
+                          <div className="flex flex-col justify-end">
+                            <span className="text-[11px] text-slate-500">Total piezas: {calc.pieces}</span>
+                          </div>
+                        </>
+                      )}
+
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-600">Impuesto</label>
+                        <Select
+                          value={line.tax_type}
+                          onChange={(e) => updateLine(idx, 'tax_type', e.target.value)}
+                        >
+                          <option value="sin_impuesto">Sin impuesto</option>
+                          <option value="iva_16">IVA 16%</option>
+                          <option value="ieps_8">IEPS 8%</option>
+                          <option value="iva_16_ieps_8">IVA 16% + IEPS 8%</option>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span>
+                          Piezas: <strong>{calc.pieces}</strong>
+                        </span>
+                        <span>
+                          Costo pza: <strong>{formatCurrency(calc.unitCostAfter)}</strong>
+                        </span>
+                        <span>
+                          Importe: <strong className="text-slate-900">{formatCurrency(calc.afterTotal)}</strong>
+                        </span>
+                      </div>
+
+                      {hist && hist.cheapestUnitCost > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            applySuggestedSupplierCostToLine(idx, hist.cheapestSupplierId, hist.cheapestUnitCost);
+                          }}
+                          className="cursor-pointer text-[11px] font-medium text-emerald-700 hover:underline"
+                        >
+                          Menor hist.: {formatCurrency(hist.cheapestUnitCost)} ({hist.cheapestSupplierName})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-3">
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setLineItems((prev) => [...prev, blankLine()]);
+                    setActiveLineIndex(lineItems.length);
+                  }}
+                >
+                  <Plus size={14} /> Agregar línea
+                </Button>
+                <span className="text-xs text-slate-500">
+                  Partidas válidas: <strong>{totalPartidas}</strong>
+                </span>
+              </div>
+
+              <div className="text-right text-xs">
+                <div className="text-slate-500">
+                  Subtotal: <strong>{formatCurrency(totals.before)}</strong> · Impuestos: <strong>{formatCurrency(totals.tax)}</strong>
+                </div>
+                <div className="text-base font-bold text-slate-900">
+                  Total: <span className="text-emerald-700">{formatCurrency(totals.after)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <Button type="button" variant="secondary" onClick={closeModal}>
+                Cancelar
+              </Button>
+              <Button type="button" disabled={saving} onClick={() => void save()}>
+                {saving ? (
+                  <>
+                    <Loader2 size={16} className="animate-spin" /> Guardando...
+                  </>
+                ) : tab === 'purchases' ? (
+                  <>
+                    <CheckCircle2 size={16} /> Guardar compra
+                  </>
+                ) : (
+                  <>
+                    <Truck size={16} /> Guardar pedido
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modal de búsqueda de proveedor */}
+      {supplierModalOpen && (
+        <Modal open={supplierModalOpen} onClose={() => setSupplierModalOpen(false)} title="Seleccionar proveedor">
+          <div className="space-y-3">
+            <SearchInput
+              value={supplierSearch}
+              onChange={setSupplierSearch}
+              placeholder="Buscar proveedor por nombre o RFC..."
+            />
+            <div className="max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
+              {filteredSuppliers.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-500">No hay proveedores que coincidan.</div>
+              ) : (
+                filteredSuppliers.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => {
+                      setSupplierId(s.id);
+                      setSupplierModalOpen(false);
+                    }}
+                    className="flex w-full cursor-pointer items-center justify-between px-3.5 py-2.5 text-left text-xs hover:bg-slate-50"
+                  >
+                    <div>
+                      <div className="font-semibold text-slate-900">{s.commercial_name || s.name}</div>
+                      {s.rfc && <div className="text-[11px] text-slate-500">RFC: {s.rfc}</div>}
+                    </div>
+                    <span className="font-semibold text-emerald-700">Elegir</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modal de nuevo producto rápido/completo */}
+      {newProductOpen && (
+        <Modal
+          open={newProductOpen}
+          onClose={() => {
+            setNewProductOpen(false);
+            setNpSavedSuccess(null);
+          }}
+          title="Nuevo producto"
+        >
+          {npSavedSuccess ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+                Producto <strong>{npSavedSuccess.name}</strong> guardado en el catálogo.
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  onClick={() => {
+                    applyProductToLine(npSavedSuccess.product, activeLineIndex);
+                    setNewProductOpen(false);
+                    setNpSavedSuccess(null);
+                  }}
+                >
+                  Agregar a la compra
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <Field label="Nombre del producto" required>
+                <Input value={npName} onChange={(e) => setNpName(e.target.value)} placeholder="Nombre comercial" autoFocus />
+              </Field>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Código de barras">
+                  <Input value={npBarcode1} onChange={(e) => setNpBarcode1(e.target.value)} placeholder="750..." />
+                </Field>
+                <Field label="SKU / Clave">
+                  <Input value={npSku} onChange={(e) => setNpSku(e.target.value)} placeholder="SKU" />
+                </Field>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Costo unitario">
+                  <Input type="number" step="any" min="0" value={npCost} onChange={(e) => setNpCost(e.target.value)} />
+                </Field>
+                <Field label="Precio de venta">
+                  <Input type="number" step="any" min="0" value={npSalePrice} onChange={(e) => setNpSalePrice(e.target.value)} />
+                </Field>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="secondary" onClick={() => setNewProductOpen(false)}>
+                  Cancelar
+                </Button>
+                <Button type="button" disabled={npSaving || !npName.trim()} onClick={() => void handleCreateFullProduct()}>
+                  {npSaving ? 'Guardando...' : 'Guardar producto'}
+                </Button>
+              </div>
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {/* Comprobante de compra recién registrada */}
+      {purchaseReceipt && (
+        <Modal
+          open={Boolean(purchaseReceipt)}
+          onClose={() => setPurchaseReceipt(null)}
+          title={`Compra registrada · ${purchaseReceipt.folio}`}
+        >
+          <div className="space-y-4">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-900">
+              <div className="font-bold">Compra guardada correctamente</div>
+              <div className="mt-1">
+                Proveedor: <strong>{purchaseReceipt.supplierName}</strong> · Total: <strong>{formatCurrency(purchaseReceipt.total)}</strong>
+              </div>
+              <div className="mt-0.5 text-[11px] text-emerald-800">
+                Validación: {purchaseReceipt.validationCode}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="secondary" onClick={printPurchaseTicketAndExit}>
+                <Printer size={16} /> Imprimir ticket
+              </Button>
+              <a
+                href={purchaseReceipt.pdfUrl}
+                download={`Compra_${purchaseReceipt.folio}.pdf`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Download size={16} /> Descargar PDF
+              </a>
+            </div>
+
+            <div className="space-y-2 border-t border-slate-200 pt-3">
+              <label className="block text-xs font-semibold text-slate-700">Enviar comprobante por correo</label>
+              <div className="flex gap-2">
+                <Input
+                  type="email"
+                  value={recipientEmail}
+                  onChange={(e) => setRecipientEmail(e.target.value)}
+                  placeholder="correo@ejemplo.com"
+                />
+                <Button type="button" variant="secondary" disabled={emailSending} onClick={() => void sendReceiptEmail()}>
+                  {emailSending ? <Loader2 size={15} className="animate-spin" /> : <Mail size={15} />} Enviar
+                </Button>
+              </div>
+              {emailMessage && (
+                <p className={`text-xs font-medium ${emailMessage.ok ? 'text-emerald-700' : 'text-red-600'}`}>
+                  {emailMessage.text}
+                </p>
+              )}
+            </div>
+
+            <div className="flex justify-end">
+              <Button type="button" onClick={() => setPurchaseReceipt(null)}>
+                Listo
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modal de ajuste de precios de venta tras cambio de costo */}
+      {reviewOpen && priceChanges.length > 0 && (
+        <Modal
+          open={reviewOpen}
+          onClose={() => setReviewOpen(false)}
+          title={`Ajuste de precios por cambio de costo (${priceChangeIndex + 1} de ${priceChanges.length})`}
+        >
+          {(() => {
+            const currentEntry = priceChanges[priceChangeIndex];
+            if (!currentEntry) return null;
+            return (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                  <div className="font-bold text-slate-900">{currentEntry.product.name}</div>
+                  <div className="mt-1 text-slate-600">
+                    Costo anterior: <strong>{formatCurrency(currentEntry.oldCost)}</strong> → Nuevo costo:{' '}
+                    <strong className="text-emerald-700">{formatCurrency(currentEntry.newCost)}</strong>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <Field label="Precio venta 1">
+                    <Input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={currentEntry.newSalePrice}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPriceChanges((prev) =>
+                          prev.map((it, i) => (i === priceChangeIndex ? { ...it, newSalePrice: val } : it)),
+                        );
+                      }}
+                    />
+                  </Field>
+                  <Field label="Precio 2">
+                    <Input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={currentEntry.newPrice2}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPriceChanges((prev) =>
+                          prev.map((it, i) => (i === priceChangeIndex ? { ...it, newPrice2: val } : it)),
+                        );
+                      }}
+                    />
+                  </Field>
+                  <Field label="Precio 3">
+                    <Input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={currentEntry.newPrice3}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPriceChanges((prev) =>
+                          prev.map((it, i) => (i === priceChangeIndex ? { ...it, newPrice3: val } : it)),
+                        );
+                      }}
+                    />
+                  </Field>
+                </div>
+
+                <div className="flex items-center justify-between pt-2">
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={priceChangeIndex === 0}
+                      onClick={() => setPriceChangeIndex((i) => Math.max(0, i - 1))}
+                    >
+                      Anterior
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={priceChangeIndex >= priceChanges.length - 1}
+                      onClick={() => setPriceChangeIndex((i) => Math.min(priceChanges.length - 1, i + 1))}
+                    >
+                      Siguiente
+                    </Button>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <Button type="button" variant="secondary" onClick={() => setReviewOpen(false)}>
+                      Después
+                    </Button>
+                    <Button type="button" disabled={confirmingPriceChanges} onClick={() => void handleConfirmPriceChanges()}>
+                      {confirmingPriceChanges ? 'Guardando...' : 'Guardar precios'}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </Modal>
       )}
 
       {bienestarOpen && (
