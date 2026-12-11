@@ -159,29 +159,36 @@ function mergeLineItemsWithoutDuplicates(existingList: LineItem[], incomingList:
 function calculateLine(line: LineItem) {
   let pieces: number;
   let unitCostAfter = 0;
+  let lineAfterTotal = 0;
   const fullBoxPcs = Math.max(1, Number(line.pieces_per_box) || 1);
 
   if (line.purchase_unit === 'caja') {
-    pieces = Math.max(0, Number(line.box_count) || 0) * fullBoxPcs;
-    const boxTotal = Math.max(0, Number(line.box_price) || 0);
-    unitCostAfter = pieces > 0 ? boxTotal / pieces : 0;
+    const boxes = Math.max(0, Number(line.box_count) || 0);
+    pieces = boxes * fullBoxPcs;
+    const singleBoxPrice = Math.max(0, Number(line.box_price) || 0);
+    unitCostAfter = fullBoxPcs > 0 ? singleBoxPrice / fullBoxPcs : 0;
+    lineAfterTotal = boxes * singleBoxPrice;
   } else if (line.purchase_unit === 'media_caja') {
     const halfPcs = getHalfBoxPieces(fullBoxPcs);
     const halfBoxes = Math.max(0, Number(line.box_count) || 0);
     pieces = halfBoxes * halfPcs;
-    const fullBoxCost = Math.max(0, Number(line.box_price) || 0);
-    const halfBoxCost = fullBoxCost > 0 ? (fullBoxCost * halfPcs) / fullBoxPcs : 0;
-    unitCostAfter = pieces > 0 ? (halfBoxes * halfBoxCost) / pieces : 0;
+    const singleBoxPrice = Math.max(0, Number(line.box_price) || 0);
+    const halfBoxPrice = fullBoxPcs > 0 ? (singleBoxPrice * halfPcs) / fullBoxPcs : 0;
+    unitCostAfter = halfPcs > 0 ? halfBoxPrice / halfPcs : 0;
+    lineAfterTotal = halfBoxes * halfBoxPrice;
   } else {
     pieces = Math.max(0, Number(line.piece_quantity) || 0);
     unitCostAfter = Math.max(0, Number(line.price_input) || 0);
+    lineAfterTotal = unitCostAfter * pieces;
   }
   const rate = taxRate(line.tax_type) / 100;
   const after = unitCostAfter;
   const before = rate > 0 ? after / (1 + rate) : after;
+  const beforeTotal = rate > 0 ? lineAfterTotal / (1 + rate) : lineAfterTotal;
+  const taxTotal = lineAfterTotal - beforeTotal;
   return {
     pieces, before, after, tax: after - before,
-    beforeTotal: before * pieces, afterTotal: after * pieces, taxTotal: (after - before) * pieces,
+    beforeTotal, afterTotal: lineAfterTotal, taxTotal,
     unitCostAfter: after,
   };
 }
@@ -1470,12 +1477,8 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     }
     if (key === 'box_price' && typeof value === 'string') {
       const pPerBox = Math.max(1, Number(line.pieces_per_box) || 1);
-      const bCount = Math.max(0, Number(line.box_count) || 0);
-      const boxTotal = Math.max(0, Number(value) || 0);
-      const pieces = line.purchase_unit === 'media_caja'
-        ? bCount * getHalfBoxPieces(pPerBox)
-        : bCount * pPerBox;
-      const pieceCost = pieces > 0 ? boxTotal / pieces : 0;
+      const singleBoxPrice = Math.max(0, Number(value) || 0);
+      const pieceCost = pPerBox > 0 ? singleBoxPrice / pPerBox : 0;
       return { ...line, box_price: value, price_input: pieceCost.toFixed(4) };
     }
     if (key === 'pieces_per_box' && typeof value === 'string') {
@@ -1484,9 +1487,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       const pieces = line.purchase_unit === 'media_caja'
         ? bCount * getHalfBoxPieces(pPerBox)
         : bCount * pPerBox;
-      const boxTotal = Math.max(0, Number(line.box_price) || 0);
-      const pieceCost = pieces > 0 ? boxTotal / pieces : 0;
-      return { ...line, pieces_per_box: value, price_input: pieceCost.toFixed(4) };
+      const singleBoxPrice = Math.max(0, Number(line.box_price) || 0);
+      const pieceCost = pPerBox > 0 ? singleBoxPrice / pPerBox : 0;
+      return { ...line, pieces_per_box: value, piece_quantity: String(pieces), price_input: pieceCost.toFixed(4) };
     }
     if (key === 'box_count' && typeof value === 'string') {
       const pPerBox = Math.max(1, Number(line.pieces_per_box) || 1);
@@ -1494,9 +1497,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       const pieces = line.purchase_unit === 'media_caja'
         ? bCount * getHalfBoxPieces(pPerBox)
         : bCount * pPerBox;
-      const boxTotal = Math.max(0, Number(line.box_price) || 0);
-      const pieceCost = pieces > 0 ? boxTotal / pieces : 0;
-      return { ...line, box_count: value, price_input: pieceCost.toFixed(4) };
+      return { ...line, box_count: value, piece_quantity: String(pieces) };
     }
     return { ...line, [key]: value };
   }));
