@@ -1,11 +1,8 @@
-====================================================================
-MODULOS DE PEDIDOS Y COMPRAS - DRISRED (ARCHIVO TEXTO)
-====================================================================
+import React, { useMemo, useState } from 'react';
 
-1. CALCULOS POR CAJA/PIEZAS Y PRECIO VIGENTE (calculos.ts)
---------------------------------------------------------------------
 export type UnidadCompra = 'pieza' | 'caja' | 'granel';
 export type TipoImpuesto = 'sin_impuesto' | 'iva_16' | 'ieps_8' | 'iva_16_ieps_8';
+export type OperacionTipo = 'pedido' | 'compra';
 
 export interface ReferenciaPrecioProveedor {
   proveedorNombre: string;
@@ -25,6 +22,35 @@ export interface PartidaOperacion {
   costoUnitario: number;
   impuesto: TipoImpuesto;
   referenciaMasBarato?: ReferenciaPrecioProveedor;
+}
+
+export interface NotaFaltanteProveedor {
+  id: string;
+  folioPedido: string;
+  proveedorNombre: string;
+  fecha: string;
+  productoNombre: string;
+  cantidadPedida: number;
+  motivo: string;
+}
+
+export interface RegistroPedido {
+  id: string;
+  folio: string;
+  fecha: string;
+  sucursal: string;
+  proveedorNombre: string;
+  estado: 'abierto' | 'confirmado' | 'recibido';
+  partidas: PartidaOperacion[];
+  notasFaltantes: NotaFaltanteProveedor[];
+}
+
+export interface BorradorAutoguardado {
+  tipo: OperacionTipo;
+  actualizadoEn: string;
+  folio: string;
+  proveedorNombre: string;
+  partidas: PartidaOperacion[];
 }
 
 export function obtenerPiezasTotales(
@@ -69,6 +95,21 @@ export function calcularTotalesPartida(partida: PartidaOperacion) {
   return { piezasTotales, subtotal, impuestos, total };
 }
 
+export function calcularTotalesLista(partidas: PartidaOperacion[]) {
+  return partidas.reduce(
+    (acc, partida) => {
+      const t = calcularTotalesPartida(partida);
+      return {
+        piezasTotales: acc.piezasTotales + t.piezasTotales,
+        subtotal: Number((acc.subtotal + t.subtotal).toFixed(6)),
+        impuestos: Number((acc.impuestos + t.impuestos).toFixed(6)),
+        total: Number((acc.total + t.total).toFixed(6)),
+      };
+    },
+    { piezasTotales: 0, subtotal: 0, impuestos: 0, total: 0 }
+  );
+}
+
 export function evaluarLlegaMasBarato(
   costoActual: number,
   referencia?: ReferenciaPrecioProveedor
@@ -84,21 +125,6 @@ export function evaluarLlegaMasBarato(
   return { aplica: ahorroUnitario > 0, ahorroUnitario, referencia };
 }
 
-
-2. AUTOGUARDADO SEPARADO DE PEDIDO Y COMPRA (autoguardado.ts)
---------------------------------------------------------------------
-import { PartidaOperacion } from './calculos';
-
-export type OperacionTipo = 'pedido' | 'compra';
-
-export interface BorradorAutoguardado {
-  tipo: OperacionTipo;
-  actualizadoEn: string;
-  folio: string;
-  proveedorNombre: string;
-  partidas: PartidaOperacion[];
-}
-
 const CLAVE_PEDIDO = 'drisred_borrador_pedido_v1';
 const CLAVE_COMPRA = 'drisred_borrador_compra_v1';
 
@@ -110,7 +136,7 @@ export function guardarBorradorSeguro(borrador: BorradorAutoguardado): void {
       JSON.stringify({ ...borrador, actualizadoEn: new Date().toISOString() })
     );
   } catch {
-    // Evita bloquear si el almacenamiento no esta disponible
+    // Evita fallos si localStorage no esta disponible
   }
 }
 
@@ -124,22 +150,6 @@ export function leerBorradorSeguro(tipo: OperacionTipo): BorradorAutoguardado | 
   } catch {
     return null;
   }
-}
-
-
-3. RECEPCION EN TIENDA Y FUSION EN COMPRA (Compras.tsx)
---------------------------------------------------------------------
-import React, { useState } from 'react';
-import { PartidaOperacion, calcularTotalesPartida } from './calculos';
-
-export interface NotaFaltanteProveedor {
-  id: string;
-  folioPedido: string;
-  proveedorNombre: string;
-  fecha: string;
-  productoNombre: string;
-  cantidadPedida: number;
-  motivo: string;
 }
 
 export function fusionarPartidasEnCompra(
@@ -170,31 +180,185 @@ export function fusionarPartidasEnCompra(
   return Array.from(mapa.values());
 }
 
-export const VistaCompraConPrecarga: React.FC<{
-  iniciales?: PartidaOperacion[];
-  onPrecargarPedido?: () => PartidaOperacion[];
-}> = ({ iniciales = [], onPrecargarPedido }) => {
-  const [partidas, setPartidas] = useState<PartidaOperacion[]>(iniciales);
+export interface PurchasesPageProps {
+  sucursal?: string;
+  pedidosIniciales?: RegistroPedido[];
+}
 
-  const handlePrecargar = () => {
-    if (!onPrecargarPedido) return;
-    const traidas = onPrecargarPedido();
-    setPartidas((prev) => fusionarPartidasEnCompra(prev, traidas));
+export default function PurchasesPage({
+  sucursal = '274-TIENDA BIENESTAR MILPILLAS',
+  pedidosIniciales = [],
+}: PurchasesPageProps) {
+  const [pedidos, setPedidos] = useState<RegistroPedido[]>(pedidosIniciales);
+  const [partidasCompra, setPartidasCompra] = useState<PartidaOperacion[]>([]);
+  const [pedidoSeleccionadoId, setPedidoSeleccionadoId] = useState<string>('');
+  const [pedidoEnRecepcionId, setPedidoEnRecepcionId] = useState<string | null>(null);
+  const [partidasRecepcion, setPartidasRecepcion] = useState<PartidaOperacion[]>([]);
+  const [notasFaltantes, setNotasFaltantes] = useState<NotaFaltanteProveedor[]>([]);
+
+  const totalesCompra = useMemo(() => calcularTotalesLista(partidasCompra), [partidasCompra]);
+
+  const precargarPedidoSeleccionado = () => {
+    const pedido = pedidos.find((p) => p.id === pedidoSeleccionadoId);
+    if (!pedido) return;
+    setPartidasCompra((prev) => fusionarPartidasEnCompra(prev, pedido.partidas));
+  };
+
+  const abrirRecepcion = (pedido: RegistroPedido) => {
+    setPedidoEnRecepcionId(pedido.id);
+    setPartidasRecepcion([...pedido.partidas]);
+  };
+
+  const marcarNoTeniaProveedor = (partidaId: string) => {
+    const pedido = pedidos.find((p) => p.id === pedidoEnRecepcionId);
+    const item = partidasRecepcion.find((p) => p.id === partidaId);
+    if (!item) return;
+
+    const nota: NotaFaltanteProveedor = {
+      id: `falt-${Date.now()}-${item.id}`,
+      folioPedido: pedido?.folio ?? 'SIN-FOLIO',
+      proveedorNombre: pedido?.proveedorNombre ?? 'Proveedor',
+      fecha: new Date().toISOString().slice(0, 10),
+      productoNombre: item.nombre,
+      cantidadPedida: item.cantidad,
+      motivo: 'No lo traia el proveedor',
+    };
+
+    setNotasFaltantes((prev) => [...prev, nota]);
+    setPartidasRecepcion((prev) => prev.filter((p) => p.id !== partidaId));
+  };
+
+  const finalizarRevision = (pasarACompra: boolean) => {
+    if (!pedidoEnRecepcionId) return;
+    setPedidos((prev) =>
+      prev.map((p) =>
+        p.id === pedidoEnRecepcionId
+          ? {
+              ...p,
+              estado: 'recibido',
+              partidas: partidasRecepcion,
+              notasFaltantes: [
+                ...(p.notasFaltantes ?? []),
+                ...notasFaltantes.filter((n) => n.folioPedido === p.folio),
+              ],
+            }
+          : p
+      )
+    );
+    if (pasarACompra) {
+      setPartidasCompra((prev) => fusionarPartidasEnCompra(prev, partidasRecepcion));
+    }
+    setPedidoEnRecepcionId(null);
   };
 
   return (
-    <div>
-      <button type="button" onClick={handlePrecargar}>
-        Precargar pedido
-      </button>
-      {partidas.map((p) => {
-        const t = calcularTotalesPartida(p);
-        return (
-          <div key={p.id}>
-            {p.nombre} — Cant: {p.cantidad} ({p.unidadCompra}) — Total: ${t.total.toFixed(2)}
+    <div className="space-y-4 p-4">
+      <div>
+        <h2>Compras y Pedidos — {sucursal}</h2>
+      </div>
+
+      <div>
+        <select
+          value={pedidoSeleccionadoId}
+          onChange={(e) => setPedidoSeleccionadoId(e.target.value)}
+        >
+          <option value="">Selecciona un pedido...</option>
+          {pedidos.map((ped) => (
+            <option key={ped.id} value={ped.id}>
+              {ped.folio} — {ped.proveedorNombre}
+            </option>
+          ))}
+        </select>
+        <button type="button" onClick={precargarPedidoSeleccionado}>
+          Precargar pedido
+        </button>
+      </div>
+
+      <div>
+        <h3>Pedidos ({pedidos.length})</h3>
+        {pedidos.map((ped) => (
+          <div key={ped.id}>
+            <span>
+              {ped.folio} — {ped.proveedorNombre} ({ped.estado})
+            </span>
+            <button type="button" onClick={() => abrirRecepcion(ped)}>
+              Ver
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPedidoSeleccionadoId(ped.id);
+                setPartidasCompra((prev) => fusionarPartidasEnCompra(prev, ped.partidas));
+              }}
+            >
+              Precargar
+            </button>
+            <button type="button" onClick={() => abrirRecepcion(ped)}>
+              Recibir
+            </button>
           </div>
-        );
-      })}
+        ))}
+      </div>
+
+      {pedidoEnRecepcionId && (
+        <div>
+          <h4>Recepcion de pedido</h4>
+          {partidasRecepcion.map((item) => {
+            const calc = calcularTotalesPartida(item);
+            const promo = evaluarLlegaMasBarato(item.costoUnitario, item.referenciaMasBarato);
+            return (
+              <div key={item.id}>
+                <span>
+                  {item.nombre} — Cant: {item.cantidad} ({calc.piezasTotales} pzas) — Total: $
+                  {calc.total.toFixed(2)}
+                </span>
+                {promo.aplica && promo.referencia && (
+                  <span>
+                    Llega mas barato: {promo.referencia.proveedorNombre} a $
+                    {promo.referencia.costoUnitarioVigente.toFixed(2)}
+                  </span>
+                )}
+                <button type="button" onClick={() => marcarNoTeniaProveedor(item.id)}>
+                  No tenia proveedor
+                </button>
+              </div>
+            );
+          })}
+
+          <div>
+            <button type="button" onClick={() => finalizarRevision(false)}>
+              Finalizar revision
+            </button>
+            <button type="button" onClick={() => finalizarRevision(true)}>
+              Finalizar revision y anadir a compra
+            </button>
+          </div>
+        </div>
+      )}
+
+      {notasFaltantes.length > 0 && (
+        <div>
+          <h4>Notas de faltantes ({notasFaltantes.length})</h4>
+          {notasFaltantes.map((n) => (
+            <div key={n.id}>
+              {n.fecha} — {n.productoNombre} (Pedido: {n.cantidadPedida}) — {n.motivo}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div>
+        <h3>Compra actual — Total: ${totalesCompra.total.toFixed(2)}</h3>
+        {partidasCompra.map((item) => {
+          const calc = calcularTotalesPartida(item);
+          return (
+            <div key={item.id}>
+              {item.nombre} — Cant: {item.cantidad} ({calc.piezasTotales} pzas) — Total: $
+              {calc.total.toFixed(2)}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
-};
+}
