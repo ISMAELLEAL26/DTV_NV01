@@ -20,7 +20,7 @@ import {
   Eye, Plus, Trash2, ScanLine,
   Search as SearchIcon, X, ArrowDown, ArrowUp, Minus, Tags,
   Download, Mail, Loader2, CheckCircle2, Printer, Truck, Calendar, Hash, CornerDownLeft, Image as ImageIcon,
-  ArrowLeft, AlertTriangle, FileText, ChevronUp, ChevronDown,
+  ArrowLeft, AlertTriangle, FileText, ChevronUp, ChevronDown, PackageCheck, Sparkles,
 } from 'lucide-react';
 import { sendBusinessEmail } from '@/services/emailService';
 import { fetchCashReportRecipient } from '@/lib/cashReportEmail';
@@ -31,8 +31,9 @@ import { effectivePrices, fetchAllBranchPrices, saveProductPrices } from '@/lib/
 import BienestarOrderModal from '@/components/BienestarOrderModal';
 
 type Tab = 'purchases' | 'orders';
-type PurchaseUnit = 'pieza' | 'caja' | 'granel';
+type PurchaseUnit = 'pieza' | 'caja' | 'media_caja' | 'granel';
 type TaxType = 'sin_impuesto' | 'iva_16' | 'ieps_8' | 'iva_16_ieps_8';
+
 interface LineItem {
   product_id: string;
   product_code?: string;
@@ -50,6 +51,46 @@ interface LineItem {
   image_url: string | null;
 }
 
+interface RememberedPurchaseFormat {
+  purchase_unit: PurchaseUnit;
+  pieces_per_box: number;
+  box_count: number;
+  tax_type: TaxType;
+  updatedAt: string;
+}
+
+interface ProductSupplierHistorySummary {
+  lastSupplierId: string | null;
+  lastSupplierName: string;
+  lastUnitCost: number;
+  lastDate: string;
+  cheapestSupplierId: string | null;
+  cheapestSupplierName: string;
+  cheapestUnitCost: number;
+}
+
+const REMEMBERED_FORMATS_KEY = 'pdv_purchase_remembered_formats_v1';
+
+function readRememberedFormats(): Record<string, RememberedPurchaseFormat> {
+  try {
+    const raw = localStorage.getItem(REMEMBERED_FORMATS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, RememberedPurchaseFormat>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveRememberedFormat(productId: string, entry: RememberedPurchaseFormat) {
+  if (!productId) return;
+  try {
+    const current = readRememberedFormats();
+    current[productId] = entry;
+    localStorage.setItem(REMEMBERED_FORMATS_KEY, JSON.stringify(current));
+  } catch { /* ignore */ }
+}
+
 const blankLine = (): LineItem => ({
   product_id: '', product_code: '', product_name: '', purchase_unit: 'pieza', box_count: '1',
   pieces_per_box: '1', box_price: '0', piece_quantity: '1', tax_type: 'sin_impuesto',
@@ -59,13 +100,27 @@ const blankLine = (): LineItem => ({
 const taxRate = (type: TaxType): number => ({ sin_impuesto: 0, iva_16: 16, ieps_8: 8, iva_16_ieps_8: 24 }[type]);
 const taxLabel = (type: TaxType): string => ({ sin_impuesto: 'Sin impuesto', iva_16: 'IVA 16%', ieps_8: 'IEPS 8%', iva_16_ieps_8: 'IVA 16% + IEPS 8%' }[type]);
 
+function getHalfBoxPieces(piecesPerBox: number): number {
+  const clean = Math.max(1, Number(piecesPerBox) || 1);
+  return clean >= 2 ? Math.round(clean / 2) : 1;
+}
+
 function calculateLine(line: LineItem) {
   let pieces: number;
   let unitCostAfter = 0;
+  const fullBoxPcs = Math.max(1, Number(line.pieces_per_box) || 1);
+
   if (line.purchase_unit === 'caja') {
-    pieces = Math.max(0, Number(line.box_count) || 0) * Math.max(0, Number(line.pieces_per_box) || 0);
+    pieces = Math.max(0, Number(line.box_count) || 0) * fullBoxPcs;
     const boxTotal = Math.max(0, Number(line.box_price) || 0);
     unitCostAfter = pieces > 0 ? boxTotal / pieces : 0;
+  } else if (line.purchase_unit === 'media_caja') {
+    const halfPcs = getHalfBoxPieces(fullBoxPcs);
+    const halfBoxes = Math.max(0, Number(line.box_count) || 0);
+    pieces = halfBoxes * halfPcs;
+    const fullBoxCost = Math.max(0, Number(line.box_price) || 0);
+    const halfBoxCost = fullBoxCost > 0 ? (fullBoxCost * halfPcs) / fullBoxPcs : 0;
+    unitCostAfter = pieces > 0 ? (halfBoxes * halfBoxCost) / pieces : 0;
   } else {
     pieces = Math.max(0, Number(line.piece_quantity) || 0);
     unitCostAfter = Math.max(0, Number(line.price_input) || 0);
@@ -113,6 +168,7 @@ interface PurchaseExtraMeta {
   cash_register_id?: string | null;
   created_by_name?: string;
   created_by_contact?: string;
+  source_order_folio?: string;
   applied_price_changes?: AppliedPriceChangeRecord[];
   cancel_reason?: string;
   cancelled_at?: string;
@@ -217,7 +273,6 @@ function cacheProductImage(keys: Array<string | null | undefined>, url: string |
     try {
       localStorage.setItem(PRODUCT_IMAGE_CACHE_KEY, serialized);
     } catch {
-      // Si localStorage está lleno, conservar las últimas entradas clave para no perder el producto actual
       const compact: Record<string, string> = {};
       for (const k of validKeys) compact[k] = cleanUrl;
       try {
@@ -316,6 +371,7 @@ interface DraftState {
   paymentMethod?: string;
   cashBoxId?: string;
   cashExit?: boolean;
+  sourceOrderId?: string | null;
 }
 interface CashBoxOption { id: string; name: string; registerId: string | null; active?: boolean; }
 interface PurchaseReceiptLine {
@@ -386,6 +442,12 @@ function priceComparisonLabel(original: number | null, newCost: number): { label
   return { label: `Más barato (${formatCurrency(diff)})`, color: 'text-emerald-700', icon: <ArrowDown size={13} /> };
 }
 
+function formatPresentationLabel(unit: PurchaseUnit, boxCount: number, piecesPerBox: number, qty: number): string {
+  if (unit === 'caja') return `${boxCount} caja(s) x ${piecesPerBox}`;
+  if (unit === 'media_caja') return `${boxCount} 1/2 caja(s) (${qty} pzas)`;
+  return `${unit}`;
+}
+
 async function logoDataUrl(): Promise<string> {
   try {
     const response = await fetch(`${window.location.origin}${PROGRAM_LOGO}`);
@@ -440,7 +502,7 @@ async function buildPurchasePdfDocument({
   doc.setFillColor(15, 118, 110); doc.rect(18, y - 5, 180, 8, 'F'); doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(8);
   doc.text('Producto', 20, y); doc.text('Presentación', 85, y); doc.text('Cantidad', 122, y); doc.text('Impuesto', 145, y); doc.text('Total', 178, y); y += 8;
   doc.setTextColor(50, 50, 50); doc.setFont('helvetica', 'normal');
-  lines.forEach((line) => { if (y > 258) { doc.addPage(); y = 20; } const presentation = line.purchase_unit === 'caja' ? `${line.box_count} caja(s) x ${line.pieces_per_box}` : line.purchase_unit; doc.text(line.product_name.slice(0, 32), 20, y); doc.text(presentation.slice(0, 20), 85, y); doc.text(String(line.quantity), 122, y); doc.text(taxLabel(line.tax_type).slice(0, 18), 145, y); doc.text(formatCurrency(line.line_subtotal_after_tax), 178, y); y += 6; });
+  lines.forEach((line) => { if (y > 258) { doc.addPage(); y = 20; } const presentation = formatPresentationLabel(line.purchase_unit, line.box_count, line.pieces_per_box, line.quantity); doc.text(line.product_name.slice(0, 32), 20, y); doc.text(presentation.slice(0, 20), 85, y); doc.text(String(line.quantity), 122, y); doc.text(taxLabel(line.tax_type).slice(0, 18), 145, y); doc.text(formatCurrency(line.line_subtotal_after_tax), 178, y); y += 6; });
   y += 5; doc.line(112, y, 198, y); y += 7; doc.text('Subtotal', 145, y); doc.text(formatCurrency(subtotal), 178, y); y += 6; doc.text('Impuestos', 145, y); doc.text(formatCurrency(tax), 178, y); y += 7; doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.text('TOTAL', 145, y); doc.text(formatCurrency(total), 178, y);
   y += 14; doc.setFontSize(8); doc.setTextColor(70, 70, 70); doc.setFont('helvetica', 'bold'); doc.text('Cadena única de validación', 18, y); doc.setFont('helvetica', 'normal'); y += 5; doc.text(validationCode, 18, y); if (qrData) { try { doc.addImage(qrData, 'PNG', 164, y - 14, 28, 28); } catch { /* QR optional */ } }
   doc.setFontSize(8); doc.setTextColor(130, 130, 130); doc.text('Generado automáticamente por el sistema de punto de venta.', 18, 282);
@@ -464,6 +526,12 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState(false);
   const [bienestarOpen, setBienestarOpen] = useState(false);
+
+  // Historial de precios por producto y proveedor para sugerencias
+  const [productSupplierHistory, setProductSupplierHistory] = useState<Record<string, ProductSupplierHistorySummary>>({});
+  const [rememberedFormats, setRememberedFormats] = useState<Record<string, RememberedPurchaseFormat>>(() => readRememberedFormats());
+  const [sourceOrderId, setSourceOrderId] = useState<string | null>(null);
+  const [receivingOrderId, setReceivingOrderId] = useState<string | null>(null);
 
   // Vista de detalle (página integrada / no flotante)
   const [viewItem, setViewItem] = useState<Purchase | SupplierOrder | null>(null);
@@ -559,7 +627,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     return false;
   }, [profile, user]);
 
-  const effectiveBranchFilter = isOwnerUser ? selectedBranchFilter : 'current';
   const branchNameById = useMemo(() => {
     const map = new Map<string, string>();
     if (currentBranch?.id && currentBranch?.name) map.set(currentBranch.id, currentBranch.name);
@@ -568,7 +635,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     }
     return map;
   }, [branches, currentBranch]);
-
 
   const branchRowByProduct = useMemo(() => {
     const map = new Map<string, ProductBranchPrice>();
@@ -657,9 +723,152 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     }
     setExtraCategories(loadedCats);
     setExtraDepartments(loadedDepts);
-    setPurchases((purchaseRows as Purchase[]) ?? []);
-    setOrders((orderRows as SupplierOrder[]) ?? []);
-    setSuppliers((supplierRows as Supplier[]) ?? []);
+
+    const safePurchases = (purchaseRows as Purchase[]) ?? [];
+    const safeOrders = (orderRows as SupplierOrder[]) ?? [];
+    const safeSuppliers = (supplierRows as Supplier[]) ?? [];
+
+    setPurchases(safePurchases);
+    setOrders(safeOrders);
+    setSuppliers(safeSuppliers);
+
+    try {
+      const supplierById = new Map<string, string>();
+      for (const s of safeSuppliers) {
+        supplierById.set(s.id, s.commercial_name || s.name || 'Proveedor');
+      }
+
+      const purchaseMetaMap = new Map<string, { supplierId: string | null; supplierName: string; date: string; status: string }>();
+      for (const p of safePurchases) {
+        const supName = p.supplier?.commercial_name || p.supplier?.name || supplierById.get(p.supplier_id || '') || 'Proveedor';
+        purchaseMetaMap.set(p.id, {
+          supplierId: p.supplier_id ?? null,
+          supplierName: supName,
+          date: p.created_at || '',
+          status: (p.status || '').toLowerCase(),
+        });
+      }
+
+      const orderMetaMap = new Map<string, { supplierId: string | null; supplierName: string; date: string }>();
+      for (const o of safeOrders) {
+        const supName = o.supplier?.commercial_name || o.supplier?.name || supplierById.get(o.supplier_id || '') || 'Proveedor';
+        orderMetaMap.set(o.id, {
+          supplierId: o.supplier_id ?? null,
+          supplierName: supName,
+          date: o.created_at || '',
+        });
+      }
+
+      const pIds = safePurchases.filter((p) => (p.status || '').toLowerCase() !== 'cancelada').map((p) => p.id);
+      const oIds = safeOrders.map((o) => o.id);
+
+      const [pItemsRes, oItemsRes] = await Promise.all([
+        pIds.length > 0
+          ? supabase.from('purchase_items').select('purchase_id, product_id, quantity, unit_cost, unit_cost_after_tax, line_total, line_subtotal_after_tax').in('purchase_id', pIds.slice(0, 150))
+          : Promise.resolve({ data: [] }),
+        oIds.length > 0
+          ? supabase.from('supplier_order_items').select('supplier_order_id, product_id, quantity, unit_cost, unit_cost_after_tax, line_total, line_subtotal_after_tax').in('supplier_order_id', oIds.slice(0, 150))
+          : Promise.resolve({ data: [] }),
+      ]);
+
+      const historyByProduct = new Map<string, {
+        last: { supplierId: string | null; supplierName: string; unitCost: number; date: string; ts: number } | null;
+        cheapestBySupplier: Map<string, { supplierId: string | null; supplierName: string; unitCost: number }>;
+      }>();
+
+      const registerRecord = (
+        productId: string | null | undefined,
+        supplierIdVal: string | null,
+        supplierNameVal: string,
+        rawUnitCost: number,
+        qtyVal: number,
+        rawLineTotal: number,
+        dateStr: string,
+      ) => {
+        if (!productId) return;
+        const unitCost = rawUnitCost > 0 ? rawUnitCost : (qtyVal > 0 && rawLineTotal > 0 ? rawLineTotal / qtyVal : 0);
+        if (unitCost <= 0) return;
+
+        const ts = dateStr ? new Date(dateStr).getTime() || 0 : 0;
+        const current = historyByProduct.get(productId) ?? {
+          last: null,
+          cheapestBySupplier: new Map(),
+        };
+
+        if (!current.last || ts >= current.last.ts) {
+          current.last = {
+            supplierId: supplierIdVal,
+            supplierName: supplierNameVal,
+            unitCost,
+            date: dateStr,
+            ts,
+          };
+        }
+
+        const supKey = supplierIdVal || supplierNameVal;
+        const prevSup = current.cheapestBySupplier.get(supKey);
+        if (!prevSup || unitCost < prevSup.unitCost) {
+          current.cheapestBySupplier.set(supKey, {
+            supplierId: supplierIdVal,
+            supplierName: supplierNameVal,
+            unitCost,
+          });
+        }
+
+        historyByProduct.set(productId, current);
+      };
+
+      for (const row of ((pItemsRes.data as Array<Record<string, unknown>>) ?? [])) {
+        const meta = purchaseMetaMap.get(String(row.purchase_id ?? ''));
+        if (!meta || meta.status === 'cancelada') continue;
+        registerRecord(
+          String(row.product_id ?? ''),
+          meta.supplierId,
+          meta.supplierName,
+          Number(row.unit_cost_after_tax ?? row.unit_cost ?? 0),
+          Number(row.quantity ?? 0),
+          Number(row.line_subtotal_after_tax ?? row.line_total ?? 0),
+          meta.date,
+        );
+      }
+
+      for (const row of ((oItemsRes.data as Array<Record<string, unknown>>) ?? [])) {
+        const meta = orderMetaMap.get(String(row.supplier_order_id ?? ''));
+        if (!meta) continue;
+        registerRecord(
+          String(row.product_id ?? ''),
+          meta.supplierId,
+          meta.supplierName,
+          Number(row.unit_cost_after_tax ?? row.unit_cost ?? 0),
+          Number(row.quantity ?? 0),
+          Number(row.line_subtotal_after_tax ?? row.line_total ?? 0),
+          meta.date,
+        );
+      }
+
+      const summaryMap: Record<string, ProductSupplierHistorySummary> = {};
+      for (const [prodId, info] of historyByProduct.entries()) {
+        let cheapest: { supplierId: string | null; supplierName: string; unitCost: number } | null = null;
+        for (const entry of info.cheapestBySupplier.values()) {
+          if (!cheapest || entry.unitCost < cheapest.unitCost) {
+            cheapest = entry;
+          }
+        }
+        summaryMap[prodId] = {
+          lastSupplierId: info.last?.supplierId ?? null,
+          lastSupplierName: info.last?.supplierName ?? 'Sin registro',
+          lastUnitCost: info.last?.unitCost ?? 0,
+          lastDate: info.last?.date ?? '',
+          cheapestSupplierId: cheapest?.supplierId ?? null,
+          cheapestSupplierName: cheapest?.supplierName ?? 'Sin registro',
+          cheapestUnitCost: cheapest?.unitCost ?? 0,
+        };
+      }
+      setProductSupplierHistory(summaryMap);
+    } catch (histErr) {
+      console.warn('supplier price history warning:', histErr);
+    }
+
     const hydratedProducts = allProducts.map((p) => {
       const img = resolveCachedProductImage(p);
       return img && img !== p.image_url ? { ...p, image_url: img } : p;
@@ -713,22 +922,22 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   useEffect(() => {
     if (open && lineItems.length > 0) {
       saveDraft({
-        tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit,
+        tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, sourceOrderId,
       });
     }
-  }, [tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, open]);
+  }, [tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, sourceOrderId, open]);
 
   useEffect(() => {
     const onBeforeUnload = () => {
       if (open && lineItems.length > 0) {
         saveDraft({
-          tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit,
+          tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, sourceOrderId,
         });
       }
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, open]);
+  }, [tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, sourceOrderId, open]);
 
   const filteredPurchases = useMemo(
     () => searchAndRank(search, purchases, (item) => [
@@ -819,7 +1028,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   }, []);
 
   const openNew = (type: Tab) => {
-    setTab(type); setSupplierId(''); setLineItems([blankLine()]); setError(null);
+    setTab(type); setSupplierId(''); setLineItems([blankLine()]); setError(null); setSourceOrderId(null);
     setActiveLineIndex(0); setPurchaseFolio(generateFolio(type === 'purchases' ? 'C' : 'P'));
     setPurchaseDate(new Date().toISOString().slice(0, 10));
     setPaymentMethod('efectivo'); setCashExit(type === 'purchases'); setCashBoxId('');
@@ -830,10 +1039,76 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     window.setTimeout(() => captureSearchRef.current?.focus(), 30);
   };
 
+  // Precargar un pedido a proveedor en el editor (como pedido precargado o para recibir como compra)
+  const loadOrderIntoEditor = async (order: SupplierOrder, targetTab: Tab) => {
+    if (!currentBranch) return;
+    setReceivingOrderId(order.id);
+    setError(null);
+    try {
+      const { data: rawItems } = await supabase
+        .from('supplier_order_items')
+        .select('*')
+        .eq('supplier_order_id', order.id);
+
+      const items = (rawItems as Array<Record<string, unknown>>) ?? [];
+      const mappedLines: LineItem[] = items.map((it) => {
+        const pid = String(it.product_id ?? '');
+        const prod = products.find((p) => p.id === pid);
+        const qty = Math.max(0, Number(it.quantity ?? 1));
+        const pUnit = (it.purchase_unit as PurchaseUnit) || (prod?.bulk ? 'granel' : 'pieza');
+        const pBoxCount = Math.max(0, Number(it.box_count ?? 1));
+        const pPerBox = Math.max(1, Number(it.pieces_per_box ?? 1));
+        const unitAfter = Number(it.unit_cost_after_tax ?? it.unit_cost ?? (prod ? branchCost(prod) : 0));
+        const tType = (it.tax_type as TaxType) || (prod?.tax_rate === 16 && prod?.ieps_rate === 8 ? 'iva_16_ieps_8' : prod?.tax_rate === 16 ? 'iva_16' : prod?.ieps_rate === 8 ? 'ieps_8' : 'sin_impuesto');
+        const codeStr = prod?.barcode || prod?.sku || prod?.barcode_2 || '';
+        const boxPriceVal = String((unitAfter * pPerBox).toFixed(2));
+
+        return {
+          product_id: pid,
+          product_code: codeStr,
+          product_name: String(it.product_name ?? prod?.name ?? 'Producto'),
+          purchase_unit: pUnit,
+          box_count: String(pBoxCount || 1),
+          pieces_per_box: String(pPerBox),
+          box_price: boxPriceVal,
+          piece_quantity: String(qty || 1),
+          tax_type: tType,
+          includes_tax: true,
+          price_input: String(unitAfter),
+          unit_label: prod?.unit ?? 'pieza',
+          original_cost_price: prod ? branchCost(prod) : unitAfter,
+          image_url: resolveCachedProductImage(prod, [codeStr, String(it.product_name ?? '')]),
+        };
+      });
+
+      setTab(targetTab);
+      setSupplierId(order.supplier_id || '');
+      setSourceOrderId(targetTab === 'purchases' ? order.id : null);
+      setLineItems(mappedLines.length > 0 ? mappedLines : [blankLine()]);
+      setActiveLineIndex(0);
+      setPurchaseFolio(targetTab === 'purchases' ? generateFolio('C') : order.folio || generateFolio('P'));
+      setPurchaseDate(new Date().toISOString().slice(0, 10));
+      setPaymentMethod('efectivo');
+      setCashExit(targetTab === 'purchases');
+      setCashBoxId('');
+      setShowCheckoutStep(false);
+      setLiveDropdownOpen(false);
+      setEmailMessage(null);
+      setOpen(true);
+      if (targetTab === 'purchases') {
+        void loadCashBoxes(currentBranch.id);
+      }
+      window.setTimeout(() => captureSearchRef.current?.focus(), 40);
+    } finally {
+      setReceivingOrderId(null);
+    }
+  };
+
   const restoreDraft = () => {
     const draft = loadDraft();
     if (!draft) return;
     setTab(draft.tab); setSupplierId(draft.supplierId); setLineItems(draft.lineItems);
+    setSourceOrderId(draft.sourceOrderId ?? null);
     if (draft.purchaseFolio) setPurchaseFolio(draft.purchaseFolio);
     if (draft.purchaseDate) setPurchaseDate(draft.purchaseDate);
     if (draft.paymentMethod) setPaymentMethod(draft.paymentMethod);
@@ -851,7 +1126,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
   const closeModal = () => {
     if (lineItems.some((l) => Boolean(l.product_id)) || supplierId) {
       saveDraft({
-        tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit,
+        tab, supplierId, lineItems, purchaseFolio, purchaseDate, paymentMethod, cashBoxId, cashExit, sourceOrderId,
       });
       setHasDraft(true);
     }
@@ -864,6 +1139,15 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       setError('Selecciona o escanea un producto y captura una cantidad válida.');
       return;
     }
+    saveRememberedFormat(line.product_id, {
+      purchase_unit: line.purchase_unit,
+      pieces_per_box: Math.max(1, Number(line.pieces_per_box) || 1),
+      box_count: Math.max(1, Number(line.box_count) || 1),
+      tax_type: line.tax_type,
+      updatedAt: new Date().toISOString(),
+    });
+    setRememberedFormats(readRememberedFormats());
+
     setError(null);
     setCaptureQuery('');
     setLiveDropdownOpen(false);
@@ -894,55 +1178,88 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     if (key === 'product_id' && typeof value === 'string') {
       const product = products.find((item) => item.id === value);
       const isBulk = product?.bulk ?? false;
+      const mem = value ? rememberedFormats[value] : undefined;
+      const defaultTax: TaxType = mem?.tax_type
+        ? mem.tax_type
+        : product?.tax_rate === 16 && product.ieps_rate === 8
+          ? 'iva_16_ieps_8'
+          : product?.tax_rate === 16
+            ? 'iva_16'
+            : product?.ieps_rate === 8
+              ? 'ieps_8'
+              : 'sin_impuesto';
+      const defaultUnit: PurchaseUnit = isBulk ? 'granel' : (mem?.purchase_unit ?? 'pieza');
+      const pPerBox = mem?.pieces_per_box && mem.pieces_per_box > 0 ? mem.pieces_per_box : Number(line.pieces_per_box || 1);
+      const bCount = mem?.box_count && mem.box_count > 0 ? mem.box_count : Number(line.box_count || 1);
+      const unitCostVal = product ? branchCost(product) : 0;
+
       return {
         ...line,
         product_id: value,
         product_code: product?.barcode || product?.sku || product?.barcode_2 || '',
         product_name: product?.name ?? '',
         image_url: resolveCachedProductImage(product, [line.product_code]),
-        price_input: String(product ? branchCost(product) : 0),
-        box_price: String((product ? branchCost(product) : 0) * Number(line.pieces_per_box || 1)),
-        tax_type: product?.tax_rate === 16 && product.ieps_rate === 8 ? 'iva_16_ieps_8' : product?.tax_rate === 16 ? 'iva_16' : product?.ieps_rate === 8 ? 'ieps_8' : 'sin_impuesto',
-        purchase_unit: isBulk ? 'granel' : 'pieza',
+        price_input: String(unitCostVal),
+        box_count: String(bCount),
+        pieces_per_box: String(pPerBox),
+        box_price: String((unitCostVal * pPerBox).toFixed(2)),
+        piece_quantity: defaultUnit === 'pieza' ? String(line.piece_quantity || '1') : String(bCount * pPerBox),
+        tax_type: defaultTax,
+        purchase_unit: defaultUnit,
         unit_label: product?.unit ?? 'pieza',
-        original_cost_price: product ? branchCost(product) : null,
+        original_cost_price: product ? unitCostVal : null,
+      };
+    }
+    if (key === 'purchase_unit' && typeof value === 'string') {
+      const nextUnit = value as PurchaseUnit;
+      const pPerBox = Math.max(1, Number(line.pieces_per_box) || 1);
+      const bCount = Math.max(0, Number(line.box_count) || 1);
+      const pieceCost = Math.max(0, Number(line.price_input) || 0);
+      const nextBoxPrice = Number(line.box_price) > 0 ? line.box_price : String((pieceCost * pPerBox).toFixed(2));
+      const nextPieceQty = nextUnit === 'media_caja'
+        ? String(bCount * getHalfBoxPieces(pPerBox))
+        : nextUnit === 'caja'
+          ? String(bCount * pPerBox)
+          : line.piece_quantity;
+      return {
+        ...line,
+        purchase_unit: nextUnit,
+        box_price: nextBoxPrice,
+        piece_quantity: nextPieceQty,
       };
     }
     if (key === 'box_price' && typeof value === 'string') {
-      const pieces = line.purchase_unit === 'caja'
-        ? Math.max(0, Number(line.box_count) || 0) * Math.max(0, Number(line.pieces_per_box) || 0)
-        : 0;
-      const pieceCost = pieces > 0 ? (Math.max(0, Number(value) || 0)) / pieces : 0;
+      const pPerBox = Math.max(1, Number(line.pieces_per_box) || 1);
+      const bCount = Math.max(0, Number(line.box_count) || 0);
+      const boxTotal = Math.max(0, Number(value) || 0);
+      const pieces = line.purchase_unit === 'media_caja'
+        ? bCount * getHalfBoxPieces(pPerBox)
+        : bCount * pPerBox;
+      const pieceCost = pieces > 0 ? boxTotal / pieces : 0;
       return { ...line, box_price: value, price_input: pieceCost.toFixed(4) };
     }
     if (key === 'pieces_per_box' && typeof value === 'string') {
-      const pieces = line.purchase_unit === 'caja'
-        ? Math.max(0, Number(line.box_count) || 0) * Math.max(0, Number(value) || 0)
-        : 0;
+      const pPerBox = Math.max(1, Number(value) || 1);
+      const bCount = Math.max(0, Number(line.box_count) || 0);
+      const pieces = line.purchase_unit === 'media_caja'
+        ? bCount * getHalfBoxPieces(pPerBox)
+        : bCount * pPerBox;
       const boxTotal = Math.max(0, Number(line.box_price) || 0);
       const pieceCost = pieces > 0 ? boxTotal / pieces : 0;
       return { ...line, pieces_per_box: value, price_input: pieceCost.toFixed(4) };
     }
     if (key === 'box_count' && typeof value === 'string') {
-      const pieces = line.purchase_unit === 'caja'
-        ? Math.max(0, Number(value) || 0) * Math.max(0, Number(line.pieces_per_box) || 0)
-        : 0;
+      const pPerBox = Math.max(1, Number(line.pieces_per_box) || 1);
+      const bCount = Math.max(0, Number(value) || 0);
+      const pieces = line.purchase_unit === 'media_caja'
+        ? bCount * getHalfBoxPieces(pPerBox)
+        : bCount * pPerBox;
       const boxTotal = Math.max(0, Number(line.box_price) || 0);
       const pieceCost = pieces > 0 ? boxTotal / pieces : 0;
       return { ...line, box_count: value, price_input: pieceCost.toFixed(4) };
     }
     return { ...line, [key]: value };
   }));
-
-  const focusCantidadInput = () => {
-    window.setTimeout(() => {
-      const el = qtyFocusRef.current || quantityInputRef.current;
-      if (el) {
-        el.focus();
-        try { el.select(); } catch { /* ignore */ }
-      }
-    }, 45);
-  };
 
   const triggerProductHighlightAndFocusQty = (lineIndex: number, isBoxUnit = false) => {
     setHighlightedLineIndex(lineIndex);
@@ -967,8 +1284,21 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const line = baseLine ?? blankLine();
     const isBulk = product.bulk ?? false;
     const cost = branchCost(product);
-    const piecesPerBox = Number(line.pieces_per_box || 1);
+    const mem = rememberedFormats[product.id];
+    const defaultUnit: PurchaseUnit = isBulk ? 'granel' : (mem?.purchase_unit ?? 'pieza');
+    const piecesPerBox = mem?.pieces_per_box && mem.pieces_per_box > 0 ? mem.pieces_per_box : Number(line.pieces_per_box || 1);
+    const boxCountVal = mem?.box_count && mem.box_count > 0 ? mem.box_count : Number(line.box_count || 1);
     const codeStr = product.barcode || product.sku || product.barcode_2 || '';
+    const defaultTax: TaxType = mem?.tax_type
+      ? mem.tax_type
+      : product.tax_rate === 16 && product.ieps_rate === 8
+        ? 'iva_16_ieps_8'
+        : product.tax_rate === 16
+          ? 'iva_16'
+          : product.ieps_rate === 8
+            ? 'ieps_8'
+            : 'sin_impuesto';
+
     return {
       ...line,
       product_id: product.id,
@@ -976,9 +1306,12 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       product_name: product.name,
       image_url: resolveCachedProductImage(product, [codeStr, product.name, line.product_code]),
       price_input: String(cost),
+      box_count: String(boxCountVal),
+      pieces_per_box: String(piecesPerBox),
       box_price: String((cost * piecesPerBox).toFixed(2)),
-      tax_type: product.tax_rate === 16 && product.ieps_rate === 8 ? 'iva_16_ieps_8' : product.tax_rate === 16 ? 'iva_16' : product.ieps_rate === 8 ? 'ieps_8' : 'sin_impuesto',
-      purchase_unit: isBulk ? 'granel' : 'pieza',
+      piece_quantity: defaultUnit === 'pieza' ? '1' : String(boxCountVal * piecesPerBox),
+      tax_type: defaultTax,
+      purchase_unit: defaultUnit,
       unit_label: product.unit ?? 'pieza',
       original_cost_price: cost,
     };
@@ -996,7 +1329,36 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     setActiveLineIndex(0);
     setCaptureQuery('');
     setLiveDropdownOpen(false);
-    triggerProductHighlightAndFocusQty(0, false);
+    const mem = rememberedFormats[product.id];
+    const isBox = mem?.purchase_unit === 'caja' || mem?.purchase_unit === 'media_caja';
+    triggerProductHighlightAndFocusQty(0, isBox);
+  };
+
+  const applySuggestedSupplierCostToLine = (lineIndex: number, targetSupplierId: string | null, unitCost: number) => {
+    if (unitCost <= 0) return;
+    if (targetSupplierId) {
+      setSupplierId(targetSupplierId);
+    }
+    setLineItems((prev) =>
+      prev.map((line, idx) => {
+        if (idx !== lineIndex) return line;
+        const pPerBox = Math.max(1, Number(line.pieces_per_box) || 1);
+        const bCount = Math.max(0, Number(line.box_count) || 1);
+        const pieces = line.purchase_unit === 'media_caja'
+          ? bCount * getHalfBoxPieces(pPerBox)
+          : line.purchase_unit === 'caja'
+            ? bCount * pPerBox
+            : Math.max(0, Number(line.piece_quantity) || 1);
+        const totalForBox = line.purchase_unit === 'caja' || line.purchase_unit === 'media_caja'
+          ? unitCost * Math.max(1, pieces)
+          : unitCost * pPerBox;
+        return {
+          ...line,
+          price_input: unitCost.toFixed(4),
+          box_price: totalForBox.toFixed(2),
+        };
+      }),
+    );
   };
 
   const openScannerForLine = (lineIndex: number) => {
@@ -1244,7 +1606,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         active: true,
       };
 
-      // Intento progresivo por si alguna columna opcional (ej. barcode_2, prices_shared, earn_points) no existe en el esquema
       let createdData: Product | null = null;
       let lastErr: { message?: string; details?: string; hint?: string } | null = null;
       const candidatePayloads: Array<Record<string, unknown>> = [
@@ -1326,13 +1687,25 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     if (validLines.length === 0) { setError('Agrega al menos un producto.'); return; }
     if (validLines.some((line) => calculateLine(line).pieces <= 0)) { setError('Cada producto debe tener una cantidad válida.'); return; }
     setSaving(true); setError(null); setEmailMessage(null);
+
+    for (const line of validLines) {
+      saveRememberedFormat(line.product_id, {
+        purchase_unit: line.purchase_unit,
+        pieces_per_box: Math.max(1, Number(line.pieces_per_box) || 1),
+        box_count: Math.max(1, Number(line.box_count) || 1),
+        tax_type: line.tax_type,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    setRememberedFormats(readRememberedFormats());
+
     const itemPayload: PurchaseReceiptLine[] = validLines.map((line) => {
       const value = calculateLine(line);
       return {
         product_id: line.product_id, product_name: line.product_name, quantity: value.pieces,
         unit_cost: value.after, line_total: value.afterTotal, purchase_unit: line.purchase_unit,
-        box_count: line.purchase_unit === 'caja' ? Number(line.box_count) : 0,
-        pieces_per_box: line.purchase_unit === 'caja' ? Number(line.pieces_per_box) : 1,
+        box_count: (line.purchase_unit === 'caja' || line.purchase_unit === 'media_caja') ? Number(line.box_count) : 0,
+        pieces_per_box: (line.purchase_unit === 'caja' || line.purchase_unit === 'media_caja') ? Number(line.pieces_per_box) : 1,
         piece_quantity: value.pieces, tax_type: line.tax_type, includes_tax: line.includes_tax,
         unit_cost_before_tax: value.before, unit_cost_after_tax: value.after,
         line_subtotal_before_tax: value.beforeTotal, line_subtotal_after_tax: value.afterTotal,
@@ -1351,6 +1724,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       const selectedBoxObj = cashBoxes.find((box) => box.id === cashBoxId);
       const creatorName = (profile?.full_name || user.email || 'Usuario').trim();
       const creatorContact = [profile?.position, profile?.email || user.email].filter(Boolean).join(' · ');
+      const linkedOrderObj = sourceOrderId ? orders.find((o) => o.id === sourceOrderId) : undefined;
       const initialMeta: PurchaseExtraMeta = {
         payment_method: paymentMethod,
         cash_box_id: cashBoxId || undefined,
@@ -1359,6 +1733,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         cash_register_id: selectedBoxObj?.registerId ?? null,
         created_by_name: creatorName,
         created_by_contact: creatorContact,
+        source_order_folio: linkedOrderObj?.folio,
         applied_price_changes: [],
       };
       const purchasePayloadWithMeta = {
@@ -1378,6 +1753,11 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         const { data: stock } = await supabase.from('product_stock').select('id, quantity').eq('product_id', pid).eq('branch_id', currentBranch.id).maybeSingle();
         if (stock) await supabase.from('product_stock').update({ quantity: Number(stock.quantity) + item.quantity }).eq('id', stock.id);
         else await supabase.from('product_stock').insert({ product_id: pid, branch_id: currentBranch.id, quantity: item.quantity, min_stock: 0 });
+      }
+
+      if (sourceOrderId) {
+        await supabase.from('supplier_orders').update({ status: 'recibido' }).eq('id', sourceOrderId);
+        setSourceOrderId(null);
       }
 
       const changes: PriceChangeEntry[] = [];
@@ -1859,7 +2239,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
       const linesToRevert = mapViewItemsToReceiptLines();
       const editedPricesWarnings: string[] = [];
 
-      // 1. Restar existencias ingresadas en el inventario de la sucursal
       for (const line of linesToRevert) {
         if (!line.product_id || line.quantity <= 0) continue;
         const { data: stockRow } = await supabase
@@ -1884,7 +2263,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         }
       }
 
-      // 2. Devolver a caja lo que se sacó si hubo salida de caja
       let refundedToCash = false;
       const totalVal = Number(currentP.total) || linesToRevert.reduce((s, l) => s + l.line_subtotal_after_tax, 0);
       let targetRegisterId = meta.cash_register_id || null;
@@ -1911,7 +2289,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         if (!refundErr) refundedToCash = true;
       }
 
-      // 3. Marcar compra como cancelada (conservándola visible para consulta y resumen)
       const updatedMeta: PurchaseExtraMeta = {
         ...meta,
         cancel_reason: cleanReason,
@@ -1974,7 +2351,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
   if (loading) return <div className="p-6"><Spinner size={32} /></div>;
 
-
   const resolveRecordUser = (recordUserId?: string | null, recordNotes?: unknown) => {
     const meta = parsePurchaseMeta(recordNotes);
     if (meta.created_by_name && meta.created_by_name.trim()) {
@@ -2024,7 +2400,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
           <div className="flex items-center gap-3">
             <Button variant="secondary" onClick={() => { setViewItem(null); setViewItems([]); setViewNotice(null); }}>
-              <ArrowLeft size={16} /> Volver a compras
+              <ArrowLeft size={16} /> Volver a {viewType === 'purchases' ? 'compras' : 'pedidos'}
             </Button>
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -2040,6 +2416,15 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {viewType === 'orders' && (
+              <button
+                type="button"
+                onClick={() => void loadOrderIntoEditor(viewItem as SupplierOrder, 'purchases')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+              >
+                <PackageCheck size={15} /> Recibir pedido
+              </button>
+            )}
             {isOwnerUser && (
               <Button variant="secondary" onClick={() => setSummaryModalOpen(true)}>
                 <FileText size={15} /> Ver resumen
@@ -2082,7 +2467,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             <div className="mt-1 text-sm font-bold text-slate-900">{itemBranchName}</div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <span className="text-xs text-slate-500">Realizó la compra</span>
+            <span className="text-xs text-slate-500">Realizó</span>
             <div className="mt-1 text-sm font-bold text-slate-900">{buyerLabel}</div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -2090,11 +2475,11 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             <div className="mt-1 text-sm font-bold text-slate-900">{boxLabel} · {paymentLabel}</div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <span className="text-xs text-slate-500">Total artículos recibidos</span>
+            <span className="text-xs text-slate-500">Total artículos</span>
             <div className="mt-1 text-base font-extrabold text-slate-900">{totalArticlesReceived}</div>
           </div>
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
-            <span className="text-xs font-semibold text-emerald-700">Total pagado</span>
+            <span className="text-xs font-semibold text-emerald-700">Total</span>
             <div className="mt-1 text-lg font-extrabold text-emerald-800">{formatCurrency(totalVal)}</div>
             <div className="mt-0.5 text-[11px] text-slate-600">
               Sub: {formatCurrency(subVal)} · Imp: {formatCurrency(taxVal)}
@@ -2105,7 +2490,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         <Card>
           <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
             <h3 className="flex items-center gap-2 text-sm font-bold text-slate-800">
-              <FileText size={16} className="text-emerald-700" /> Productos comprados ({lines.length}) · Artículos recibidos: {totalArticlesReceived}
+              <FileText size={16} className="text-emerald-700" /> Productos ({lines.length}) · Total piezas: {totalArticlesReceived}
             </h3>
           </div>
           {viewLoading ? (
@@ -2144,7 +2529,6 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                         : diffCost > 0
                           ? 'bg-red-100 text-red-700'
                           : 'bg-emerald-100 text-emerald-700';
-                    const salePriceChanged = Boolean(eff && Math.abs((eff.sale_price || 0) - (prodMatch?.sale_price || 0)) > 0.001);
 
                     return (
                       <tr key={idx} className="hover:bg-slate-50">
@@ -2166,19 +2550,12 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                           ) : null}
                         </td>
                         <td className="px-4 py-3 text-xs">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className={`rounded-full px-2 py-0.5 font-bold ${priceBadgeClass}`}>
-                              {priceStatusText}
-                            </span>
-                            {salePriceChanged && (
-                              <span className="rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-800">
-                                Cambio precio venta: {formatCurrency(eff?.sale_price || 0)}
-                              </span>
-                            )}
-                          </div>
+                          <span className={`rounded-full px-2 py-0.5 font-bold ${priceBadgeClass}`}>
+                            {priceStatusText}
+                          </span>
                         </td>
                         <td className="px-4 py-3 text-slate-600">
-                          {it.purchase_unit === 'caja' ? `${it.box_count} caja(s) x ${it.pieces_per_box}` : it.purchase_unit}
+                          {formatPresentationLabel(it.purchase_unit, it.box_count, it.pieces_per_box, it.quantity)}
                         </td>
                         <td className="px-4 py-3 text-right font-medium text-slate-800">{it.quantity}</td>
                         <td className="px-4 py-3 text-right text-slate-700">{formatCurrency(it.unit_cost_after_tax)}</td>
@@ -2193,7 +2570,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           )}
         </Card>
 
-        {/* Modal de Resumen Detallado de la Compra / Pedido */}
+        {/* Modal de Resumen Detallado */}
         <Modal open={summaryModalOpen} onClose={() => setSummaryModalOpen(false)} title={`Resumen detallado · ${viewItem.folio}`}>
           {(() => {
             const pMeta = parsePurchaseMeta((viewItem as Purchase).notes);
@@ -2215,7 +2592,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
                 <div className="rounded-xl border border-slate-200 bg-white p-3.5">
                   <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Productos ingresados ({lines.length} partida(s) · {totalArticlesReceived} piezas)
+                    Productos ({lines.length} partida(s) · {totalArticlesReceived} piezas)
                   </h4>
                   <div className="divide-y divide-slate-100">
                     {lines.map((ln, i) => (
@@ -2264,7 +2641,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
           })()}
         </Modal>
 
-        {/* Modal para pedir motivo al cancelar compra y elegir si imprimir comprobante */}
+        {/* Modal para pedir motivo al cancelar compra */}
         <Modal open={deleteModalOpen} onClose={() => setDeleteModalOpen(false)} title={`Cancelar compra ${viewItem.folio}`}>
           <div className="space-y-4 text-sm">
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
@@ -2311,6 +2688,10 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
     const activeCalc = calculateLine(activeLine);
     const activeCmp = priceComparisonLabel(activeLine.original_cost_price, activeCalc.unitCostAfter);
     const selectedBoxObj = cashBoxes.find((b) => b.id === cashBoxId);
+    const activeHistory = activeLine.product_id ? productSupplierHistory[activeLine.product_id] : undefined;
+    const latestOrderForSupplier = supplierId
+      ? orders.find((o) => o.supplier_id === supplierId)
+      : undefined;
 
     return (
       <div className="flex h-[calc(100vh-4rem)] flex-col overflow-hidden bg-slate-100">
@@ -2330,9 +2711,24 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             <span className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold uppercase">
               SERIE: DEFAULT
             </span>
+            {sourceOrderId && (
+              <span className="rounded bg-amber-500 px-2 py-0.5 text-[11px] font-bold text-slate-950">
+                DESDE PEDIDO
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {latestOrderForSupplier && (
+              <button
+                type="button"
+                onClick={() => void loadOrderIntoEditor(latestOrderForSupplier, tab)}
+                className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700"
+                title={`Precargar pedido ${latestOrderForSupplier.folio}`}
+              >
+                <Sparkles size={13} /> Precargar {latestOrderForSupplier.folio}
+              </button>
+            )}
             <span className="rounded bg-white/15 px-2.5 py-1 text-xs font-semibold">
               {currentBranch?.name || 'DEFAULT'}
             </span>
@@ -2523,6 +2919,15 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                             {activeCmp.icon} {activeCmp.label}
                           </span>
                         )}
+                        {activeLine.product_id && rememberedFormats[activeLine.product_id] && (
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                            Recordado: {rememberedFormats[activeLine.product_id].purchase_unit === 'media_caja'
+                              ? `1/2 caja (${getHalfBoxPieces(rememberedFormats[activeLine.product_id].pieces_per_box)} pzas)`
+                              : rememberedFormats[activeLine.product_id].purchase_unit === 'caja'
+                                ? `Caja (${rememberedFormats[activeLine.product_id].pieces_per_box} pzas)`
+                                : rememberedFormats[activeLine.product_id].purchase_unit}
+                          </span>
+                        )}
                       </div>
                       <div className="mt-1 text-sm font-extrabold text-slate-900">
                         {activeLine.product_name || 'Escanea o escribe un producto arriba'}
@@ -2539,6 +2944,56 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   </button>
                 </div>
 
+                {/* Sugerencia de último proveedor y proveedor más barato */}
+                {activeLine.product_id && activeHistory && (
+                  <div className="mb-3 grid gap-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs sm:grid-cols-2">
+                    <div className="flex items-center justify-between gap-2 rounded bg-slate-50 px-2.5 py-1.5">
+                      <div>
+                        <span className="block text-[10px] font-bold uppercase text-slate-400">Último proveedor</span>
+                        <span className="font-bold text-slate-800">{activeHistory.lastSupplierName}</span>
+                        <span className="ml-1.5 font-semibold text-slate-600">
+                          ({formatCurrency(activeHistory.lastUnitCost)})
+                        </span>
+                      </div>
+                      {activeHistory.lastUnitCost > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => applySuggestedSupplierCostToLine(activeLineIndex, activeHistory.lastSupplierId, activeHistory.lastUnitCost)}
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-100"
+                        >
+                          Usar
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 rounded bg-emerald-50/70 px-2.5 py-1.5">
+                      <div>
+                        <span className="block text-[10px] font-bold uppercase text-emerald-700">Llega más barato</span>
+                        <span className="font-bold text-emerald-950">{activeHistory.cheapestSupplierName}</span>
+                        <span className="ml-1.5 font-extrabold text-emerald-700">
+                          a {formatCurrency(activeHistory.cheapestUnitCost)}
+                        </span>
+                        {activeCalc.unitCostAfter > 0 && Math.abs(activeCalc.unitCostAfter - activeHistory.cheapestUnitCost) > 0.001 && (
+                          <span className="ml-1 text-[10px] font-semibold text-emerald-800">
+                            ({activeCalc.unitCostAfter > activeHistory.cheapestUnitCost
+                              ? `ahorras ${formatCurrency(activeCalc.unitCostAfter - activeHistory.cheapestUnitCost)}/u`
+                              : `+${formatCurrency(activeHistory.cheapestUnitCost - activeCalc.unitCostAfter)}/u`})
+                          </span>
+                        )}
+                      </div>
+                      {activeHistory.cheapestUnitCost > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => applySuggestedSupplierCostToLine(activeLineIndex, activeHistory.cheapestSupplierId, activeHistory.cheapestUnitCost)}
+                          className="rounded bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-emerald-700"
+                        >
+                          Elegir
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <span className="mb-1 block text-xs font-semibold text-slate-700">Unidad compra</span>
@@ -2548,6 +3003,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                     >
                       <option value="pieza">Pieza</option>
                       <option value="caja">Caja</option>
+                      <option value="media_caja">Media caja</option>
                       <option value="granel">Granel</option>
                     </Select>
                   </div>
@@ -2565,10 +3021,12 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                     </Select>
                   </div>
 
-                  {activeLine.purchase_unit === 'caja' ? (
+                  {activeLine.purchase_unit === 'caja' || activeLine.purchase_unit === 'media_caja' ? (
                     <>
                       <div>
-                        <span className="mb-1 block text-xs font-semibold text-slate-700">Cajas</span>
+                        <span className="mb-1 block text-xs font-semibold text-slate-700">
+                          {activeLine.purchase_unit === 'media_caja' ? 'Medias cajas' : 'Cajas'}
+                        </span>
                         <Input
                           id="purchase-box-count-input"
                           type="number"
@@ -2584,7 +3042,11 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                         />
                       </div>
                       <div>
-                        <span className="mb-1 block text-xs font-semibold text-slate-700">Piezas / caja</span>
+                        <span className="mb-1 block text-xs font-semibold text-slate-700">
+                          {activeLine.purchase_unit === 'media_caja'
+                            ? `Piezas / caja (${getHalfBoxPieces(Number(activeLine.pieces_per_box || 1))} en 1/2)`
+                            : 'Piezas / caja'}
+                        </span>
                         <Input
                           type="number"
                           min="1"
@@ -2593,7 +3055,9 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                         />
                       </div>
                       <div>
-                        <span className="mb-1 block text-xs font-semibold text-slate-700">Precio por caja</span>
+                        <span className="mb-1 block text-xs font-semibold text-slate-700">
+                          {activeLine.purchase_unit === 'media_caja' ? 'Precio por caja base' : 'Precio por caja'}
+                        </span>
                         <Input
                           type="number"
                           step="0.01"
@@ -2704,7 +3168,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5">
               <div className="flex items-center gap-2">
                 <span className="text-sm font-bold text-slate-900">
-                  Lista de compra ({totalPartidas})
+                  Lista de {tab === 'purchases' ? 'compra' : 'pedido'} ({totalPartidas})
                 </span>
                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
                   Último agregado arriba
@@ -2754,7 +3218,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
               {lineItems.filter((l) => Boolean(l.product_id)).length === 0 ? (
                 <div className="flex h-full min-h-[260px] flex-col items-center justify-center text-center text-slate-400">
                   <ImageIcon size={32} className="mb-2 opacity-40" />
-                  <p className="text-sm font-medium text-slate-500">Tu lista de compra está vacía</p>
+                  <p className="text-sm font-medium text-slate-500">Tu lista está vacía</p>
                   <p className="text-xs">Escanea o busca productos en la mitad izquierda para agregarlos aquí.</p>
                 </div>
               ) : (
@@ -2764,9 +3228,11 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                   const isSelectedRow = activeLineIndex === idx;
                   const unitFactorLabel = line.purchase_unit === 'caja'
                     ? `CAJA (${line.pieces_per_box} pzas)`
-                    : line.purchase_unit === 'granel'
-                      ? 'GRANEL / KG'
-                      : 'PIEZA';
+                    : line.purchase_unit === 'media_caja'
+                      ? `1/2 CAJA (${getHalfBoxPieces(Number(line.pieces_per_box || 1))} pzas/u)`
+                      : line.purchase_unit === 'granel'
+                        ? 'GRANEL / KG'
+                        : 'PIEZA';
                   const prodObj = products.find((p) => p.id === line.product_id);
                   const displayCode = line.product_code || prodObj?.barcode || prodObj?.sku || prodObj?.barcode_2 || 'Sin código';
 
@@ -2878,7 +3344,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                     disabled={saving}
                     className="w-full rounded-xl bg-emerald-600 py-3 text-sm font-extrabold tracking-wide text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
                   >
-                    {saving ? 'GUARDANDO...' : `Confirmar compra (${totalPartidas}) · ${formatCurrency(totals.after)}`}
+                    {saving ? 'GUARDANDO...' : `Confirmar ${tab === 'purchases' ? 'compra' : 'pedido'} (${totalPartidas}) · ${formatCurrency(totals.after)}`}
                   </button>
                 )}
               </div>
@@ -3229,7 +3695,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
 
   return (
     <div className="p-6">
-      <PageHeader title="Compras y Pedidos" subtitle="Órdenes por cajas, piezas o kilos con desglose de impuestos" />
+      <PageHeader title="Compras y Pedidos" subtitle="Órdenes por cajas, medias cajas, piezas o kilos con desglose de impuestos" />
 
       {hasDraft && !open && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -3317,6 +3783,11 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         </div>
 
         <div className="flex flex-wrap gap-2">
+          {tab === 'orders' && orders.length > 0 && (
+            <Button variant="secondary" onClick={() => void loadOrderIntoEditor(orders[0], 'orders')}>
+              <Sparkles size={15} /> Precargar último pedido
+            </Button>
+          )}
           <Button variant="secondary" onClick={() => setBienestarOpen(true)}>
             Pedido Bienestar
           </Button>
@@ -3418,6 +3889,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                 <tbody className="divide-y divide-slate-100">
                   {filteredOrders.map((o) => {
                     const who = resolveRecordUser((o as { user_id?: string | null }).user_id);
+                    const isAlreadyReceived = (o.status || '').toLowerCase() === 'recibido';
                     return (
                     <tr key={o.id} className="hover:bg-slate-50">
                       <td className="px-4 py-3 font-semibold text-slate-800">{o.folio}</td>
@@ -3443,9 +3915,22 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
                       </td>
                       <td className="px-4 py-3 text-right font-bold text-slate-900">{formatCurrency(Number(o.total) || 0)}</td>
                       <td className="px-4 py-3 text-right">
-                        <Button variant="secondary" onClick={() => void view(o, 'orders')}>
-                          <Eye size={15} /> Ver
-                        </Button>
+                        <div className="flex flex-wrap justify-end gap-1.5">
+                          {!isAlreadyReceived && (
+                            <button
+                              type="button"
+                              disabled={receivingOrderId === o.id}
+                              onClick={() => void loadOrderIntoEditor(o, 'purchases')}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              {receivingOrderId === o.id ? <Loader2 size={13} className="animate-spin" /> : <PackageCheck size={13} />}
+                              Recibir pedido
+                            </button>
+                          )}
+                          <Button variant="secondary" onClick={() => void view(o, 'orders')}>
+                            <Eye size={15} /> Ver
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                     );
@@ -3457,7 +3942,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         </Card>
       )}
 
-      {/* Modal de cambios de precio: 1 margen único, contador X de N, botón Siguiente y borrador automático */}
+      {/* Modal de cambios de precio */}
       <Modal
         open={reviewOpen && priceChanges.length > 0}
         onClose={() => {
@@ -3634,7 +4119,7 @@ export default function PurchasesPage({ initialTab = 'purchases' }: { initialTab
         })()}
       </Modal>
 
-      {/* Modal de comprobante: Ticket con salida de caja + firma + desglose, PDF y envío por correo */}
+      {/* Modal de comprobante */}
       <Modal open={Boolean(purchaseReceipt)} onClose={() => setPurchaseReceipt(null)} title={purchaseReceipt ? `Compra guardada · ${purchaseReceipt.folio}` : 'Comprobante'}>
         {purchaseReceipt && (
           <div className="space-y-3.5 text-sm">
