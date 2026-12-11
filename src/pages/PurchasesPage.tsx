@@ -4,30 +4,20 @@ import {
   Plus,
   Trash2,
   Printer,
-  Check,
   X,
-  ShoppingCart,
-  Package,
   Calendar,
-  Building2,
-  Receipt,
   AlertCircle,
-  ArrowUp,
-  ArrowDown,
-  DollarSign,
-  FileText,
-  History,
-  ClipboardList,
   RefreshCw,
-  Tag,
   Truck,
-  Sparkles,
   CheckCircle2,
-  Clock,
   Eye,
-  ScanBarcode,
-  Save,
   RotateCcw,
+  PackageCheck,
+  FileDown,
+  ClipboardCheck,
+  Ban,
+  ArrowRight,
+  History,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
@@ -120,7 +110,7 @@ interface PurchaseRecord {
   supplier_name?: string;
   branch_id: string;
   type: 'purchase' | 'order';
-  status: 'completed' | 'pending' | 'cancelled';
+  status: 'completed' | 'pending' | 'partial' | 'cancelled';
   payment_method: string;
   subtotal: number;
   tax_total: number;
@@ -137,11 +127,27 @@ interface SupplierPriceHistoryEntry {
   purchase_date: string;
 }
 
+interface ReceiveOrderRow {
+  id: string;
+  product_id: string;
+  barcode: string;
+  name: string;
+  unit_type: 'piece' | 'box';
+  pieces_per_box: number;
+  ordered_qty: number;
+  received_qty: number;
+  unit_cost: number;
+  box_cost: number;
+  tax_type: 'none' | 'iva' | 'ieps' | 'both';
+  status: 'pending' | 'received' | 'no_supplier';
+  not_brought_note: string;
+}
+
 // ============================================================================
 // CLAVES DE BORRADOR EN LOCALSTORAGE / SESSIONSTORAGE
 // ============================================================================
 
-const DRAFT_STORAGE_KEY = 'purchase_draft_v2';
+const DRAFT_STORAGE_KEY = 'purchase_draft_v3';
 const NEW_PRODUCT_DRAFT_KEY = 'purchase_new_product_draft_v1';
 const PRICE_CHANGE_DRAFT_KEY = 'purchase_price_change_draft_v1';
 
@@ -212,7 +218,7 @@ export default function PurchasesPage() {
   const branchId = currentBranch?.id || profile?.branch_id || '';
   const branchName = currentBranch?.name || '274-TIENDA BIENESTAR MILPILLAS';
 
-  // Pestaña principal: 'purchase' (Nueva Compra), 'order' (Pedido a Proveedor), 'history' (Historial)
+  // Pestaña principal: 'order' (Pedido a Proveedor), 'purchase' (Nueva Compra), 'history' (Historial)
   const [activeTab, setActiveTab] = useState<'purchase' | 'order' | 'history'>('order');
 
   // Catálogos
@@ -232,6 +238,7 @@ export default function PurchasesPage() {
   const [paymentMethod, setPaymentMethod] = useState<string>('efectivo');
   const [cashExit, setCashExit] = useState<boolean>(true);
   const [sourceOrderId, setSourceOrderId] = useState<string | null>(null);
+  const [orderNotes, setOrderNotes] = useState<string>('');
 
   // Buscador de productos
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -251,6 +258,16 @@ export default function PurchasesPage() {
   const [toast, setToast] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(
     null
   );
+
+  // Modal Precargar Pedido (desde Nueva Compra)
+  const [showLoadOrderModal, setShowLoadOrderModal] = useState<boolean>(false);
+  const [previewOrder, setPreviewOrder] = useState<PurchaseRecord | null>(null);
+
+  // Modal / Vista de Recibir Pedido (cuando está el proveedor en tienda)
+  const [receivingOrder, setReceivingOrder] = useState<PurchaseRecord | null>(null);
+  const [receiveRows, setReceiveRows] = useState<ReceiveOrderRow[]>([]);
+  const [receiveGeneralNote, setReceiveGeneralNote] = useState<string>('');
+  const [showFinishReviewModal, setShowFinishReviewModal] = useState<boolean>(false);
 
   // Modal Nuevo Producto
   const [showNewProductModal, setShowNewProductModal] = useState<boolean>(false);
@@ -284,7 +301,7 @@ export default function PurchasesPage() {
       setToast({ type, message });
       setTimeout(() => {
         setToast((prev) => (prev?.message === message ? null : prev));
-      }, 4000);
+      }, 4500);
     },
     []
   );
@@ -309,11 +326,11 @@ export default function PurchasesPage() {
           .select('*, suppliers(name)')
           .eq('branch_id', branchId)
           .order('created_at', { ascending: false })
-          .limit(50),
+          .limit(60),
         supabase
           .from('purchase_items')
           .select(
-            'product_id, unit_cost, created_at, purchases!inner(supplier_id, purchase_date, branch_id, status, suppliers(name))'
+            'product_id, unit_cost, created_at, purchases!inner(supplier_id, purchase_date, branch_id, status, type, suppliers(name))'
           )
           .eq('purchases.branch_id', branchId)
           .order('created_at', { ascending: false })
@@ -340,7 +357,7 @@ export default function PurchasesPage() {
       }
 
       // Construir mapa del ÚLTIMO precio vigente por (producto, proveedor)
-      // Así nunca se sugiere un precio viejo superado ni del mismo proveedor
+      // Solo de compras reales (type === 'purchase' o no 'order'), y nunca precios viejos superados
       if (itemPricesRes.data) {
         const grouped: Record<string, Record<string, SupplierPriceHistoryEntry>> = {};
 
@@ -348,6 +365,7 @@ export default function PurchasesPage() {
           const pId = row.product_id;
           const purchaseInfo = row.purchases;
           if (!pId || !purchaseInfo || purchaseInfo.status === 'cancelled') continue;
+          if (purchaseInfo.type === 'order') continue;
 
           const sId = purchaseInfo.supplier_id || 'unknown';
           const sName = purchaseInfo.suppliers?.name || 'Proveedor';
@@ -355,7 +373,6 @@ export default function PurchasesPage() {
           const uCost = Number(row.unit_cost) || 0;
 
           if (!grouped[pId]) grouped[pId] = {};
-          // Como viene ordenado descendente por fecha/creación, la primera entrada es la más reciente
           if (!grouped[pId][sId]) {
             grouped[pId][sId] = {
               supplier_id: sId,
@@ -384,10 +401,9 @@ export default function PurchasesPage() {
   }, [loadInitialData]);
 
   // ==========================================================================
-  // PERSISTENCIA AUTOMÁTICA DE BORRADORES (ANTI-CORTES DE LUZ / CIERRE)
+  // PERSISTENCIA AUTOMÁTICA DE BORRADORES (IDENTIFICANDO PEDIDO VS COMPRA)
   // ==========================================================================
 
-  // 1. Verificar si existe borrador guardado al abrir
   useEffect(() => {
     if (draftChecked) return;
     try {
@@ -431,7 +447,6 @@ export default function PurchasesPage() {
     }
   }, [draftChecked]);
 
-  // 2. Guardar borrador principal en tiempo real + beforeunload
   const persistDraftNow = useCallback(() => {
     try {
       if (lineItems.length === 0 && !editingItem) {
@@ -441,12 +456,14 @@ export default function PurchasesPage() {
       }
       const payload = {
         tab: activeTab,
+        modeLabel: activeTab === 'order' ? 'PEDIDO A PROVEEDOR' : 'NUEVA COMPRA',
         supplierId,
         purchaseFolio,
         purchaseDate,
         paymentMethod,
         cashExit,
         sourceOrderId,
+        orderNotes,
         editingItem,
         lineItems,
         updatedAt: new Date().toISOString(),
@@ -465,6 +482,7 @@ export default function PurchasesPage() {
     paymentMethod,
     cashExit,
     sourceOrderId,
+    orderNotes,
     editingItem,
     lineItems,
   ]);
@@ -482,7 +500,6 @@ export default function PurchasesPage() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [persistDraftNow]);
 
-  // Guardar borrador de nuevo producto si el modal está abierto
   useEffect(() => {
     if (!showNewProductModal) return;
     try {
@@ -490,11 +507,10 @@ export default function PurchasesPage() {
       sessionStorage.setItem(NEW_PRODUCT_DRAFT_KEY, serialized);
       localStorage.setItem(NEW_PRODUCT_DRAFT_KEY, serialized);
     } catch {
-      // ignorar errores de almacenamiento
+      // ignorar
     }
   }, [showNewProductModal, newProductDraft]);
 
-  // Guardar borrador de cambios de precio si el modal está abierto
   useEffect(() => {
     if (!showPriceModal || priceChanges.length === 0) return;
     try {
@@ -505,23 +521,28 @@ export default function PurchasesPage() {
       sessionStorage.setItem(PRICE_CHANGE_DRAFT_KEY, serialized);
       localStorage.setItem(PRICE_CHANGE_DRAFT_KEY, serialized);
     } catch {
-      // ignorar errores de almacenamiento
+      // ignorar
     }
   }, [showPriceModal, priceChanges, priceChangeIndex]);
 
   const restoreDraft = () => {
     if (!pendingDraft) return;
-    if (pendingDraft.tab) setActiveTab(pendingDraft.tab);
+    const restoredTab = pendingDraft.tab === 'purchase' ? 'purchase' : 'order';
+    setActiveTab(restoredTab);
     if (pendingDraft.supplierId) setSupplierId(pendingDraft.supplierId);
     if (pendingDraft.purchaseFolio) setPurchaseFolio(pendingDraft.purchaseFolio);
     if (pendingDraft.purchaseDate) setPurchaseDate(pendingDraft.purchaseDate);
     if (pendingDraft.paymentMethod) setPaymentMethod(pendingDraft.paymentMethod);
     if (typeof pendingDraft.cashExit === 'boolean') setCashExit(pendingDraft.cashExit);
     if (pendingDraft.sourceOrderId) setSourceOrderId(pendingDraft.sourceOrderId);
+    if (pendingDraft.orderNotes) setOrderNotes(pendingDraft.orderNotes);
     if (pendingDraft.editingItem) setEditingItem(pendingDraft.editingItem);
     if (Array.isArray(pendingDraft.lineItems)) setLineItems(pendingDraft.lineItems);
     setPendingDraft(null);
-    showMessage('info', 'Borrador recuperado correctamente.');
+    showMessage(
+      'info',
+      `Borrador de ${restoredTab === 'order' ? 'PEDIDO' : 'COMPRA'} recuperado.`
+    );
   };
 
   const discardDraft = () => {
@@ -545,21 +566,25 @@ export default function PurchasesPage() {
     let boxCost = Math.max(0, Number(raw.box_cost) || 0);
 
     if (safeUnitType === 'box') {
-      // Si se captura por caja, el costo unitario por pieza se deriva exactamente del costo por caja
+      // En modo CAJA: el importe base de la partida es Cajas * Precio por caja
+      // y el costo unitario por pieza es Precio por caja / Piezas por caja
       unitCost = round6(boxCost / safePiecesPerBox);
     } else {
-      // Si se captura por pieza, el costo por caja es referencial
+      // En modo PIEZA: el importe base de la partida es Piezas * Costo unitario
       unitCost = round6(unitCost);
       boxCost = round6(unitCost * Math.max(1, Number(raw.pieces_per_box) || 1));
     }
 
-    const subtotalWithoutTax = round2(totalPieces * unitCost);
+    const subtotalWithoutTax =
+      safeUnitType === 'box'
+        ? round2(safeQty * boxCost)
+        : round2(totalPieces * unitCost);
+
     const multiplier = getTaxMultiplier(raw.tax_type);
     const totalWithTax = round2(subtotalWithoutTax * multiplier);
     const taxAmount = round2(totalWithTax - subtotalWithoutTax);
     const finalUnitCost = round6(unitCost * multiplier);
 
-    // Mantener margen previo o sugerir redondeo comercial hacia arriba
     const oldCost = raw.previous_cost > 0 ? raw.previous_cost : finalUnitCost;
     const ratio = oldCost > 0 && raw.current_sale_price > 0 ? raw.current_sale_price / oldCost : 1.25;
     const rawSuggested = finalUnitCost * Math.max(1.05, ratio);
@@ -593,7 +618,6 @@ export default function PurchasesPage() {
       const currentSupplier = suppliers.find((s) => s.id === supplierId);
       const supplierEntries = latestSupplierPrices[product.id] || [];
 
-      // 1. Último precio con el proveedor actual (o el más reciente registrado)
       const currentSupEntry = supplierEntries.find((e) => e.supplier_id === supplierId);
       const lastSupplierName = currentSupEntry?.supplier_name || currentSupplier?.name || '';
       const lastSupplierCost =
@@ -601,8 +625,8 @@ export default function PurchasesPage() {
           ? currentSupEntry.unit_cost
           : Number(product.cost_price) || 0;
 
-      // 2. Buscar "Llega más barato" SOLO entre OTROS proveedores distintos al actual
-      // y comparando contra el precio vigente actual (nunca precios históricos viejos del mismo proveedor)
+      // Solo sugerir "Llega más barato" si hay OTRO proveedor distinto al actual
+      // y su último precio vigente es menor al costo actual del producto
       const baseComparisonCost = Number(product.cost_price) || lastSupplierCost;
       const otherSuppliersCheaper = supplierEntries
         .filter(
@@ -660,8 +684,6 @@ export default function PurchasesPage() {
   const handleUnitTypeChange = (newUnitType: 'piece' | 'box') => {
     if (!editingItem) return;
     if (newUnitType === 'box') {
-      // Al cambiar a Caja, si pieces_per_box era 1, sugerir al menos 1 (o conservar el configurado)
-      // y calcular el costo de la caja a partir del costo unitario vigente
       const ppb = editingItem.pieces_per_box > 1 ? editingItem.pieces_per_box : 1;
       const computedBoxCost = round6(editingItem.unit_cost * ppb);
       setEditingItem(
@@ -673,7 +695,6 @@ export default function PurchasesPage() {
         })
       );
     } else {
-      // Al regresar a Pieza, conservar el costo unitario por pieza calculado
       setEditingItem(
         recalculateLineItem({
           ...editingItem,
@@ -687,7 +708,6 @@ export default function PurchasesPage() {
   const handlePiecesPerBoxChange = (newPpbRaw: number) => {
     if (!editingItem) return;
     const newPpb = Math.max(1, Math.floor(newPpbRaw || 1));
-    // Mantener el costo por caja capturado y actualizar el costo por pieza
     setEditingItem(
       recalculateLineItem({
         ...editingItem,
@@ -743,12 +763,6 @@ export default function PurchasesPage() {
       showMessage('error', 'La cantidad debe ser mayor a 0.');
       return;
     }
-    if (editingItem.unit_type === 'box' && editingItem.pieces_per_box <= 1) {
-      showMessage(
-        'info',
-        'Verifica que "Piezas por caja" corresponda al contenido real de la caja.'
-      );
-    }
 
     const finalized = recalculateLineItem(editingItem);
 
@@ -765,6 +779,215 @@ export default function PurchasesPage() {
     setSelectedLineId(finalized.id);
     setEditingItem(null);
     setTimeout(() => searchInputRef.current?.focus(), 50);
+  };
+
+  // ==========================================================================
+  // PRECARGAR PEDIDO DESDE COMPRA + FLUJO DE RECIBIR PEDIDO EN TIENDA
+  // ==========================================================================
+
+  const availableOrders = useMemo(
+    () =>
+      purchasesHistory.filter(
+        (p) => p.type === 'order' && p.status !== 'cancelled' && p.status !== 'completed'
+      ),
+    [purchasesHistory]
+  );
+
+  const loadOrderItems = async (orderId: string) => {
+    const { data } = await supabase
+      .from('purchase_items')
+      .select('*, products(id, barcode, name, cost_price, sale_price, pieces_per_box, tax_type, supplier_id)')
+      .eq('purchase_id', orderId);
+    return data || [];
+  };
+
+  const handlePreloadOrderToPurchase = async (order: PurchaseRecord) => {
+    const rawItems = await loadOrderItems(order.id);
+    const mappedItems: PurchaseLineItem[] = rawItems.map((it: any) => {
+      const prod = it.products || {};
+      const unitType: 'piece' | 'box' = it.unit_type === 'box' ? 'box' : 'piece';
+      const ppb = Math.max(1, Number(it.pieces_per_box || prod.pieces_per_box || 1));
+      const qty = Math.max(0, Number(it.quantity) || 1);
+      const mult = getTaxMultiplier(it.tax_type || prod.tax_type || 'none');
+      const baseUnitCost = round6((Number(it.unit_cost) || Number(prod.cost_price) || 0) / mult);
+      const boxCost = round6(baseUnitCost * ppb);
+
+      return recalculateLineItem({
+        id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
+        product_id: it.product_id,
+        barcode: prod.barcode || '',
+        name: prod.name || 'Producto',
+        unit_type: unitType,
+        pieces_per_box: ppb,
+        quantity: qty,
+        total_pieces: unitType === 'box' ? qty * ppb : qty,
+        box_cost: boxCost,
+        unit_cost: baseUnitCost,
+        tax_type: it.tax_type || prod.tax_type || 'none',
+        tax_amount: 0,
+        subtotal_without_tax: 0,
+        total_with_tax: 0,
+        final_unit_cost: baseUnitCost,
+        previous_cost: Number(prod.cost_price) || 0,
+        current_sale_price: Number(prod.sale_price) || 0,
+        suggested_sale_price: Number(prod.sale_price) || 0,
+      });
+    });
+
+    setActiveTab('purchase');
+    setPurchaseFolio(generateFolio('C'));
+    if (order.supplier_id) setSupplierId(order.supplier_id);
+    setSourceOrderId(order.id);
+    setLineItems(mappedItems);
+    setEditingItem(null);
+    setShowLoadOrderModal(false);
+    setPreviewOrder(null);
+    showMessage(
+      'info',
+      `Pedido ${order.folio} precargado en Nueva Compra. Revisa y valida existencias.`
+    );
+  };
+
+  // Abrir pantalla / modal de RECIBIR PEDIDO cuando el proveedor llega a tienda
+  const handleOpenReceiveOrder = async (order: PurchaseRecord) => {
+    const rawItems = await loadOrderItems(order.id);
+    const rows: ReceiveOrderRow[] = rawItems.map((it: any) => {
+      const prod = it.products || {};
+      const unitType: 'piece' | 'box' = it.unit_type === 'box' ? 'box' : 'piece';
+      const ppb = Math.max(1, Number(it.pieces_per_box || prod.pieces_per_box || 1));
+      const qty = Math.max(0, Number(it.quantity) || 1);
+      const unitCost = round6(Number(it.unit_cost) || Number(prod.cost_price) || 0);
+      return {
+        id: it.id,
+        product_id: it.product_id,
+        barcode: prod.barcode || '',
+        name: prod.name || 'Producto',
+        unit_type: unitType,
+        pieces_per_box: ppb,
+        ordered_qty: qty,
+        received_qty: qty,
+        unit_cost: unitCost,
+        box_cost: round6(unitCost * ppb),
+        tax_type: it.tax_type || prod.tax_type || 'none',
+        status: 'pending',
+        not_brought_note: '',
+      };
+    });
+
+    setReceivingOrder(order);
+    setReceiveRows(rows);
+    setReceiveGeneralNote('');
+    setShowFinishReviewModal(false);
+  };
+
+  const handleMarkNoSupplierInReceive = (rowId: string) => {
+    setReceiveRows((prev) =>
+      prev.map((r) =>
+        r.id === rowId
+          ? {
+              ...r,
+              status: r.status === 'no_supplier' ? 'pending' : 'no_supplier',
+              received_qty: r.status === 'no_supplier' ? r.ordered_qty : 0,
+              not_brought_note:
+                r.status === 'no_supplier'
+                  ? ''
+                  : r.not_brought_note || 'No lo traía el proveedor',
+            }
+          : r
+      )
+    );
+  };
+
+  const handleDeleteRowInReceive = (rowId: string) => {
+    setReceiveRows((prev) => prev.filter((r) => r.id !== rowId));
+  };
+
+  // Convertir los artículos recibidos a partidas de compra para pasar directo a Compra si se desea
+  const buildPurchaseItemsFromReceiveRows = (): PurchaseLineItem[] => {
+    return receiveRows
+      .filter((r) => r.status !== 'no_supplier' && r.received_qty > 0)
+      .map((r) => {
+        const prod = products.find((p) => p.id === r.product_id);
+        return recalculateLineItem({
+          id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
+          product_id: r.product_id,
+          barcode: r.barcode,
+          name: r.name,
+          unit_type: r.unit_type,
+          pieces_per_box: r.pieces_per_box,
+          quantity: r.received_qty,
+          total_pieces:
+            r.unit_type === 'box' ? r.received_qty * r.pieces_per_box : r.received_qty,
+          box_cost: r.box_cost,
+          unit_cost: r.unit_cost,
+          tax_type: r.tax_type,
+          tax_amount: 0,
+          subtotal_without_tax: 0,
+          total_with_tax: 0,
+          final_unit_cost: r.unit_cost,
+          previous_cost: Number(prod?.cost_price) || r.unit_cost,
+          current_sale_price: Number(prod?.sale_price) || 0,
+          suggested_sale_price: Number(prod?.sale_price) || 0,
+        });
+      });
+  };
+
+  const handleFinalizeOrderReview = async (actionMode: 'move_to_purchase' | 'save_notes_only') => {
+    if (!receivingOrder) return;
+    setSaving(true);
+    try {
+      const missingItems = receiveRows.filter(
+        (r) => r.status === 'no_supplier' || r.received_qty < r.ordered_qty
+      );
+      const missingSummary = missingItems
+        .map(
+          (m) =>
+            `${m.name} (Pedido: ${m.ordered_qty}, Trajo: ${m.received_qty})${
+              m.not_brought_note ? ` - Nota: ${m.not_brought_note}` : ''
+            }`
+        )
+        .join(' | ');
+
+      const combinedNotes = [
+        receiveGeneralNote.trim(),
+        missingSummary ? `No traído / faltante: ${missingSummary}` : '',
+      ]
+        .filter(Boolean)
+        .join(' // ');
+
+      await supabase
+        .from('purchases')
+        .update({
+          notes: combinedNotes || 'Revisión de pedido realizada en tienda',
+          status: actionMode === 'move_to_purchase' ? 'partial' : receivingOrder.status,
+        })
+        .eq('id', receivingOrder.id);
+
+      if (actionMode === 'move_to_purchase') {
+        const converted = buildPurchaseItemsFromReceiveRows();
+        setActiveTab('purchase');
+        setPurchaseFolio(generateFolio('C'));
+        if (receivingOrder.supplier_id) setSupplierId(receivingOrder.supplier_id);
+        setSourceOrderId(receivingOrder.id);
+        setLineItems(converted);
+        setEditingItem(null);
+        showMessage(
+          'success',
+          'Revisión guardada y artículos enviados a Nueva Compra para validar existencias.'
+        );
+      } else {
+        showMessage('success', 'Revisión y notas de lo no traído guardadas en el pedido.');
+      }
+
+      setShowFinishReviewModal(false);
+      setReceivingOrder(null);
+      setReceiveRows([]);
+      await loadInitialData();
+    } catch (err: any) {
+      showMessage('error', err?.message || 'Error al guardar la revisión del pedido.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   // ==========================================================================
@@ -837,7 +1060,7 @@ export default function PurchasesPage() {
   }, [lineItems]);
 
   // ==========================================================================
-  // CREACIÓN DE PRODUCTO NUEVO DESDE COMPRA
+  // CREACIÓN DE PRODUCTO NUEVO DESDE COMPRA / PEDIDO
   // ==========================================================================
 
   const handleCreateNewProduct = async (e: React.FormEvent) => {
@@ -908,7 +1131,6 @@ export default function PurchasesPage() {
       return;
     }
 
-    // Si es compra real (entrada de mercancía), revisar si hubo variación de costo
     if (activeTab === 'purchase') {
       const changes: PriceChangeItem[] = [];
       for (const item of lineItems) {
@@ -954,7 +1176,6 @@ export default function PurchasesPage() {
       const isOrder = activeTab === 'order';
       const supplierObj = suppliers.find((s) => s.id === supplierId);
 
-      // 1. Insertar encabezado en purchases
       const purchasePayload = {
         folio: purchaseFolio,
         purchase_date: purchaseDate,
@@ -966,6 +1187,7 @@ export default function PurchasesPage() {
         subtotal: totals.subtotal,
         tax_total: totals.tax,
         total: totals.total,
+        notes: orderNotes || null,
         user_id: user?.id || null,
       };
 
@@ -977,7 +1199,6 @@ export default function PurchasesPage() {
 
       if (purchaseError) throw purchaseError;
 
-      // 2. Insertar partidas en purchase_items
       const itemsPayload = lineItems.map((item) => ({
         purchase_id: savedPurchase.id,
         product_id: item.product_id,
@@ -995,7 +1216,6 @@ export default function PurchasesPage() {
       const { error: itemsError } = await supabase.from('purchase_items').insert(itemsPayload);
       if (itemsError) throw itemsError;
 
-      // 3. Si es compra confirmada (no solo pedido), actualizar inventario, costos y precios
       if (!isOrder) {
         const priceMap = new Map<string, PriceChangeItem>();
         approvedPriceChanges
@@ -1021,7 +1241,6 @@ export default function PurchasesPage() {
 
           await supabase.from('products').update(updateData).eq('id', item.product_id);
 
-          // Registrar movimiento de inventario
           await supabase.from('inventory_movements').insert([
             {
               product_id: item.product_id,
@@ -1036,7 +1255,6 @@ export default function PurchasesPage() {
             },
           ]);
 
-          // Registrar bitácora de cambio de precio si cambió
           if (approvedPrice) {
             await supabase.from('price_history').insert([
               {
@@ -1053,7 +1271,6 @@ export default function PurchasesPage() {
           }
         }
 
-        // Registrar salida de caja si aplica
         if (cashExit && paymentMethod === 'efectivo' && totals.total > 0) {
           await supabase.from('cash_movements').insert([
             {
@@ -1067,7 +1284,6 @@ export default function PurchasesPage() {
           ]);
         }
 
-        // Si provenía de un pedido pendiente, marcarlo como completado
         if (sourceOrderId) {
           await supabase
             .from('purchases')
@@ -1076,7 +1292,6 @@ export default function PurchasesPage() {
         }
       }
 
-      // 4. Limpiar borradores y reiniciar captura
       sessionStorage.removeItem(DRAFT_STORAGE_KEY);
       localStorage.removeItem(DRAFT_STORAGE_KEY);
       sessionStorage.removeItem(PRICE_CHANGE_DRAFT_KEY);
@@ -1087,6 +1302,7 @@ export default function PurchasesPage() {
       setLineItems([]);
       setEditingItem(null);
       setSourceOrderId(null);
+      setOrderNotes('');
       setPurchaseFolio(generateFolio(isOrder ? 'P' : 'C'));
 
       await loadInitialData();
@@ -1200,8 +1416,6 @@ export default function PurchasesPage() {
   // RENDERIZADO DE INTERFAZ
   // ==========================================================================
 
-  const activeSupplier = suppliers.find((s) => s.id === supplierId);
-
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 pb-10">
       {/* NOTIFICACIÓN FLOTANTE */}
@@ -1220,15 +1434,19 @@ export default function PurchasesPage() {
         </div>
       )}
 
-      {/* BANNER DE RECUPERACIÓN DE BORRADOR */}
+      {/* BANNER DE RECUPERACIÓN DE BORRADOR (INDICA SI ERA PEDIDO O COMPRA) */}
       {pendingDraft && (
         <div className="bg-amber-50 border-b border-amber-300 px-4 py-3">
           <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-amber-900 text-sm">
               <RotateCcw className="w-4 h-4 text-amber-600 shrink-0" />
               <span>
-                Tienes un borrador sin terminar ({pendingDraft.lineItems?.length || 0} partidas,
-                folio <strong>{pendingDraft.purchaseFolio}</strong>). ¿Deseas continuarlo?
+                Tienes un borrador guardado de{' '}
+                <strong className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950">
+                  {pendingDraft.tab === 'purchase' ? 'NUEVA COMPRA' : 'PEDIDO A PROVEEDOR'}
+                </strong>{' '}
+                ({pendingDraft.lineItems?.length || 0} partidas, folio{' '}
+                <strong>{pendingDraft.purchaseFolio}</strong>). ¿Deseas continuarlo?
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -1252,7 +1470,7 @@ export default function PurchasesPage() {
       {/* BARRA SUPERIOR DE MÓDULO */}
       <div className="bg-slate-900 text-white px-4 py-3 shadow-sm">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 flex-wrap">
             <div className="flex bg-slate-800 p-1 rounded-xl">
               <button
                 onClick={() => {
@@ -1291,6 +1509,18 @@ export default function PurchasesPage() {
                 Historial ({purchasesHistory.length})
               </button>
             </div>
+
+            {/* BOTÓN DEDICADO DE PRECARGAR PEDIDO DENTRO DE COMPRAS */}
+            {activeTab === 'purchase' && (
+              <button
+                type="button"
+                onClick={() => setShowLoadOrderModal(true)}
+                className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 shadow-sm"
+              >
+                <FileDown className="w-4 h-4" />
+                Precargar pedido ({availableOrders.length})
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -1318,8 +1548,164 @@ export default function PurchasesPage() {
         </div>
       </div>
 
-      {/* CONTENIDO PRINCIPAL */}
-      {activeTab === 'history' ? (
+      {/* PANEL DE RECEPCIÓN ACTIVA DE PEDIDO CUANDO LLEGA EL PROVEEDOR A TIENDA */}
+      {receivingOrder ? (
+        <div className="max-w-7xl mx-auto px-4 mt-5">
+          <div className="bg-white rounded-2xl border-2 border-emerald-500 shadow-md p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-extrabold">
+                    PROVEEDOR EN TIENDA · RECEPCIÓN DE PEDIDO
+                  </span>
+                  <span className="font-mono text-xs font-bold text-slate-500">
+                    {receivingOrder.folio}
+                  </span>
+                </div>
+                <h2 className="text-lg font-black text-slate-900 mt-1">
+                  Proveedor: {receivingOrder.supplier_name}
+                </h2>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReceivingOrder(null);
+                    setReceiveRows([]);
+                  }}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  Cerrar sin guardar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFinishReviewModal(true)}
+                  className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold flex items-center gap-1.5"
+                >
+                  <ClipboardCheck className="w-4 h-4" />
+                  Finalizar revisión
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 text-slate-600 text-xs uppercase">
+                  <tr>
+                    <th className="px-3 py-2.5 text-left">Producto</th>
+                    <th className="px-3 py-2.5 text-center">Pedido</th>
+                    <th className="px-3 py-2.5 text-center">Trajo hoy</th>
+                    <th className="px-3 py-2.5 text-left">Nota de lo que no traía</th>
+                    <th className="px-3 py-2.5 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {receiveRows.map((row) => {
+                    const isNoSup = row.status === 'no_supplier';
+                    return (
+                      <tr
+                        key={row.id}
+                        className={isNoSup ? 'bg-rose-50/60 text-slate-400' : 'hover:bg-slate-50'}
+                      >
+                        <td className="px-3 py-2.5">
+                          <div className="font-bold text-slate-900">{row.name}</div>
+                          <div className="text-xs text-slate-500">
+                            {row.barcode} ·{' '}
+                            {row.unit_type === 'box'
+                              ? `CAJA (${row.pieces_per_box} pzas/caja)`
+                              : 'PIEZA'}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-bold">
+                          {row.ordered_qty}{' '}
+                          {row.unit_type === 'box' ? 'caja(s)' : 'pza(s)'}
+                        </td>
+                        <td className="px-3 py-2.5 text-center">
+                          <input
+                            type="number"
+                            min={0}
+                            step="any"
+                            disabled={isNoSup}
+                            value={row.received_qty}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value));
+                              setReceiveRows((prev) =>
+                                prev.map((r) =>
+                                  r.id === row.id
+                                    ? {
+                                        ...r,
+                                        received_qty: val,
+                                        status: val === 0 ? 'no_supplier' : 'received',
+                                      }
+                                    : r
+                                )
+                              );
+                            }}
+                            className="w-20 px-2 py-1 rounded-lg border border-slate-300 text-center font-bold text-slate-900 disabled:bg-slate-100"
+                          />
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <input
+                            type="text"
+                            placeholder="Ej. Agotado en bodega, subió precio..."
+                            value={row.not_brought_note}
+                            onChange={(e) =>
+                              setReceiveRows((prev) =>
+                                prev.map((r) =>
+                                  r.id === row.id
+                                    ? { ...r, not_brought_note: e.target.value }
+                                    : r
+                                )
+                              )
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-800"
+                          />
+                        </td>
+                        <td className="px-3 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleMarkNoSupplierInReceive(row.id)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1 ${
+                              isNoSup
+                                ? 'bg-amber-500 text-white'
+                                : 'bg-amber-100 text-amber-900 hover:bg-amber-200'
+                            }`}
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            {isNoSup ? 'Quitar marca' : 'No tenía proveedor'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteRowInReceive(row.id)}
+                            className="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 text-xs font-bold inline-flex items-center gap-1"
+                            title="Eliminar de la revisión"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Nota general de la visita del proveedor (queda guardada en el pedido)
+              </label>
+              <input
+                type="text"
+                value={receiveGeneralNote}
+                onChange={(e) => setReceiveGeneralNote(e.target.value)}
+                placeholder="Ej. Vino temprano, quedó pendiente refresco 3L hasta el martes..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+          </div>
+        </div>
+      ) : activeTab === 'history' ? (
         <div className="max-w-7xl mx-auto px-4 mt-5">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <div className="p-4 border-b border-slate-100 flex items-center justify-between">
@@ -1365,7 +1751,14 @@ export default function PurchasesPage() {
                         </span>
                       </td>
                       <td className="px-4 py-3 text-slate-600">{rec.purchase_date}</td>
-                      <td className="px-4 py-3 font-medium">{rec.supplier_name}</td>
+                      <td className="px-4 py-3 font-medium">
+                        <div>{rec.supplier_name}</div>
+                        {rec.notes && (
+                          <div className="text-[11px] text-amber-700 truncate max-w-xs">
+                            Nota: {rec.notes}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-right font-bold text-slate-900">
                         {formatCurrency(rec.total)}
                       </td>
@@ -1374,22 +1767,34 @@ export default function PurchasesPage() {
                           className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
                             rec.status === 'completed'
                               ? 'bg-emerald-100 text-emerald-700'
+                              : rec.status === 'partial'
+                              ? 'bg-amber-100 text-amber-800'
                               : 'bg-slate-100 text-slate-700'
                           }`}
                         >
-                          {rec.status === 'completed' ? 'Surtido' : 'Pendiente'}
+                          {rec.status === 'completed'
+                            ? 'Surtido'
+                            : rec.status === 'partial'
+                            ? 'Revisado'
+                            : 'Pendiente'}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                        {rec.type === 'order' && rec.status !== 'completed' && (
+                          <button
+                            onClick={() => handleOpenReceiveOrder(rec)}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                          >
+                            <PackageCheck className="w-3.5 h-3.5" />
+                            Recibir pedido
+                          </button>
+                        )}
                         <button
                           onClick={async () => {
-                            const { data } = await supabase
-                              .from('purchase_items')
-                              .select('*, products(name, barcode)')
-                              .eq('purchase_id', rec.id);
+                            const data = await loadOrderItems(rec.id);
                             setSelectedHistoryPurchase({
                               ...rec,
-                              items: data || [],
+                              items: data,
                             });
                           }}
                           className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1"
@@ -1468,7 +1873,6 @@ export default function PurchasesPage() {
                 </button>
               </div>
 
-              {/* Resultados desplegables */}
               {showDropdown && filteredProducts.length > 0 && (
                 <div className="absolute left-3 right-3 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-30 max-h-64 overflow-y-auto divide-y divide-slate-100">
                   {filteredProducts.map((prod) => (
@@ -1524,7 +1928,7 @@ export default function PurchasesPage() {
                       {editingItem.name}
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Código: {editingItem.barcode} · Precio actual en tienda:{' '}
+                      Código: {editingItem.barcode} · Costo vigente en sistema:{' '}
                       <strong>{formatCurrency(editingItem.previous_cost)}</strong>
                     </p>
                   </div>
@@ -1539,19 +1943,23 @@ export default function PurchasesPage() {
                   </button>
                 </div>
 
-                {/* COMPARATIVA DE PROVEEDORES (SIN DUPLICAR MISMO PROVEEDOR NI PRECIOS VIEJOS) */}
+                {/* COMPARATIVA DE PROVEEDORES (SOLO MUESTRA OTRO PROVEEDOR SI EXISTE Y ES MÁS BARATO) */}
                 {(editingItem.last_supplier_name || editingItem.cheaper_supplier_name) && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {editingItem.last_supplier_name && (
                       <div className="bg-white border border-slate-200 rounded-xl p-3 flex items-center justify-between">
                         <div>
                           <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                            PROVEEDOR ACTUAL
+                            COSTO VIGENTE ACTUAL
                           </div>
                           <div className="text-xs font-bold text-slate-800">
                             {editingItem.last_supplier_name}{' '}
                             <span className="text-slate-600">
-                              ({formatCurrency(editingItem.previous_cost || editingItem.last_supplier_cost || 0)}/pza)
+                              (
+                              {formatCurrency(
+                                editingItem.previous_cost || editingItem.last_supplier_cost || 0
+                              )}
+                              /pza)
                             </span>
                           </div>
                         </div>
@@ -1575,7 +1983,6 @@ export default function PurchasesPage() {
                       </div>
                     )}
 
-                    {/* SOLO SE MUESTRA SI EXISTE OTRO PROVEEDOR DISTINTO CON PRECIO VIGENTE MÁS BARATO */}
                     {editingItem.cheaper_supplier_id &&
                       editingItem.cheaper_supplier_id !== supplierId &&
                       editingItem.cheaper_supplier_name &&
@@ -1664,7 +2071,7 @@ export default function PurchasesPage() {
                     <div className="sm:col-span-2 bg-amber-50 border border-amber-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
                       <div className="flex-1 min-w-[160px]">
                         <label className="block text-xs font-bold text-amber-900 mb-1">
-                          Piezas que trae cada caja
+                          Piezas / caja
                         </label>
                         <input
                           type="number"
@@ -1679,13 +2086,13 @@ export default function PurchasesPage() {
                       </div>
                       <div className="text-right text-xs text-amber-900">
                         <div>
-                          Total piezas a ingresar:{' '}
+                          Total piezas:{' '}
                           <strong className="text-sm">
                             {editingItem.total_pieces} pzas
                           </strong>
                         </div>
                         <div>
-                          Costo por pieza calculado:{' '}
+                          Costo por pieza:{' '}
                           <strong>${editingItem.unit_cost.toFixed(6)}</strong>
                         </div>
                       </div>
@@ -1694,7 +2101,7 @@ export default function PurchasesPage() {
 
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Cantidad ({editingItem.unit_type === 'box' ? 'Cajas' : 'Piezas'})
+                      {editingItem.unit_type === 'box' ? 'Cajas' : 'Cantidad (Piezas)'}
                     </label>
                     <input
                       type="number"
@@ -1709,7 +2116,7 @@ export default function PurchasesPage() {
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
                       {editingItem.unit_type === 'box'
-                        ? 'Costo por caja (s/imp)'
+                        ? 'Precio por caja (s/imp)'
                         : 'Costo unitario por pieza'}
                     </label>
                     <input
@@ -1727,7 +2134,7 @@ export default function PurchasesPage() {
                   </div>
                 </div>
 
-                {/* RESUMEN DE IMPORTE DE LA PARTIDA */}
+                {/* IMPORTE CALCULADO CORRECTAMENTE PARA CAJAS O PIEZAS */}
                 <div className="grid grid-cols-2 gap-3 pt-2 border-t border-orange-200/70">
                   <div className="bg-white rounded-xl p-2.5 border border-slate-200">
                     <div className="text-[11px] font-semibold text-slate-500">
@@ -1739,7 +2146,7 @@ export default function PurchasesPage() {
                   </div>
                   <div className="bg-emerald-50 rounded-xl p-2.5 border border-emerald-200">
                     <div className="text-[11px] font-semibold text-emerald-700">
-                      Importe total ({editingItem.total_pieces} pzas)
+                      Importe ({editingItem.total_pieces} pzas)
                     </div>
                     <div className="text-sm font-extrabold text-emerald-800">
                       {formatCurrency(editingItem.total_with_tax)}
@@ -1878,6 +2285,163 @@ export default function PurchasesPage() {
                       }) · ${formatCurrency(totals.total)}`}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: PRECARGAR PEDIDO EN COMPRA (CON VER Y OPCIÓN DE PRECARGAR) */}
+      {showLoadOrderModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="font-extrabold text-slate-900">
+                Pedidos disponibles para precargar a Compra
+              </h3>
+              <button
+                onClick={() => {
+                  setShowLoadOrderModal(false);
+                  setPreviewOrder(null);
+                }}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {previewOrder ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between bg-slate-50 p-3 rounded-xl">
+                  <div>
+                    <div className="font-extrabold text-slate-900">{previewOrder.folio}</div>
+                    <div className="text-xs text-slate-500">
+                      Proveedor: {previewOrder.supplier_name} · Fecha: {previewOrder.purchase_date}
+                    </div>
+                    {previewOrder.notes && (
+                      <div className="text-xs text-amber-800 mt-1">Nota: {previewOrder.notes}</div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOrder(null)}
+                    className="text-xs font-bold text-slate-600 hover:underline"
+                  >
+                    ← Volver a lista
+                  </button>
+                </div>
+
+                <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 border rounded-xl">
+                  {(previewOrder.items || []).map((it: any) => (
+                    <div key={it.id} className="p-2.5 flex justify-between text-xs">
+                      <div>
+                        <div className="font-bold text-slate-800">{it.products?.name}</div>
+                        <div className="text-slate-500">
+                          {it.quantity} {it.unit_type === 'box' ? 'caja(s)' : 'pza(s)'} (
+                          {it.total_pieces} pzas)
+                        </div>
+                      </div>
+                      <div className="font-bold text-slate-900">{formatCurrency(it.total)}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => handlePreloadOrderToPurchase(previewOrder)}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold"
+                  >
+                    Precargar en Nueva Compra
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 border rounded-xl">
+                {availableOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="p-3 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50"
+                  >
+                    <div>
+                      <div className="font-mono font-bold text-sm text-slate-900">
+                        {ord.folio}{' '}
+                        <span className="font-sans text-xs font-semibold text-slate-500">
+                          · {ord.supplier_name}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        Fecha: {ord.purchase_date} · Total estimado: {formatCurrency(ord.total)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const items = await loadOrderItems(ord.id);
+                          setPreviewOrder({ ...ord, items });
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-bold text-slate-700 inline-flex items-center gap-1"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Ver
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handlePreloadOrderToPurchase(ord)}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5" />
+                        Precargar
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                {availableOrders.length === 0 && (
+                  <div className="p-8 text-center text-sm text-slate-400">
+                    No hay pedidos pendientes por surtir.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: FINALIZAR REVISIÓN DE PEDIDO (OPCIONES PARA AÑADIR A COMPRA O GUARDAR NOTAS) */}
+      {showFinishReviewModal && receivingOrder && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-slate-900">Finalizar revisión de pedido</h3>
+              <button
+                onClick={() => setShowFinishReviewModal(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600">
+              Se guardarán las notas de lo que no traía el proveedor en el folio{' '}
+              <strong>{receivingOrder.folio}</strong>. ¿Cómo deseas continuar?
+            </p>
+            <div className="space-y-2.5 pt-1">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleFinalizeOrderReview('move_to_purchase')}
+                className="w-full py-3 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold"
+              >
+                Añadir artículos recibidos a Nueva Compra (validar existencias)
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleFinalizeOrderReview('save_notes_only')}
+                className="w-full py-2.5 px-4 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-bold"
+              >
+                Solo guardar revisión y notas en el pedido
+              </button>
             </div>
           </div>
         </div>
@@ -2150,6 +2714,11 @@ export default function PurchasesPage() {
               <div>
                 Fecha: <strong>{selectedHistoryPurchase.purchase_date}</strong>
               </div>
+              {selectedHistoryPurchase.notes && (
+                <div className="text-amber-800 bg-amber-50 p-2 rounded-lg border border-amber-200">
+                  Nota: <strong>{selectedHistoryPurchase.notes}</strong>
+                </div>
+              )}
             </div>
 
             <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 border rounded-xl">
