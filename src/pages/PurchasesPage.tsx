@@ -637,16 +637,20 @@ export default function PurchasesPage() {
           ? currentSupEntry.unit_cost
           : Number(product.cost_price) || 0;
 
-      // Solo sugerir "Llega más barato" si hay OTRO proveedor distinto al actual
-      // y su último precio vigente es menor al costo actual del producto
-      const baseComparisonCost = Number(product.cost_price) || lastSupplierCost;
+      // Solo sugerir "OTRO PROVEEDOR MÁS BARATO" cuando exista un proveedor
+      // REALMENTE DISTINTO (supplier_id !== supplierId) y su último precio registrado
+      // sea menor que el costo vigente actual del producto. Nunca usa precios pasados
+      // del mismo proveedor ni crea sugerencias falsas si no hay otro proveedor.
+      const currentCost = Number(product.cost_price) || 0;
       const otherSuppliersCheaper = supplierEntries
         .filter(
           (e) =>
+            Boolean(supplierId) &&
             e.supplier_id !== supplierId &&
             e.supplier_id !== 'unknown' &&
             e.unit_cost > 0 &&
-            e.unit_cost < baseComparisonCost - 0.009
+            currentCost > 0 &&
+            e.unit_cost < currentCost - 0.009
         )
         .sort((a, b) => a.unit_cost - b.unit_cost);
 
@@ -1995,11 +1999,13 @@ export default function PurchasesPage() {
                       </div>
                     )}
 
-                    {editingItem.cheaper_supplier_id &&
+                    {Boolean(supplierId) &&
+                      Boolean(editingItem.cheaper_supplier_id) &&
                       editingItem.cheaper_supplier_id !== supplierId &&
-                      editingItem.cheaper_supplier_name &&
+                      Boolean(editingItem.cheaper_supplier_name) &&
                       typeof editingItem.cheaper_supplier_cost === 'number' &&
-                      editingItem.cheaper_supplier_cost < editingItem.unit_cost - 0.009 && (
+                      editingItem.cheaper_supplier_cost <
+                        (editingItem.previous_cost || editingItem.unit_cost) - 0.009 && (
                         <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between">
                           <div>
                             <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
