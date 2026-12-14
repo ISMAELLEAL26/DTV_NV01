@@ -33,6 +33,7 @@ interface ReportSale extends SaleDetail {
 interface ReportLine {
   sale_id: string;
   product_name: string;
+  product_code?: string | null;
   quantity: number;
   unit_price: number;
   line_total: number;
@@ -118,6 +119,12 @@ export default function ReportsPage() {
   const [returnSelection, setReturnSelection] = useState<ReturnSelection>({});
   const [returnReason, setReturnReason] = useState('');
   const [returnLoading, setReturnLoading] = useState(false);
+  const [selectedBreakdown, setSelectedBreakdown] = useState<{
+    kind: 'department' | 'category';
+    name: string;
+    total: number;
+    profit: number;
+  } | null>(null);
 
   const load = useCallback(async () => {
     if (!currentBranch) return;
@@ -138,11 +145,11 @@ export default function ReportsPage() {
       const [{ data: profiles }, { data: registers }, { data: lines }] = await Promise.all([
         userIds.length ? supabase.from('profiles').select('id, full_name, avatar_url').in('id', userIds) : Promise.resolve({ data: [] }),
         registerIds.length ? supabase.from('cash_registers').select('id, folio, cash_box:cash_boxes(name)').in('id', registerIds) : Promise.resolve({ data: [] }),
-        saleIds.length ? supabase.from('sale_items').select('sale_id, product_name, quantity, unit_price, line_total, product:products(cost_price, tax_rate, ieps_rate, department, category:categories(name))').in('sale_id', saleIds) : Promise.resolve({ data: [] }),
+        saleIds.length ? supabase.from('sale_items').select('sale_id, product_name, quantity, unit_price, line_total, product:products(sku, barcode, cost_price, tax_rate, ieps_rate, department, category:categories(name))').in('sale_id', saleIds) : Promise.resolve({ data: [] }),
       ]);
       const profileMap = new Map((profiles ?? []).map((item: { id: string; full_name: string; avatar_url: string | null }) => [item.id, item]));
       const registerMap = new Map((registers ?? []).map((item: { id: string; folio: string | null; cash_box?: Array<{ name: string }> }) => [item.id, item.cash_box?.[0]?.name ?? item.folio ?? 'Caja']));
-      const reportLines = (lines ?? []) as unknown as Array<ReportLine & { product?: { cost_price: number; tax_rate: number; ieps_rate: number; department?: string | null } | null }>; 
+      const reportLines = (lines ?? []) as unknown as Array<ReportLine & { product?: { sku?: string | null; barcode?: string | null; cost_price: number; tax_rate: number; ieps_rate: number; department?: string | null } | null }>; 
       const costBySale = new Map<string, number>();
       reportLines.forEach((line) => costBySale.set(line.sale_id, (costBySale.get(line.sale_id) ?? 0) + Number(line.quantity) * Number(line.product?.cost_price ?? 0)));
       saleRows.forEach((sale) => {
@@ -150,7 +157,7 @@ export default function ReportsPage() {
           costBySale.set(sale.id, Math.max(0, Number(sale.total) - Number(sale.payment_details.margin_value ?? 0)));
         }
       });
-      setReportLines(reportLines.map((line) => ({ ...line, cost_price: Number(line.product?.cost_price ?? 0), tax_rate: Number(line.product?.tax_rate ?? 0), ieps_rate: Number(line.product?.ieps_rate ?? 0), department: line.product?.department ?? null, categoryName: (line.product as { category?: Array<{ name: string }> | { name: string } | null } | null)?.category ? (Array.isArray((line.product as { category?: Array<{ name: string }> | { name: string } | null }).category) ? (line.product as { category?: Array<{ name: string }> }).category?.[0]?.name : (line.product as { category?: { name: string } }).category?.name) ?? null : null })));
+      setReportLines(reportLines.map((line) => ({ ...line, product_code: line.product?.sku || line.product?.barcode || null, cost_price: Number(line.product?.cost_price ?? 0), tax_rate: Number(line.product?.tax_rate ?? 0), ieps_rate: Number(line.product?.ieps_rate ?? 0), department: line.product?.department ?? null, categoryName: (line.product as { category?: Array<{ name: string }> | { name: string } | null } | null)?.category ? (Array.isArray((line.product as { category?: Array<{ name: string }> | { name: string } | null }).category) ? (line.product as { category?: Array<{ name: string }> }).category?.[0]?.name : (line.product as { category?: { name: string } }).category?.name) ?? null : null })));
       setSales(saleRows.map((sale) => ({ ...sale, seller: (sale.user_id ? profileMap.get(sale.user_id) ?? null : null) as Profile | null, cashRegisterName: sale.cash_register_id ? registerMap.get(sale.cash_register_id) ?? 'Caja' : 'Caja', costTotal: costBySale.get(sale.id) ?? 0 })));
     }
     setLoading(false);
@@ -236,6 +243,60 @@ export default function ReportsPage() {
     }, new Map());
   const topProductRows = [...topProducts.values()].sort((a, b) => b.quantity - a.quantity).slice(0, 20);
   const topProductMaxQty = topProductRows.length > 0 ? topProductRows[0].quantity : 0;
+
+  const breakdownProducts = useMemo(() => {
+    if (!selectedBreakdown) return [];
+    const grouped = new Map<string, {
+      name: string;
+      code: string | null;
+      quantity: number;
+      totalSale: number;
+      totalCost: number;
+      profit: number;
+      unitCost: number;
+    }>();
+
+    for (const line of reportLines) {
+      if (!activeSaleIds.has(line.sale_id) || rechargeSaleIds.has(line.sale_id)) continue;
+      const groupVal = selectedBreakdown.kind === 'department'
+        ? (line.department || 'Sin departamento')
+        : (line.categoryName || 'Sin categoría');
+      if (groupVal !== selectedBreakdown.name) continue;
+
+      const qty = Number(line.quantity) || 0;
+      const saleAmt = Number(line.line_total) || 0;
+      const unitCost = Number(line.cost_price) || 0;
+      const costAmt = qty * unitCost;
+      const taxAmt = lineTax(line) + lineIeps(line);
+      const lineProfit = saleAmt - costAmt - taxAmt;
+
+      const existing = grouped.get(line.product_name);
+      if (existing) {
+        existing.quantity += qty;
+        existing.totalSale += saleAmt;
+        existing.totalCost += costAmt;
+        existing.profit += lineProfit;
+        if (unitCost > 0) existing.unitCost = unitCost;
+      } else {
+        grouped.set(line.product_name, {
+          name: line.product_name,
+          code: line.product_code ?? null,
+          quantity: qty,
+          totalSale: saleAmt,
+          totalCost: costAmt,
+          profit: lineProfit,
+          unitCost,
+        });
+      }
+    }
+
+    return [...grouped.values()].sort((a, b) => {
+      if (a.profit < 0 && b.profit >= 0) return -1;
+      if (a.profit >= 0 && b.profit < 0) return 1;
+      if (a.profit < 0 && b.profit < 0) return a.profit - b.profit;
+      return b.totalSale - a.totalSale;
+    });
+  }, [selectedBreakdown, reportLines, activeSaleIds, rechargeSaleIds]);
 
   const viewSale = async (saleId: string) => {
     setDetailOpen(true);
@@ -451,7 +512,8 @@ export default function ReportsPage() {
             const pct = departmentGrandTotal > 0 ? (amount / departmentGrandTotal) * 100 : 0;
             const marginPct = amount > 0 ? (profit / amount) * 100 : 0;
             const barWidth = departmentMax > 0 ? (amount / departmentMax) * 100 : 0;
-            return <div key={dept} className="group"><div className="mb-1 flex items-center justify-between text-sm"><span className="font-medium text-slate-700">{dept}</span><div className="flex items-center gap-3"><span className={`text-xs font-medium ${marginPct >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>{marginPct.toFixed(1)}% margen</span><span className="text-xs text-slate-400">{pct.toFixed(1)}%</span><strong className="text-slate-800">{formatCurrency(amount)}</strong></div></div><div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-emerald-500 transition-all duration-300 group-hover:bg-emerald-600" style={{ width: `${barWidth}%` }} /></div><div className="mt-0.5 text-right text-xs text-slate-400">Ganancia: {formatCurrency(profit)}</div></div>;
+            const isNeg = profit < -0.001 || marginPct < 0;
+            return <button type="button" key={dept} onClick={() => setSelectedBreakdown({ kind: 'department', name: dept, total: amount, profit })} className={`group block w-full rounded-lg p-1.5 text-left transition ${isNeg ? 'border border-red-200 bg-red-50/60 hover:bg-red-50' : 'hover:bg-slate-50'}`}><div className="mb-1 flex items-center justify-between text-sm"><span className="font-medium text-slate-800 underline decoration-dotted underline-offset-2">{dept}</span><div className="flex items-center gap-3"><span className={`text-xs font-bold ${isNeg ? 'text-red-600' : 'text-emerald-600'}`}>{marginPct.toFixed(1)}% margen</span><span className="text-xs text-slate-400">{pct.toFixed(1)}%</span><strong className="text-slate-800">{formatCurrency(amount)}</strong></div></div><div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full transition-all duration-300 ${isNeg ? 'bg-red-500 group-hover:bg-red-600' : 'bg-emerald-500 group-hover:bg-emerald-600'}`} style={{ width: `${barWidth}%` }} /></div><div className={`mt-0.5 flex items-center justify-between text-xs ${isNeg ? 'font-semibold text-red-600' : 'text-slate-400'}`}><span>Ver productos vendidos →</span><span>Ganancia: {formatCurrency(profit)}</span></div></button>;
           })}</div>}
         </Card>
         <Card className="p-4">
@@ -460,7 +522,8 @@ export default function ReportsPage() {
             const pct = categoryGrandTotal > 0 ? (amount / categoryGrandTotal) * 100 : 0;
             const marginPct = amount > 0 ? (profit / amount) * 100 : 0;
             const barWidth = categoryMax > 0 ? (amount / categoryMax) * 100 : 0;
-            return <div key={cat} className="group"><div className="mb-1 flex items-center justify-between text-sm"><span className="font-medium text-slate-700">{cat}</span><div className="flex items-center gap-3"><span className={`text-xs font-medium ${marginPct >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>{marginPct.toFixed(1)}% margen</span><span className="text-xs text-slate-400">{pct.toFixed(1)}%</span><strong className="text-slate-800">{formatCurrency(amount)}</strong></div></div><div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-blue-500 transition-all duration-300 group-hover:bg-blue-600" style={{ width: `${barWidth}%` }} /></div><div className="mt-0.5 text-right text-xs text-slate-400">Ganancia: {formatCurrency(profit)}</div></div>;
+            const isNeg = profit < -0.001 || marginPct < 0;
+            return <button type="button" key={cat} onClick={() => setSelectedBreakdown({ kind: 'category', name: cat, total: amount, profit })} className={`group block w-full rounded-lg p-1.5 text-left transition ${isNeg ? 'border border-red-200 bg-red-50/60 hover:bg-red-50' : 'hover:bg-slate-50'}`}><div className="mb-1 flex items-center justify-between text-sm"><span className="font-medium text-slate-800 underline decoration-dotted underline-offset-2">{cat}</span><div className="flex items-center gap-3"><span className={`text-xs font-bold ${isNeg ? 'text-red-600' : 'text-emerald-600'}`}>{marginPct.toFixed(1)}% margen</span><span className="text-xs text-slate-400">{pct.toFixed(1)}%</span><strong className="text-slate-800">{formatCurrency(amount)}</strong></div></div><div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full transition-all duration-300 ${isNeg ? 'bg-red-500 group-hover:bg-red-600' : 'bg-blue-500 group-hover:bg-blue-600'}`} style={{ width: `${barWidth}%` }} /></div><div className={`mt-0.5 flex items-center justify-between text-xs ${isNeg ? 'font-semibold text-red-600' : 'text-slate-400'}`}><span>Ver productos vendidos →</span><span>Ganancia: {formatCurrency(profit)}</span></div></button>;
           })}</div>}
         </Card>
       </div>
@@ -504,6 +567,87 @@ export default function ReportsPage() {
           {actionError && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{actionError}</div>}
           <div className="flex justify-end gap-2"><Button variant="secondary" onClick={() => setReturnOpen(false)}>Cerrar</Button><Button onClick={() => void confirmReturn()} disabled={returnLoading}>{returnLoading ? <Spinner size={16} /> : <RotateCcw size={16} />} Confirmar devolución</Button></div>
         </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(selectedBreakdown)}
+        onClose={() => setSelectedBreakdown(null)}
+        title={selectedBreakdown ? `Productos vendidos · ${selectedBreakdown.name}` : 'Productos vendidos'}
+        size="xl"
+      >
+        {selectedBreakdown && (
+          <div className="space-y-4 text-sm">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <span className="text-xs text-slate-500">Venta del {selectedBreakdown.kind === 'department' ? 'departamento' : 'categoría'}</span>
+                <div className="mt-1 text-base font-extrabold text-slate-900">{formatCurrency(selectedBreakdown.total)}</div>
+              </div>
+              <div className={`rounded-xl border p-3 ${selectedBreakdown.profit < 0 ? 'border-red-200 bg-red-50' : 'border-emerald-200 bg-emerald-50'}`}>
+                <span className={`text-xs font-semibold ${selectedBreakdown.profit < 0 ? 'text-red-700' : 'text-emerald-700'}`}>Ganancia</span>
+                <div className={`mt-1 text-base font-extrabold ${selectedBreakdown.profit < 0 ? 'text-red-700' : 'text-emerald-800'}`}>
+                  {formatCurrency(selectedBreakdown.profit)}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <span className="text-xs text-slate-500">Margen general</span>
+                <div className={`mt-1 text-base font-extrabold ${selectedBreakdown.profit < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                  {selectedBreakdown.total > 0 ? `${((selectedBreakdown.profit / selectedBreakdown.total) * 100).toFixed(1)}%` : '0.0%'}
+                </div>
+              </div>
+            </div>
+
+            {breakdownProducts.length === 0 ? (
+              <p className="py-6 text-center text-slate-500">No hay productos vendidos en este grupo durante el periodo seleccionado.</p>
+            ) : (
+              <div className="max-h-[60vh] overflow-x-auto overflow-y-auto rounded-xl border border-slate-200">
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead className="sticky top-0 bg-slate-100 text-xs uppercase text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2.5">Producto</th>
+                      <th className="px-3 py-2.5 text-right">Cant.</th>
+                      <th className="px-3 py-2.5 text-right">P. Venta prom.</th>
+                      <th className="px-3 py-2.5 text-right">Costo unit.</th>
+                      <th className="px-3 py-2.5 text-right">Venta total</th>
+                      <th className="px-3 py-2.5 text-right">Costo total</th>
+                      <th className="px-3 py-2.5 text-right">Ganancia</th>
+                      <th className="px-3 py-2.5 text-right">Margen</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {breakdownProducts.map((item) => {
+                      const avgPrice = item.quantity > 0 ? item.totalSale / item.quantity : 0;
+                      const prodMargin = item.totalSale > 0 ? (item.profit / item.totalSale) * 100 : 0;
+                      const isBad = item.profit < -0.001 || prodMargin < 0;
+                      return (
+                        <tr key={item.name} className={isBad ? 'bg-red-50/80 text-red-900' : 'hover:bg-slate-50'}>
+                          <td className="px-3 py-2.5">
+                            <div className="font-bold text-slate-900">{item.name}</div>
+                            {item.code && <div className="font-mono text-[11px] text-slate-500">{item.code}</div>}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-semibold">{item.quantity}</td>
+                          <td className="px-3 py-2.5 text-right">{formatCurrency(avgPrice)}</td>
+                          <td className="px-3 py-2.5 text-right">{formatCurrency(item.unitCost)}</td>
+                          <td className="px-3 py-2.5 text-right font-semibold">{formatCurrency(item.totalSale)}</td>
+                          <td className="px-3 py-2.5 text-right">{formatCurrency(item.totalCost)}</td>
+                          <td className={`px-3 py-2.5 text-right font-extrabold ${isBad ? 'text-red-600' : 'text-emerald-700'}`}>
+                            {formatCurrency(item.profit)}
+                          </td>
+                          <td className={`px-3 py-2.5 text-right font-extrabold ${isBad ? 'text-red-600' : 'text-emerald-700'}`}>
+                            {prodMargin.toFixed(1)}%
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="flex justify-end pt-1">
+              <Button variant="secondary" onClick={() => setSelectedBreakdown(null)}>Cerrar</Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );
