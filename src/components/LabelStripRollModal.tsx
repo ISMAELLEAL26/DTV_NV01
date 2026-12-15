@@ -257,10 +257,10 @@ export default function LabelStripRollModal({
 
   const renderSingleLabelHtml = (item: ExpandedLabel | null, qrSrc: string) => {
     if (!item) {
-      return `<div class="roll-cell roll-cell-empty" style="width:${dims.lw}mm;min-height:${dims.lh}mm;"></div>`;
+      return `<div class="roll-cell roll-cell-empty" style="width:${dims.lw}mm;height:${dims.lh}mm;"></div>`;
     }
     return `
-      <div class="roll-cell" style="width:${dims.lw}mm;min-height:${dims.lh}mm;">
+      <div class="roll-cell" style="width:${dims.lw}mm;height:${dims.lh}mm;">
         <div class="roll-product">${escapeRollHtml(item.displayProductName)}</div>
         <div class="roll-top-row">
           ${qrSrc ? `<img src="${qrSrc}" alt="${escapeRollHtml(item.code)}" class="roll-qr" />` : `<div class="roll-qr-empty"></div>`}
@@ -314,28 +314,21 @@ export default function LabelStripRollModal({
         @page { size: ${dims.rw}mm auto; margin: 0mm; }
         * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         html, body {
-          width: 100%;
-          max-width: ${dims.rw}mm;
+          width: ${dims.rw}mm;
           margin: 0;
           padding: 0;
           background: #fff;
           color: #000;
           font-family: Arial, Helvetica, sans-serif;
         }
-        body { padding: 0.5mm 0.8mm 0.5mm 0.8mm; }
+        body { padding: 0.5mm; }
         .strip-wrap {
           width: 100%;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
+          display: block;
         }
         .strip-row-slot {
           width: 100%;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          page-break-inside: avoid;
-          break-inside: avoid;
+          display: block;
         }
         .strip-pair {
           width: 100%;
@@ -483,7 +476,7 @@ export default function LabelStripRollModal({
         <div
           style={{
             width: `${Math.min(145, dims.lw * 4.2)}px`,
-            minHeight: `${Math.min(115, dims.lh * 3.2)}px`,
+            height: `${Math.min(105, dims.lh * 3.0)}px`,
           }}
           className="invisible rounded border border-dashed border-slate-200 px-1.5 py-1"
         />
@@ -493,7 +486,7 @@ export default function LabelStripRollModal({
       <div
         style={{
           width: `${Math.min(145, dims.lw * 4.2)}px`,
-          minHeight: `${Math.min(115, dims.lh * 3.2)}px`,
+          height: `${Math.min(105, dims.lh * 3.0)}px`,
         }}
         className="flex flex-col justify-between rounded border border-slate-300 bg-white px-1.5 py-1 text-center text-black"
       >
