@@ -27,6 +27,35 @@ const PAYMENT_LABELS: Record<string, string> = {
   monedero_electronico: 'Monedero electrónico',
 };
 
+
+interface ParsedPartialMovement {
+  id: string;
+  folio: string;
+  department: string;
+  suggested: number;
+  withdrawn: number;
+  reason: string;
+  createdAt: string;
+}
+
+function extractPartialMovements(list: CashMovement[]): ParsedPartialMovement[] {
+  const result: ParsedPartialMovement[] = [];
+  for (const m of list) {
+    if (!m.reason || !m.reason.startsWith('RETIRO_PARCIAL|')) continue;
+    const parts = m.reason.split('|');
+    result.push({
+      id: m.id,
+      folio: parts[1] ?? '—',
+      department: parts[2] ?? 'Departamento',
+      suggested: parseFloat(parts[3] ?? '0') || 0,
+      withdrawn: Number(m.amount || 0),
+      reason: parts.slice(4).join('|') || '—',
+      createdAt: m.created_at,
+    });
+  }
+  return result;
+}
+
 interface MovementForm { type: string; amount: string; reason: string; }
 
 function DenominationSection({
@@ -469,6 +498,45 @@ export default function CashPage() {
             }}><Square size={16} /> Cerrar caja</Button>
           </div>
 
+          {extractPartialMovements(movements).length > 0 && (
+            <Card className="mb-4 overflow-hidden">
+              <div className="border-b border-slate-100 bg-blue-50/60 px-4 py-3 text-sm font-bold text-slate-800">
+                Retiros parciales por departamento (Folio QR)
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 text-left text-xs font-semibold uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-2.5">Folio QR</th>
+                      <th className="px-4 py-2.5">Departamento</th>
+                      <th className="px-4 py-2.5 text-right">Sugerido</th>
+                      <th className="px-4 py-2.5 text-right">Retirado</th>
+                      <th className="px-4 py-2.5 text-right">Diferencia</th>
+                      <th className="px-4 py-2.5">Justificación</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {extractPartialMovements(movements).map((p) => {
+                      const diff = p.withdrawn - p.suggested;
+                      return (
+                        <tr key={p.id}>
+                          <td className="px-4 py-2.5 font-mono text-xs font-bold text-emerald-700">{p.folio}</td>
+                          <td className="px-4 py-2.5 font-semibold text-slate-800">{p.department}</td>
+                          <td className="px-4 py-2.5 text-right text-slate-600">{formatCurrency(p.suggested)}</td>
+                          <td className="px-4 py-2.5 text-right font-bold text-slate-900">{formatCurrency(p.withdrawn)}</td>
+                          <td className={`px-4 py-2.5 text-right font-semibold ${Math.abs(diff) < 0.01 ? 'text-slate-500' : diff > 0 ? 'text-emerald-600' : 'text-red-600'}`}>
+                            {diff > 0 ? '+' : ''}{formatCurrency(diff)}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs text-slate-600">{p.reason}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
+
           <Card className="mb-4">
             <div className="border-b border-slate-100 px-4 py-3 text-sm font-semibold text-slate-700">Movimientos de caja</div>
             {movements.length === 0 ? (
@@ -738,11 +806,38 @@ export default function CashPage() {
               </div>
             )}
 
-            {detailData.movements.length > 0 && (
+            {extractPartialMovements(detailData.movements).length > 0 && (
+              <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-3">
+                <div className="mb-2 text-sm font-bold text-slate-800">Retiros parciales del arqueo</div>
+                <div className="space-y-2">
+                  {extractPartialMovements(detailData.movements).map((p) => {
+                    const diff = p.withdrawn - p.suggested;
+                    return (
+                      <div key={p.id} className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-slate-800">{p.department}</span>
+                          <span className="font-mono font-bold text-emerald-700">{p.folio}</span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap justify-between gap-2 text-slate-600">
+                          <span>Sugerido: <b>{formatCurrency(p.suggested)}</b></span>
+                          <span>Retirado: <b>{formatCurrency(p.withdrawn)}</b></span>
+                          <span className={Math.abs(diff) < 0.01 ? 'text-slate-500' : diff > 0 ? 'text-emerald-600 font-semibold' : 'text-red-600 font-semibold'}>
+                            Dif: {diff > 0 ? '+' : ''}{formatCurrency(diff)}
+                          </span>
+                        </div>
+                        <div className="mt-1 text-slate-500">Motivo: {p.reason}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {detailData.movements.filter((m) => !m.reason?.startsWith('RETIRO_PARCIAL|')).length > 0 && (
               <div className="rounded-lg border border-slate-200 p-3">
-                <div className="mb-2 text-sm font-semibold text-slate-700">Movimientos</div>
+                <div className="mb-2 text-sm font-semibold text-slate-700">Otros movimientos</div>
                 <div className="space-y-1.5">
-                  {detailData.movements.map((m) => (
+                  {detailData.movements.filter((m) => !m.reason?.startsWith('RETIRO_PARCIAL|')).map((m) => (
                     <div key={m.id} className="flex justify-between text-sm">
                       <span className="text-slate-600">{m.type === 'ingreso' ? 'Ingreso' : 'Egreso'} · {m.reason ?? '—'}</span>
                       <span className={m.type === 'ingreso' ? 'text-emerald-600' : 'text-red-600'}>{m.type === 'ingreso' ? '+' : '-'}{formatCurrency(m.amount)}</span>
