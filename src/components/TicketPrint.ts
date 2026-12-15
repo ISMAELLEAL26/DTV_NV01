@@ -249,6 +249,9 @@ function buildTicketDocument(data: TicketData): string {
     .qr-block { margin: 1.8mm auto 0.5mm; text-align: center; page-break-inside: avoid; }
     .qr-code { display: block; width: 22mm; height: 22mm; max-width: 100%; margin: 0 auto; }
     .qr-folio-label { margin-top: 0.4mm; font: bold 6.5px 'Courier New', monospace; color: #000; text-align: center; word-break: break-all; }
+    .qr-block { margin: 1.8mm auto 0.5mm; text-align: center; page-break-inside: avoid; }
+    .qr-code { display: block; width: 22mm; height: 22mm; max-width: 100%; margin: 0 auto; }
+    .qr-folio-label { margin-top: 0.4mm; font: bold 6.5px 'Courier New', monospace; color: #000; text-align: center; word-break: break-all; }
     .thanks-footer { margin-top: 2.2mm; margin-bottom: 1mm; font-size: 9.5px; font-weight: 800; text-align: center; text-transform: uppercase; letter-spacing: 0.2px; }
     .thanks-space-line { font-size: 9.5px; line-height: 1.4; }
     .thanks-dot-line { font-size: 9.5px; font-weight: 700; text-align: center; line-height: 1.3; margin-bottom: 0.8mm; }
@@ -452,6 +455,7 @@ export interface CashTicketData {
   storeName: string;
   title: string;
   folio: string;
+  qrFolio?: string;
   cashierName: string;
   createdAt: string;
   currencySymbol: string;
@@ -482,10 +486,11 @@ function buildCashTicketDocument(data: CashTicketData): string {
     data.resultLabel && data.resultValue
       ? `<div class="sep-line">${SEP_LINE}</div><div class="row total-main"><span>${escapeHtml(data.resultLabel)}</span><span>${escapeHtml(data.resultValue)}</span></div>`
       : '';
+  const qrHtml = data.qrFolio ? folioQrSvg(data.qrFolio) : '';
   const signatureHtml = data.signatureLine
     ? `<div class="sep-line">${SEP_LINE}</div><div style="margin-top:6mm;text-align:center;"><div style="border-top:1px solid #000;width:70%;margin:0 auto;"></div><div class="small" style="margin-top:1mm;">Firma del cajero</div></div>`
     : '';
-  const body = `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}</div></header><div class="sep-line">${SEP_LINE}</div><div class="center small">${escapeHtml(data.title)}</div><div class="sep-line">${SEP_LINE}</div>${rowsHtml}${sectionsHtml}${resultHtml}${signatureHtml}<div class="thanks-footer">GRACIAS POR SU PREFERENCIA</div><div class="ticket-cut-space"></div>`;
+  const body = `<header>${logoHtml}<div class="store-title">${escapeHtml(data.storeName)}</div><div class="store-sub">${addressHtml}</div></header><div class="sep-line">${SEP_LINE}</div><div class="center small">${escapeHtml(data.title)}</div><div class="sep-line">${SEP_LINE}</div>${rowsHtml}${sectionsHtml}${resultHtml}${qrHtml}${signatureHtml}<div class="thanks-footer">GRACIAS POR SU PREFERENCIA</div><div class="ticket-cut-space"></div>`;
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(data.title)} ${escapeHtml(data.folio)}</title><style>
     @page { size: ${width} auto; margin: 0mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; page-break-inside: avoid; }
