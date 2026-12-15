@@ -903,6 +903,189 @@ export default function POSSubMenu({ onTurnChange }: Props) {
 
 
         {/* Retiros parciales por departamento */}
+        <Modal
+          open={partialOpen}
+          onClose={() => { setPartialOpen(false); setPartialFromArqueo(false); }}
+          title="Retiros parciales por departamento"
+          size="xl"
+        >
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+              <div>
+                <span className="font-bold text-slate-800">Turno:</span> {activeRegister?.folio ?? '—'} ·{' '}
+                <span className="font-bold text-slate-800">Sucursal:</span> {currentBranch?.name ?? '—'} ({resolveBranchCode(currentBranch?.name)})
+              </div>
+              <div>
+                Cada retiro genera un folio único <span className="font-mono font-bold text-slate-800">RP{resolveBranchCode(currentBranch?.name)}...</span> con código QR.
+              </div>
+            </div>
+
+            {partialLoading ? (
+              <div className="flex items-center justify-center gap-2 py-8 text-sm text-slate-500">
+                <Loader2 size={18} className="animate-spin text-emerald-600" /> Calculando ventas por departamento...
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {PARTIAL_DEPARTMENTS.map((dept) => {
+                  const record = persistedPartials[dept];
+                  const isDone = Boolean(record);
+                  const suggested = record ? record.suggestedAmount : (partialSuggested[dept] ?? 0);
+                  const rawInput = partialInputs[dept] ?? '';
+                  const numericInput = rawInput === '' ? NaN : Number(rawInput);
+                  const diffVal = Number.isFinite(numericInput) ? numericInput - suggested : 0;
+                  const needsJustification = !isDone && Number.isFinite(numericInput) && (Math.abs(diffVal) > 0.009 || numericInput === 0);
+
+                  return (
+                    <div
+                      key={dept}
+                      className={`rounded-xl border p-3.5 transition ${
+                        isDone
+                          ? 'border-emerald-200 bg-emerald-50/40'
+                          : needsJustification
+                            ? 'border-amber-300 bg-amber-50/40'
+                            : 'border-slate-200 bg-white'
+                      }`}
+                    >
+                      <div className="grid grid-cols-1 items-center gap-3 lg:grid-cols-[1.45fr_1fr_1.05fr_0.85fr_0.75fr]">
+                        {/* 1. Departamento */}
+                        <div>
+                          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Departamento</div>
+                          <div className="text-sm font-extrabold text-slate-900">{dept}</div>
+                          {isDone && record && (
+                            <div className="mt-0.5 font-mono text-[11px] font-bold text-emerald-700">
+                              Folio QR: {record.folio}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 2. Sugerido a retirar */}
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-center">
+                          <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Sugerido a retirar</div>
+                          <div className="mt-0.5 text-base font-extrabold text-slate-900">
+                            {formatCurrency(suggested, currencySymbol)}
+                          </div>
+                        </div>
+
+                        {/* 3. Retiro (Ingresa monto) */}
+                        <div className="rounded-lg border border-slate-200 bg-white px-3 py-1.5">
+                          <div className="text-center text-[10px] font-bold uppercase tracking-wide text-slate-500">Retiro</div>
+                          {isDone && record ? (
+                            <div className="mt-0.5 text-center text-base font-extrabold text-emerald-700">
+                              {formatCurrency(record.withdrawnAmount, currencySymbol)}
+                            </div>
+                          ) : (
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={rawInput}
+                              onChange={(e) => setPartialInputs((prev) => ({ ...prev, [dept]: e.target.value }))}
+                              placeholder="Ingresa monto"
+                              className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-center text-sm font-bold text-slate-900 focus:border-blue-500 focus:outline-none"
+                            />
+                          )}
+                        </div>
+
+                        {/* 4. Botón Retirar / Imprimir */}
+                        <div className="flex justify-center">
+                          {isDone && record ? (
+                            <Button
+                              variant="secondary"
+                              className="w-full border-emerald-300 bg-emerald-600 text-white hover:bg-emerald-700"
+                              onClick={() => printPartialTicket(record)}
+                            >
+                              <Printer size={15} /> Imprimir
+                            </Button>
+                          ) : (
+                            <Button
+                              className="w-full"
+                              disabled={partialSavingDept === dept}
+                              onClick={() => void handleConfirmPartialWithdrawal(dept)}
+                            >
+                              {partialSavingDept === dept ? 'Retirando...' : 'Retirar'}
+                            </Button>
+                          )}
+                        </div>
+
+                        {/* 5. Estatus */}
+                        <div className="text-center">
+                          <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Estatus</div>
+                          {isDone ? (
+                            <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-extrabold text-emerald-800">
+                              <CheckCircle2 size={13} /> Retirado
+                            </span>
+                          ) : (
+                            <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-800">
+                              Pendiente
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Alerta y motivo obligatorio cuando difiere del sugerido o es $0.00 */}
+                      {needsJustification && (
+                        <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3">
+                          <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+                            <AlertTriangle size={15} className="shrink-0 text-amber-600" />
+                            <span>
+                              {numericInput === 0
+                                ? 'Alerta: Estás enviando el retiro en $0.00. Justifica el motivo.'
+                                : diffVal < 0
+                                  ? `Alerta: El monto es menor al sugerido por ${formatCurrency(Math.abs(diffVal), currencySymbol)}. Justifica el motivo.`
+                                  : `Alerta: El monto es mayor al sugerido por +${formatCurrency(diffVal, currencySymbol)}. Justifica el motivo.`}
+                            </span>
+                          </div>
+                          <div className="mt-2">
+                            <Input
+                              value={partialReasons[dept] ?? ''}
+                              onChange={(e) => setPartialReasons((prev) => ({ ...prev, [dept]: e.target.value }))}
+                              placeholder="Escribe el motivo obligatorio de la diferencia o envío en ceros..."
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {isDone && record && record.reason && (
+                        <div className="mt-2 border-t border-emerald-200/70 pt-1.5 text-xs text-slate-600">
+                          <span className="font-semibold text-slate-700">Observación registrada:</span> {record.reason}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {partialError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700">
+                {partialError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+              <Button
+                variant="secondary"
+                onClick={() => { setPartialOpen(false); setPartialFromArqueo(false); }}
+              >
+                Cerrar
+              </Button>
+              {partialFromArqueo && (
+                <Button
+                  variant="danger"
+                  disabled={!allPartialsCompleted}
+                  onClick={() => {
+                    setPartialOpen(false);
+                    setPartialFromArqueo(false);
+                    setCloseConfirm(true);
+                  }}
+                >
+                  {allPartialsCompleted ? 'Continuar y confirmar corte' : 'Completa los 3 retiros para confirmar corte'}
+                </Button>
+              )}
+            </div>
+          </div>
+        </Modal>
+
         {/* Close turn — step 1: breakdown */}
         <Modal open={closeOpen && !closeConfirm} onClose={() => setCloseOpen(false)} title="Corte de caja — Arqueo" size="md">
           <div className="space-y-4">
