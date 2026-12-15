@@ -331,9 +331,18 @@ export default function POSSubMenu({ onTurnChange }: Props) {
       };
       setPartialSuggested(nextSuggested);
       setPartialInputs((prev) => ({
-        'ALIMENTACION PARA EL BIENESTAR': prev['ALIMENTACION PARA EL BIENESTAR'] || nextSuggested['ALIMENTACION PARA EL BIENESTAR'].toFixed(2),
-        'LECHE PARA EL BIENESTAR': prev['LECHE PARA EL BIENESTAR'] || nextSuggested['LECHE PARA EL BIENESTAR'].toFixed(2),
-        'RECARGAS': prev['RECARGAS'] || nextSuggested['RECARGAS'].toFixed(2),
+        'ALIMENTACION PARA EL BIENESTAR':
+          nextSuggested['ALIMENTACION PARA EL BIENESTAR'] > 0.009
+            ? (prev['ALIMENTACION PARA EL BIENESTAR'] || nextSuggested['ALIMENTACION PARA EL BIENESTAR'].toFixed(2))
+            : '',
+        'LECHE PARA EL BIENESTAR':
+          nextSuggested['LECHE PARA EL BIENESTAR'] > 0.009
+            ? (prev['LECHE PARA EL BIENESTAR'] || nextSuggested['LECHE PARA EL BIENESTAR'].toFixed(2))
+            : '',
+        'RECARGAS':
+          nextSuggested['RECARGAS'] > 0.009
+            ? (prev['RECARGAS'] || nextSuggested['RECARGAS'].toFixed(2))
+            : '',
       }));
     } catch (err) {
       console.error('Error loading partial withdrawal totals:', err);
@@ -906,7 +915,7 @@ export default function POSSubMenu({ onTurnChange }: Props) {
 
 
         {/* Retiros parciales por departamento */}
-        <Modal
+                <Modal
           open={partialOpen && !closeOpen}
           onClose={() => { setPartialOpen(false); setPartialFromArqueo(false); }}
           title="Retiros parciales por departamento"
@@ -1088,7 +1097,6 @@ export default function POSSubMenu({ onTurnChange }: Props) {
             </div>
           </div>
         </Modal>
-
         {/* Close turn — step 1: breakdown */}
         <Modal open={closeOpen && !closeConfirm} onClose={() => setCloseOpen(false)} title="Corte de caja — Arqueo" size="xl">
           <div className="space-y-4">
@@ -1120,10 +1128,11 @@ export default function POSSubMenu({ onTurnChange }: Props) {
                     const record = persistedPartials[dept];
                     const isDone = Boolean(record);
                     const suggested = record ? record.suggestedAmount : (partialSuggested[dept] ?? 0);
-                    const rawInput = partialInputs[dept] ?? '';
+                    const hasNoSales = !isDone && suggested <= 0.009;
+                    const rawInput = hasNoSales ? '' : (partialInputs[dept] ?? '');
                     const numericInput = rawInput === '' ? NaN : Number(rawInput);
-                    const diffVal = Number.isFinite(numericInput) ? numericInput - suggested : 0;
-                    const needsJustification = !isDone && Number.isFinite(numericInput) && (Math.abs(diffVal) > 0.009 || numericInput === 0);
+                    const diffVal = !hasNoSales && Number.isFinite(numericInput) ? numericInput - suggested : 0;
+                    const needsJustification = !isDone && !hasNoSales && Number.isFinite(numericInput) && Math.abs(diffVal) > 0.009;
 
                     return (
                       <div
@@ -1131,9 +1140,11 @@ export default function POSSubMenu({ onTurnChange }: Props) {
                         className={`rounded-lg border p-2.5 ${
                           isDone
                             ? 'border-emerald-200 bg-emerald-50/70'
-                            : needsJustification
-                              ? 'border-amber-300 bg-amber-50'
-                              : 'border-slate-200 bg-white'
+                            : hasNoSales
+                              ? 'border-slate-200 bg-slate-50/70 opacity-85'
+                              : needsJustification
+                                ? 'border-amber-300 bg-amber-50'
+                                : 'border-slate-200 bg-white'
                         }`}
                       >
                         <div className="grid grid-cols-1 items-center gap-2.5 md:grid-cols-[1.3fr_0.95fr_1.1fr_0.75fr_0.7fr]">
@@ -1159,6 +1170,10 @@ export default function POSSubMenu({ onTurnChange }: Props) {
                               <div className="text-center text-xs font-extrabold text-emerald-700 tabular-nums whitespace-nowrap">
                                 {formatCurrency(record.withdrawnAmount, currencySymbol)}
                               </div>
+                            ) : hasNoSales ? (
+                              <div className="py-1 text-center text-xs font-bold text-slate-400">
+                                Sin venta
+                              </div>
                             ) : (
                               <input
                                 type="number"
@@ -1180,6 +1195,10 @@ export default function POSSubMenu({ onTurnChange }: Props) {
                               >
                                 <Printer size={13} /> Imprimir
                               </Button>
+                            ) : hasNoSales ? (
+                              <Button disabled variant="secondary">
+                                Sin venta
+                              </Button>
                             ) : (
                               <Button
                                 disabled={partialSavingDept === dept}
@@ -1195,6 +1214,10 @@ export default function POSSubMenu({ onTurnChange }: Props) {
                               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
                                 <CheckCircle2 size={12} /> Retirado
                               </span>
+                            ) : hasNoSales ? (
+                              <span className="inline-flex items-center rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-600">
+                                Sin venta
+                              </span>
                             ) : (
                               <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
                                 Pendiente
@@ -1206,11 +1229,9 @@ export default function POSSubMenu({ onTurnChange }: Props) {
                         {needsJustification && (
                           <div className="mt-2 rounded border border-amber-300 bg-amber-50 p-2">
                             <div className="text-[11px] font-bold text-amber-900">
-                              {numericInput === 0
-                                ? 'Alerta: Retiro en $0.00. Escribe el motivo obligatorio.'
-                                : diffVal < 0
-                                  ? `Alerta: Menor al sugerido por ${formatCurrency(Math.abs(diffVal), currencySymbol)}. Escribe el motivo.`
-                                  : `Alerta: Mayor al sugerido por +${formatCurrency(diffVal, currencySymbol)}. Escribe el motivo.`}
+                              {diffVal < 0
+                                ? `Alerta: Menor al sugerido por ${formatCurrency(Math.abs(diffVal), currencySymbol)}. Escribe el motivo.`
+                                : `Alerta: Mayor al sugerido por +${formatCurrency(diffVal, currencySymbol)}. Escribe el motivo.`}
                             </div>
                             <div className="mt-1.5">
                               <Input
@@ -1311,6 +1332,7 @@ export default function POSSubMenu({ onTurnChange }: Props) {
                 </span>
               </div>
             )}
+
             {closeError && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{closeError}</div>}
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setCloseOpen(false)}>Cancelar</Button>
