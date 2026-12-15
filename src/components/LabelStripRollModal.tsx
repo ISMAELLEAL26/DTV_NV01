@@ -33,15 +33,18 @@ function formatRollPrice(value: number): string {
   return Number.isInteger(num) ? `$${num}` : `$${num.toFixed(2)}`;
 }
 
-function getSingleColPriceFontSize(priceText: string): number {
+function getSingleColPriceFontSize(priceText: string, labelHeightMm: number): number {
+  const heightScale = Math.max(0.65, Math.min(1.25, labelHeightMm / 26));
   const len = priceText.length;
-  if (len <= 3) return 44;
-  if (len === 4) return 38;
-  if (len === 5) return 32;
-  return 26;
+  let base = 26;
+  if (len <= 3) base = 36;
+  else if (len === 4) base = 31;
+  else if (len === 5) base = 26;
+  else base = 22;
+  return Math.round(base * heightScale);
 }
 
-function abbreviateRollProductName(rawName: string, maxLen = 28): string {
+function abbreviateRollProductName(rawName: string, maxLen = 26): string {
   const normalized = (rawName ?? '')
     .trim()
     .replace(/\s+/g, ' ')
@@ -179,19 +182,22 @@ export default function LabelStripRollModal({
   onPrintedSuccess,
 }: LabelStripRollModalProps) {
   const [rollWidthMm, setRollWidthMm] = useState('58');
-  const [labelHeightMm, setLabelHeightMm] = useState('28');
-  const [rowGapMm, setRowGapMm] = useState('3');
+  const [labelWidthMm, setLabelWidthMm] = useState('46');
+  const [labelHeightMm, setLabelHeightMm] = useState('24');
+  const [rowGapMm, setRowGapMm] = useState('2');
   const [showCutLine, setShowCutLine] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const dims = useMemo(() => {
     const rw = Math.max(40, Number(rollWidthMm) || 58);
-    const lh = Math.max(15, Number(labelHeightMm) || 28);
+    const maxSafeW = Math.max(20, rw - 2);
+    const lw = Math.max(20, Math.min(maxSafeW, Number(labelWidthMm) || Math.min(46, maxSafeW)));
+    const lh = Math.max(14, Number(labelHeightMm) || 24);
     const rowGap = Math.max(0, Number(rowGapMm) || 0);
-    const usableW = Math.max(20, rw - 2.4);
-    return { rw, usableW, lh, rowGap };
-  }, [rollWidthMm, labelHeightMm, rowGapMm]);
+    const qrMm = Math.max(7, Math.min(11, lh * 0.42));
+    return { rw, lw, lh, rowGap, qrMm };
+  }, [rollWidthMm, labelWidthMm, labelHeightMm, rowGapMm]);
 
   const expandedItems = useMemo(() => {
     const out: ExpandedLabel[] = [];
@@ -205,9 +211,9 @@ export default function LabelStripRollModal({
         item.product.category?.name ??
         'GRAL';
       const deptAbbr = getDepartmentAbbr4(rawDept);
-      const displayProductName = abbreviateRollProductName(item.product.name, 28);
+      const displayProductName = abbreviateRollProductName(item.product.name, 26);
       const priceText = formatRollPrice(Number(item.product.sale_price ?? 0));
-      const priceFontPx = getSingleColPriceFontSize(priceText);
+      const priceFontPx = getSingleColPriceFontSize(priceText, dims.lh);
 
       for (let c = 0; c < copies; c++) {
         out.push({
@@ -222,24 +228,25 @@ export default function LabelStripRollModal({
     });
 
     return out;
-  }, [queue, departmentNames]);
+  }, [queue, departmentNames, dims.lh]);
 
   if (!open) return null;
 
   const resetDefaults = () => {
     setRollWidthMm('58');
-    setLabelHeightMm('28');
-    setRowGapMm('3');
+    setLabelWidthMm('46');
+    setLabelHeightMm('24');
+    setRowGapMm('2');
     setShowCutLine(false);
     setLocalError(null);
   };
 
   const renderSingleLabelHtml = (item: ExpandedLabel, qrSrc: string) => {
     return `
-      <div class="roll-cell" style="width:${dims.usableW}mm;height:${dims.lh}mm;">
+      <div class="roll-cell" style="width:${dims.lw}mm;height:${dims.lh}mm;">
         <div class="roll-product">${escapeRollHtml(item.displayProductName)}</div>
         <div class="roll-top-row">
-          ${qrSrc ? `<img src="${qrSrc}" alt="${escapeRollHtml(item.code)}" class="roll-qr" />` : `<div class="roll-qr-empty"></div>`}
+          ${qrSrc ? `<img src="${qrSrc}" alt="${escapeRollHtml(item.code)}" class="roll-qr" style="width:${dims.qrMm}mm;height:${dims.qrMm}mm;" />` : `<div class="roll-qr-empty" style="width:${dims.qrMm}mm;height:${dims.qrMm}mm;"></div>`}
           <div class="roll-price" style="font-size:${item.priceFontPx}px">${escapeRollHtml(item.priceText)}</div>
         </div>
         <div class="roll-bottom-row">
@@ -293,17 +300,19 @@ export default function LabelStripRollModal({
           color: #000;
           font-family: Arial, Helvetica, sans-serif;
         }
-        body { padding: 0.5mm 1.2mm; }
+        body { padding: 0.5mm; }
         .strip-wrap {
           width: 100%;
-          display: block;
+          display: flex;
+          flex-direction: column;
+          align-items: flex-start;
         }
         .strip-row-slot {
           width: 100%;
           display: block;
         }
         .roll-cell {
-          padding: 0.8mm 1mm 0.6mm 1mm;
+          padding: 0.7mm 0.9mm;
           text-align: center;
           display: flex;
           flex-direction: column;
@@ -311,14 +320,14 @@ export default function LabelStripRollModal({
           overflow: hidden;
         }
         .roll-product {
-          font-size: 8.5px;
+          font-size: 7.5px;
           font-weight: 900;
           text-transform: uppercase;
-          line-height: 1.1;
+          line-height: 1.05;
           white-space: nowrap;
           overflow: hidden;
-          text-overflow: clip;
-          margin-bottom: 0.8mm;
+          text-overflow: ellipsis;
+          margin-bottom: 0.4mm;
           text-align: center;
           width: 100%;
         }
@@ -326,26 +335,22 @@ export default function LabelStripRollModal({
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 1.5mm;
-          margin-bottom: 0.8mm;
+          gap: 1.2mm;
+          margin: 0.2mm 0;
         }
         .roll-qr {
-          width: 11mm;
-          height: 11mm;
           flex-shrink: 0;
           display: block;
           image-rendering: pixelated;
           image-rendering: crisp-edges;
         }
         .roll-qr-empty {
-          width: 11mm;
-          height: 11mm;
           flex-shrink: 0;
         }
         .roll-price {
           font-weight: 900;
-          line-height: 0.94;
-          letter-spacing: -1px;
+          line-height: 0.92;
+          letter-spacing: -0.8px;
           white-space: nowrap;
           text-align: center;
           flex: 1 1 auto;
@@ -354,15 +359,15 @@ export default function LabelStripRollModal({
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 1.2mm;
-          margin-bottom: 0.3mm;
+          gap: 1mm;
+          margin-top: 0.3mm;
         }
         .roll-dept-box {
-          border: 1.4px solid #000;
-          padding: 0.3mm 1.6mm;
-          font-size: 8px;
+          border: 1.2px solid #000;
+          padding: 0.2mm 1.3mm;
+          font-size: 7px;
           font-weight: 900;
-          letter-spacing: 0.3px;
+          letter-spacing: 0.2px;
           line-height: 1.05;
           text-transform: uppercase;
           white-space: nowrap;
@@ -370,10 +375,10 @@ export default function LabelStripRollModal({
         }
         .roll-code {
           font-family: 'Courier New', Courier, monospace;
-          font-size: 8px;
+          font-size: 7px;
           font-weight: 800;
-          letter-spacing: 0.2px;
-          line-height: 1.1;
+          letter-spacing: 0.1px;
+          line-height: 1.05;
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
@@ -383,10 +388,10 @@ export default function LabelStripRollModal({
         .roll-cut-line {
           width: 100%;
           height: 0;
-          border-top: 1.2px dashed #000;
-          margin-top: 0.6mm;
+          border-top: 1px dashed #000;
+          margin-top: 0.4mm;
         }
-        @media print { html, body { width: 100%; max-width: ${dims.rw}mm; margin: 0; } }
+        @media print { html, body { width: ${dims.rw}mm; margin: 0; } }
       </style></head><body><div class="strip-wrap">${rowsHtml}</div><script>
         (function () {
           function goPrint() { try { window.focus(); window.print(); } catch (e) {} }
@@ -435,8 +440,8 @@ export default function LabelStripRollModal({
     return (
       <div
         style={{
-          width: '215px',
-          height: `${Math.min(115, dims.lh * 3.2)}px`,
+          width: `${Math.min(240, Math.max(150, dims.lw * 4.5))}px`,
+          height: `${Math.min(115, Math.max(75, dims.lh * 3.1))}px`,
         }}
         className="flex flex-col justify-between rounded border border-slate-300 bg-white px-2.5 py-1.5 text-center text-black"
       >
@@ -466,7 +471,7 @@ export default function LabelStripRollModal({
           <div>
             <h2 className="text-base font-bold text-slate-900">Etiquetas en tira / rollo (1 etiqueta por fila)</h2>
             <p className="text-xs text-slate-500">
-              Para rollo de una sola etiqueta a lo ancho: conserva Nombre, QR, Precio, Depto y Código, y ajusta el espacio blanco.
+              Ajusta el ancho útil dentro del rollo, el alto de cada etiqueta y el espacio blanco entre etiquetas para que no se corte.
             </p>
           </div>
           <button
@@ -497,7 +502,7 @@ export default function LabelStripRollModal({
 
             <div className="grid grid-cols-2 gap-3">
               <label className="block text-xs font-semibold text-slate-600">
-                Ancho del rollo / etiqueta (mm)
+                Ancho del rollo (mm)
                 <input
                   type="number"
                   min="40"
@@ -510,10 +515,23 @@ export default function LabelStripRollModal({
               </label>
 
               <label className="block text-xs font-semibold text-slate-600">
+                Ancho impreso de etiqueta (mm)
+                <input
+                  type="number"
+                  min="20"
+                  max="110"
+                  step="0.5"
+                  value={labelWidthMm}
+                  onChange={(e) => setLabelWidthMm(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-2 text-sm text-slate-800 outline-none focus:border-emerald-500"
+                />
+              </label>
+
+              <label className="block text-xs font-semibold text-slate-600">
                 Alto de cada etiqueta (mm)
                 <input
                   type="number"
-                  min="15"
+                  min="14"
                   max="120"
                   step="0.5"
                   value={labelHeightMm}
@@ -522,7 +540,7 @@ export default function LabelStripRollModal({
                 />
               </label>
 
-              <label className="col-span-2 block text-xs font-semibold text-slate-600">
+              <label className="block text-xs font-semibold text-slate-600">
                 Espacio blanco entre etiquetas (mm)
                 <input
                   type="number"
@@ -546,7 +564,7 @@ export default function LabelStripRollModal({
             </label>
 
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-              <b>Rollo de 1 etiqueta:</b> usa el ancho completo de tu rollo (por ejemplo 58 mm), ajusta el <b>Alto de cada etiqueta (mm)</b> y pon en <b>Espacio blanco entre etiquetas (mm)</b> el hueco entre etiqueta y etiqueta.
+              <b>Si ves recorte a la derecha o empalme entre etiquetas:</b> baja un poco <b>Ancho impreso de etiqueta (mm)</b> (por ejemplo a 44–46 mm en rollo de 58 mm) y ajusta <b>Alto de cada etiqueta (mm)</b> + <b>Espacio blanco entre etiquetas (mm)</b> al alto real de cada etiqueta y su separación.
             </div>
 
             {localError && (
@@ -560,7 +578,7 @@ export default function LabelStripRollModal({
                 <Square size={14} className="text-emerald-600" />
                 Vista previa ({expandedItems.length} etiq. · 1 por fila)
               </span>
-              <span>{dims.rw} mm</span>
+              <span>{dims.lw} / {dims.rw} mm</span>
             </div>
 
             <div className="max-h-[350px] flex-1 overflow-y-auto rounded-lg border border-dashed border-slate-300 bg-slate-200/70 p-3">
