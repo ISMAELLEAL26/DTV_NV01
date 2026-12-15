@@ -16,8 +16,77 @@ import AuthorizationModal, { type AuthorizationPayload } from '@/components/Auth
 import {
   Wallet, Play, ArrowUpCircle, ArrowDownCircle, ScanLine, Camera, MessageSquare,
   Square, Calculator, Printer, X, CheckCircle2, AlertTriangle, CreditCard, Loader2,
-  ArrowLeftRight, FileCheck2, Ticket, WalletCards, ImageIcon,
+  ArrowLeftRight, FileCheck2, Ticket, WalletCards, ImageIcon, Layers,
 } from 'lucide-react';
+
+
+const PARTIAL_DEPARTMENTS = [
+  'ALIMENTACION PARA EL BIENESTAR',
+  'LECHE PARA EL BIENESTAR',
+  'RECARGAS',
+] as const;
+
+type PartialDeptName = (typeof PARTIAL_DEPARTMENTS)[number];
+
+interface PartialWithdrawalRecord {
+  id?: string;
+  department: PartialDeptName;
+  suggestedAmount: number;
+  withdrawnAmount: number;
+  reason: string;
+  folio: string;
+  createdAt: string;
+  status: 'Pendiente' | 'Retirado';
+}
+
+function normalizeDeptLabel(raw: string | null | undefined): string {
+  return (raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
+}
+
+function resolveBranchCode(branchName: string | null | undefined): string {
+  const norm = normalizeDeptLabel(branchName);
+  if (norm.includes('280') || norm.includes('OMETEPEC') || norm.includes('ZAPATA')) return '280';
+  if (norm.includes('274') || norm.includes('MILPILLAS')) return '274';
+  const digits = norm.match(/\b(\d{3})\b/);
+  return digits ? digits[1] : '274';
+}
+
+function generatePartialWithdrawalFolio(branchName: string | null | undefined): string {
+  const branchCode = resolveBranchCode(branchName);
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, '0');
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const yy = String(now.getFullYear()).slice(-2);
+  const hh = String(now.getHours()).padStart(2, '0');
+  const min = String(now.getMinutes()).padStart(2, '0');
+  const unique3 = String(Math.floor(100 + Math.random() * 900));
+  return `RP${branchCode}${dd}${mm}${yy}${hh}${min}${unique3}`;
+}
+
+function parsePartialReason(reason: string | null | undefined): PartialWithdrawalRecord | null {
+  if (!reason || !reason.startsWith('RETIRO_PARCIAL|')) return null;
+  const parts = reason.split('|');
+  // Format: RETIRO_PARCIAL|FOLIO|DEPARTAMENTO|SUGERIDO|MOTIVO
+  const folio = parts[1] ?? '';
+  const deptRaw = parts[2] ?? '';
+  const suggested = parseFloat(parts[3] ?? '0') || 0;
+  const justification = parts.slice(4).join('|') ?? '';
+  const matchedDept = PARTIAL_DEPARTMENTS.find((d) => normalizeDeptLabel(d) === normalizeDeptLabel(deptRaw));
+  if (!matchedDept) return null;
+  return {
+    department: matchedDept,
+    suggestedAmount: suggested,
+    withdrawnAmount: 0,
+    reason: justification,
+    folio,
+    createdAt: '',
+    status: 'Retirado',
+  };
+}
 
 interface Props {
   onTurnChange?: () => void;
@@ -153,6 +222,207 @@ export default function POSSubMenu({ onTurnChange }: Props) {
   const [closeResultDiff, setCloseResultDiff] = useState(0);
   const [authorizationOpen, setAuthorizationOpen] = useState(false);
   const [authorizationPayload, setAuthorizationPayload] = useState<AuthorizationPayload | null>(null);
+
+  // Partial withdrawals (Retiros parciales)
+  const [partialOpen, setPartialOpen] = useState(false);
+  const [partialFromArqueo, setPartialFromArqueo] = useState(false);
+  const [partialSuggested, setPartialSuggested] = useState<Record<PartialDeptName, number>>({
+    'ALIMENTACION PARA EL BIENESTAR': 0,
+    'LECHE PARA EL BIENESTAR': 0,
+    'RECARGAS': 0,
+  });
+  const [partialInputs, setPartialInputs] = useState<Record<PartialDeptName, string>>({
+    'ALIMENTACION PARA EL BIENESTAR': '',
+    'LECHE PARA EL BIENESTAR': '',
+    'RECARGAS': '',
+  });
+  const [partialReasons, setPartialReasons] = useState<Record<PartialDeptName, string>>({
+    'ALIMENTACION PARA EL BIENESTAR': '',
+    'LECHE PARA EL BIENESTAR': '',
+    'RECARGAS': '',
+  });
+  const [partialLoading, setPartialLoading] = useState(false);
+  const [partialSavingDept, setPartialSavingDept] = useState<PartialDeptName | null>(null);
+  const [partialError, setPartialError] = useState<string | null>(null);
+  const [localPartialRecords, setLocalPartialRecords] = useState<Record<string, PartialWithdrawalRecord>>({});
+
+  const persistedPartials = useMemo(() => {
+    const map: Partial<Record<PartialDeptName, PartialWithdrawalRecord>> = {};
+    for (const m of movements) {
+      const parsed = parsePartialReason(m.reason);
+      if (parsed) {
+        map[parsed.department] = {
+          ...parsed,
+          id: m.id,
+          withdrawnAmount: Number(m.amount),
+          createdAt: m.created_at,
+          status: 'Retirado',
+        };
+      }
+    }
+    Object.values(localPartialRecords).forEach((rec) => {
+      if (!map[rec.department]) {
+        map[rec.department] = rec;
+      }
+    });
+    return map;
+  }, [movements, localPartialRecords]);
+
+  const loadPartialSuggested = async () => {
+    if (!activeRegister) return;
+    setPartialLoading(true);
+    setPartialError(null);
+    try {
+      const { data: salesData } = await supabase
+        .from('sales')
+        .select('id, total, payment_details')
+        .eq('cash_register_id', activeRegister.id)
+        .eq('status', 'completada');
+      const completedSales = (salesData ?? []) as Array<{
+        id: string;
+        total: number;
+        payment_details?: Record<string, string | boolean | null> | null;
+      }>;
+      const saleIds = completedSales.map((s) => s.id);
+      const rechargeIds = new Set(
+        completedSales.filter((s) => s.payment_details?.recharge === true).map((s) => s.id)
+      );
+
+      let recargasTotal = completedSales
+        .filter((s) => rechargeIds.has(s.id))
+        .reduce((sum, s) => sum + Number(s.total || 0), 0);
+      let alimentacionTotal = 0;
+      let lecheTotal = 0;
+
+      if (saleIds.length > 0) {
+        const { data: linesData } = await supabase
+          .from('sale_items')
+          .select('sale_id, line_total, product:products(department)')
+          .in('sale_id', saleIds);
+        for (const rawLine of (linesData ?? []) as Array<{
+          sale_id: string;
+          line_total: number;
+          product?: { department?: string | null } | Array<{ department?: string | null }> | null;
+        }>) {
+          if (rechargeIds.has(rawLine.sale_id)) continue;
+          const prodObj = Array.isArray(rawLine.product) ? rawLine.product[0] : rawLine.product;
+          const deptNorm = normalizeDeptLabel(prodObj?.department);
+          const amt = Number(rawLine.line_total || 0);
+          if (deptNorm.includes('ALIMENTACION PARA EL BIENESTAR')) {
+            alimentacionTotal += amt;
+          } else if (deptNorm.includes('LECHE PARA EL BIENESTAR')) {
+            lecheTotal += amt;
+          } else if (deptNorm.includes('RECARGA')) {
+            recargasTotal += amt;
+          }
+        }
+      }
+
+      const nextSuggested: Record<PartialDeptName, number> = {
+        'ALIMENTACION PARA EL BIENESTAR': Number(alimentacionTotal.toFixed(2)),
+        'LECHE PARA EL BIENESTAR': Number(lecheTotal.toFixed(2)),
+        'RECARGAS': Number(recargasTotal.toFixed(2)),
+      };
+      setPartialSuggested(nextSuggested);
+      setPartialInputs((prev) => ({
+        'ALIMENTACION PARA EL BIENESTAR': prev['ALIMENTACION PARA EL BIENESTAR'] || nextSuggested['ALIMENTACION PARA EL BIENESTAR'].toFixed(2),
+        'LECHE PARA EL BIENESTAR': prev['LECHE PARA EL BIENESTAR'] || nextSuggested['LECHE PARA EL BIENESTAR'].toFixed(2),
+        'RECARGAS': prev['RECARGAS'] || nextSuggested['RECARGAS'].toFixed(2),
+      }));
+    } catch (err) {
+      console.error('Error loading partial withdrawal totals:', err);
+      setPartialError('No se pudieron calcular las ventas por departamento.');
+    } finally {
+      setPartialLoading(false);
+    }
+  };
+
+  const openPartialModal = (fromArqueoFlow = false) => {
+    setPartialFromArqueo(fromArqueoFlow);
+    setPartialError(null);
+    setPartialOpen(true);
+    void loadPartialSuggested();
+  };
+
+  const printPartialTicket = (record: PartialWithdrawalRecord) => {
+    const diffAmt = record.withdrawnAmount - record.suggestedAmount;
+    const rows: { label: string; value: string }[] = [
+      { label: 'Folio retiro:', value: record.folio },
+      { label: 'Turno:', value: activeRegister?.folio ?? '—' },
+      { label: 'Cajero:', value: cashierName },
+      { label: 'Fecha:', value: record.createdAt ? new Date(record.createdAt).toLocaleString('es-MX') : new Date().toLocaleString('es-MX') },
+      { label: 'Departamento:', value: record.department },
+      { label: 'Sugerido:', value: formatCurrency(record.suggestedAmount, currencySymbol) },
+      { label: 'Retirado:', value: formatCurrency(record.withdrawnAmount, currencySymbol) },
+    ];
+    if (Math.abs(diffAmt) > 0.009) {
+      rows.push({
+        label: 'Diferencia:',
+        value: `${diffAmt > 0 ? '+' : ''}${formatCurrency(diffAmt, currencySymbol)}`,
+      });
+    }
+    if (record.reason.trim()) {
+      rows.push({ label: 'Motivo:', value: record.reason.trim() });
+    }
+    void printCashTicket(buildCashTicket({
+      title: 'RETIRO PARCIAL POR DEPARTAMENTO',
+      folio: record.folio,
+      qrFolio: record.folio,
+      rows,
+      resultLabel: 'MONTO RETIRADO',
+      resultValue: formatCurrency(record.withdrawnAmount, currencySymbol),
+      signatureLine: true,
+    }));
+  };
+
+  const handleConfirmPartialWithdrawal = async (dept: PartialDeptName) => {
+    if (!activeRegister) return;
+    setPartialError(null);
+    const rawVal = partialInputs[dept];
+    if (rawVal === '' || rawVal === null || rawVal === undefined) {
+      setPartialError(`Ingresa el monto a retirar para ${dept} (puede ser 0 si está justificado).`);
+      return;
+    }
+    const amount = Number(rawVal);
+    if (!Number.isFinite(amount) || amount < 0) {
+      setPartialError(`Monto inválido para ${dept}.`);
+      return;
+    }
+    const suggested = partialSuggested[dept] ?? 0;
+    const hasDifference = Math.abs(amount - suggested) > 0.009 || amount === 0;
+    const justification = (partialReasons[dept] ?? '').trim();
+    if (hasDifference && !justification) {
+      setPartialError(`Debes escribir el motivo/justificación para ${dept} porque el retiro (${formatCurrency(amount, currencySymbol)}) es diferente al sugerido (${formatCurrency(suggested, currencySymbol)}) o es en ceros.`);
+      return;
+    }
+
+    setPartialSavingDept(dept);
+    try {
+      const folio = generatePartialWithdrawalFolio(currentBranch?.name);
+      const encodedReason = `RETIRO_PARCIAL|${folio}|${dept}|${suggested.toFixed(2)}|${justification || 'Retiro exacto conforme a venta sugerida'}`;
+      await addMovement('egreso', amount, encodedReason, {});
+      const createdRecord: PartialWithdrawalRecord = {
+        department: dept,
+        suggestedAmount: suggested,
+        withdrawnAmount: amount,
+        reason: justification || 'Retiro exacto conforme a venta sugerida',
+        folio,
+        createdAt: new Date().toISOString(),
+        status: 'Retirado',
+      };
+      setLocalPartialRecords((prev) => ({ ...prev, [dept]: createdRecord }));
+      printPartialTicket(createdRecord);
+    } catch (err) {
+      setPartialError(err instanceof Error ? err.message : `No se pudo registrar el retiro parcial de ${dept}.`);
+    } finally {
+      setPartialSavingDept(null);
+    }
+  };
+
+  const allPartialsCompleted = useMemo(
+    () => PARTIAL_DEPARTMENTS.every((dept) => Boolean(persistedPartials[dept])),
+    [persistedPartials]
+  );
 
   const openTotal = useMemo(() => denomTotal(openDenom), [openDenom]);
   const countedCash = useMemo(() => denomTotal(closeDenom), [closeDenom]);
@@ -439,6 +709,9 @@ export default function POSSubMenu({ onTurnChange }: Props) {
                   <Button variant="secondary" onClick={() => { setMenuOpen(false); setMoveOpen(true); }}>
                     <ArrowUpCircle size={16} /> Movimientos
                   </Button>
+                  <Button variant="secondary" onClick={() => { setMenuOpen(false); openPartialModal(false); }}>
+                    <Layers size={16} /> Retiros parciales
+                  </Button>
                   <Button variant="secondary" onClick={() => { setMenuOpen(false); setPriceOpen(true); }}>
                     <ScanLine size={16} /> Checador de precios
                   </Button>
@@ -618,6 +891,191 @@ export default function POSSubMenu({ onTurnChange }: Props) {
           }}
         />
 
+
+        {/* Retiros parciales por departamento */}
+        <Modal
+          open={partialOpen}
+          onClose={() => { setPartialOpen(false); setPartialFromArqueo(false); }}
+          title="Retiros parciales por departamento"
+          size="xl"
+        >
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+              <div>
+                <span className="font-bold text-slate-800">Turno:</span> {activeRegister?.folio ?? '—'} ·{' '}
+                <span className="font-bold text-slate-800">Sucursal:</span> {currentBranch?.name ?? '—'} ({resolveBranchCode(currentBranch?.name)})
+              </div>
+              <div>
+                Cada retiro genera un folio único <span className="font-mono font-bold text-slate-800">RP{resolveBranchCode(currentBranch?.name)}...</span> con código QR.
+              </div>
+            </div>
+
+            {partialLoading ? (
+              <div className="flex items-center justify-center gap-2 py-8 text-sm text-slate-500">
+                <Loader2 size={18} className="animate-spin text-emerald-600" /> Calculando ventas por departamento...
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {PARTIAL_DEPARTMENTS.map((dept) => {
+                  const record = persistedPartials[dept];
+                  const isDone = Boolean(record);
+                  const suggested = record ? record.suggestedAmount : (partialSuggested[dept] ?? 0);
+                  const rawInput = partialInputs[dept] ?? '';
+                  const numericInput = rawInput === '' ? NaN : Number(rawInput);
+                  const diffVal = Number.isFinite(numericInput) ? numericInput - suggested : 0;
+                  const needsJustification = !isDone && Number.isFinite(numericInput) && (Math.abs(diffVal) > 0.009 || numericInput === 0);
+
+                  return (
+                    <div
+                      key={dept}
+                      className={`rounded-xl border p-3.5 transition ${
+                        isDone
+                          ? 'border-emerald-200 bg-emerald-50/40'
+                          : needsJustification
+                            ? 'border-amber-300 bg-amber-50/40'
+                            : 'border-slate-200 bg-white'
+                      }`}
+                    >
+                      <div className="grid grid-cols-1 items-center gap-3 lg:grid-cols-[1.45fr_1fr_1.05fr_0.85fr_0.75fr]">
+                        {/* 1. Departamento */}
+                        <div>
+                          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Departamento</div>
+                          <div className="text-sm font-extrabold text-slate-900">{dept}</div>
+                          {isDone && record && (
+                            <div className="mt-0.5 font-mono text-[11px] font-bold text-emerald-700">
+                              Folio QR: {record.folio}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 2. Sugerido a retirar */}
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-center">
+                          <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Sugerido a retirar</div>
+                          <div className="mt-0.5 text-base font-extrabold text-slate-900">
+                            {formatCurrency(suggested, currencySymbol)}
+                          </div>
+                        </div>
+
+                        {/* 3. Retiro (Ingresa monto) */}
+                        <div className="rounded-lg border border-slate-200 bg-white px-3 py-1.5">
+                          <div className="text-center text-[10px] font-bold uppercase tracking-wide text-slate-500">Retiro</div>
+                          {isDone && record ? (
+                            <div className="mt-0.5 text-center text-base font-extrabold text-emerald-700">
+                              {formatCurrency(record.withdrawnAmount, currencySymbol)}
+                            </div>
+                          ) : (
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={rawInput}
+                              onChange={(e) => setPartialInputs((prev) => ({ ...prev, [dept]: e.target.value }))}
+                              placeholder="Ingresa monto"
+                              className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-center text-sm font-bold text-slate-900 focus:border-blue-500 focus:outline-none"
+                            />
+                          )}
+                        </div>
+
+                        {/* 4. Botón Retirar / Imprimir */}
+                        <div className="flex justify-center">
+                          {isDone && record ? (
+                            <Button
+                              variant="secondary"
+                              className="w-full border-emerald-300 bg-emerald-600 text-white hover:bg-emerald-700"
+                              onClick={() => printPartialTicket(record)}
+                            >
+                              <Printer size={15} /> Imprimir
+                            </Button>
+                          ) : (
+                            <Button
+                              className="w-full"
+                              disabled={partialSavingDept === dept}
+                              onClick={() => void handleConfirmPartialWithdrawal(dept)}
+                            >
+                              {partialSavingDept === dept ? 'Retirando...' : 'Retirar'}
+                            </Button>
+                          )}
+                        </div>
+
+                        {/* 5. Estatus */}
+                        <div className="text-center">
+                          <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Estatus</div>
+                          {isDone ? (
+                            <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-extrabold text-emerald-800">
+                              <CheckCircle2 size={13} /> Retirado
+                            </span>
+                          ) : (
+                            <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-800">
+                              Pendiente
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Alerta y motivo obligatorio cuando difiere del sugerido o es $0.00 */}
+                      {needsJustification && (
+                        <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3">
+                          <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+                            <AlertTriangle size={15} className="shrink-0 text-amber-600" />
+                            <span>
+                              {numericInput === 0
+                                ? 'Alerta: Estás enviando el retiro en $0.00. Justifica el motivo.'
+                                : diffVal < 0
+                                  ? `Alerta: El monto es menor al sugerido por ${formatCurrency(Math.abs(diffVal), currencySymbol)}. Justifica el motivo.`
+                                  : `Alerta: El monto es mayor al sugerido por +${formatCurrency(diffVal, currencySymbol)}. Justifica el motivo.`}
+                            </span>
+                          </div>
+                          <div className="mt-2">
+                            <Input
+                              value={partialReasons[dept] ?? ''}
+                              onChange={(e) => setPartialReasons((prev) => ({ ...prev, [dept]: e.target.value }))}
+                              placeholder="Escribe el motivo obligatorio de la diferencia o envío en ceros..."
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {isDone && record && record.reason && (
+                        <div className="mt-2 border-t border-emerald-200/70 pt-1.5 text-xs text-slate-600">
+                          <span className="font-semibold text-slate-700">Observación registrada:</span> {record.reason}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {partialError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700">
+                {partialError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+              <Button
+                variant="secondary"
+                onClick={() => { setPartialOpen(false); setPartialFromArqueo(false); }}
+              >
+                Cerrar
+              </Button>
+              {partialFromArqueo && (
+                <Button
+                  variant="danger"
+                  disabled={!allPartialsCompleted}
+                  onClick={() => {
+                    setPartialOpen(false);
+                    setPartialFromArqueo(false);
+                    setCloseConfirm(true);
+                  }}
+                >
+                  {allPartialsCompleted ? 'Continuar y confirmar corte' : 'Completa los 3 retiros para confirmar corte'}
+                </Button>
+              )}
+            </div>
+          </div>
+        </Modal>
+
         {/* Close turn — step 1: breakdown */}
         <Modal open={closeOpen && !closeConfirm} onClose={() => setCloseOpen(false)} title="Corte de caja — Arqueo" size="md">
           <div className="space-y-4">
@@ -699,10 +1157,35 @@ export default function POSSubMenu({ onTurnChange }: Props) {
                 </span>
               </div>
             )}
+            <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-bold text-slate-800">Retiros parciales por departamento</div>
+                  <div className="text-xs text-slate-600">
+                    {allPartialsCompleted
+                      ? 'Los 3 departamentos ya tienen su retiro parcial registrado con folio QR.'
+                      : 'Antes de confirmar el arqueo, registra la salida de Alimentación, Leche y Recargas.'}
+                  </div>
+                </div>
+                <Button variant="secondary" onClick={() => openPartialModal(true)}>
+                  <Layers size={15} /> {allPartialsCompleted ? 'Ver / Imprimir retiros' : 'Realizar retiros parciales'}
+                </Button>
+              </div>
+            </div>
             {closeError && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{closeError}</div>}
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setCloseOpen(false)}>Cancelar</Button>
-              <Button onClick={() => setCloseConfirm(true)}>Continuar</Button>
+              <Button
+                onClick={() => {
+                  if (!allPartialsCompleted) {
+                    openPartialModal(true);
+                    return;
+                  }
+                  setCloseConfirm(true);
+                }}
+              >
+                {allPartialsCompleted ? 'Continuar al cierre' : 'Continuar a retiros parciales'}
+              </Button>
             </div>
           </div>
         </Modal>
