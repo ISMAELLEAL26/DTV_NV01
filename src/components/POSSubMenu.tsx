@@ -1103,7 +1103,7 @@ export default function POSSubMenu({ onTurnChange }: Props) {
                   </div>
                 </div>
                 <Button
-                  variant={allPartialsCompleted ? 'secondary' : 'primary'}
+                  variant={allPartialsCompleted ? 'secondary' : undefined}
                   onClick={() => openPartialModal(true)}
                 >
                   <Layers size={15} /> {allPartialsCompleted ? 'Ver / Imprimir retiros' : 'Realizar retiros parciales'}
@@ -1293,4 +1293,136 @@ function PriceCheckerModal({ open, onClose }: { open: boolean; onClose: () => vo
       .eq('active', true)
       .is('deleted_at', null)
       .or(`barcode.eq.${term},barcode_2.eq.${term},sku.eq.${term},name.ilike.%${term}%`)
-      .limit(8
+      .limit(8);
+    const found = (data ?? []) as CheckerProduct[];
+    let list = found;
+    if (currentBranch && found.length > 0) {
+      const { data: branchRows, error: branchError } = await supabase
+        .from('product_branch_prices')
+        .select('*')
+        .eq('branch_id', currentBranch.id)
+        .in('product_id', found.map((p) => p.id));
+      if (branchError) console.error('branch price lookup failed', branchError);
+      const rowByProduct = new Map(((branchRows ?? []) as ProductBranchPrice[]).map((r): [string, ProductBranchPrice] => [r.product_id, r]));
+      list = found.map((p) => {
+        const row = rowByProduct.get(p.id);
+        return { ...p, sale_price: p.prices_shared || !row ? p.sale_price : Number(row.sale_price) };
+      });
+    }
+    setResults(list);
+    if (list.length === 1) setSelected(list[0]);
+    setSearching(false);
+    selectCode();
+  };
+
+  const handleInput = (val: string) => {
+    setCode(val);
+    setSelected(null);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    if (!val.trim()) { setResults([]); return; }
+    debounceRef.current = setTimeout(() => runSearch(val), 220);
+  };
+
+  return (
+    <>
+      <Modal open={open} onClose={onClose} title="Checador de precios" size="sm">
+      <div className="space-y-4">
+        <div className="relative">
+          <ScanLine size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-blue-600" />
+          <input
+            ref={inputRef}
+            autoFocus
+            type="text"
+            value={code}
+            onChange={(e) => handleInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (debounceRef.current) clearTimeout(debounceRef.current); runSearch(code); } }}
+            placeholder="Escanear, teclear código o nombre..."
+            className="w-full rounded-lg border border-slate-300 py-3 pl-10 pr-12 text-sm focus:border-blue-500 focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => setCameraOpen(true)}
+            title="Escanear con la cámara"
+            aria-label="Escanear con la cámara"
+            className="absolute right-8 top-1/2 -translate-y-1/2 rounded p-1 text-blue-600 hover:bg-blue-50"
+          >
+            <Camera size={17} />
+          </button>
+          {code && (
+            <button onClick={() => { setCode(''); setResults([]); setSelected(null); selectCode(); }} className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+              <X size={16} />
+            </button>
+          )}
+        </div>
+
+        {/* Lista de resultados aproximados */}
+        {code.trim() && !selected && (
+          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm max-h-[260px] overflow-y-auto">
+            {searching ? (
+              <div className="px-3 py-4 text-center text-sm text-slate-400">Buscando...</div>
+            ) : results.length === 0 ? (
+              <div className="px-3 py-4 text-center text-sm text-slate-400">No se encontraron productos</div>
+            ) : (
+              <>
+                <div className="border-b border-slate-100 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Productos encontrados ({results.length})
+                </div>
+                {results.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => { setSelected(p); setCode(p.name); }}
+                    className="flex w-full items-center gap-3 border-b border-slate-100 px-3 py-2.5 text-left transition last:border-0 hover:bg-blue-50"
+                  >
+                    <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center overflow-hidden rounded-md bg-slate-100">
+                      {p.image_url ? <img src={p.image_url} alt={p.name} className="h-full w-full object-cover" /> : <ImageIcon size={16} className="text-slate-400" />}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium text-slate-800">{p.name}</div>
+                      <div className="truncate text-xs text-slate-500">
+                        {p.barcode && <>CB: {p.barcode}</>}
+                        {p.barcode && p.sku && ' · '}
+                        {p.sku && <>SKU: {p.sku}</>}
+                      </div>
+                    </div>
+                    <div className="text-sm font-bold text-emerald-600">{formatCurrency(Number(p.sale_price))}</div>
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Detalle del producto seleccionado */}
+        <div className="rounded-xl border-2 border-slate-200 bg-slate-50 p-6 text-center min-h-[120px] flex flex-col items-center justify-center">
+          {selected ? (
+            <>
+              <div className="text-xs uppercase text-slate-500">Precio</div>
+              <div className="text-4xl font-bold text-emerald-600">{formatCurrency(Number(selected.sale_price))}</div>
+              <div className="mt-2 text-sm font-medium text-slate-800">{selected.name}</div>
+              {selected.barcode && <div className="text-xs text-slate-400">Código de barras: {selected.barcode}</div>}
+              {selected.barcode_2 && <div className="text-xs text-slate-400">Código de barras 2: {selected.barcode_2}</div>}
+              {selected.sku && <div className="text-xs text-slate-400">SKU: {selected.sku}</div>}
+            </>
+          ) : !code.trim() ? (
+            <div className="text-sm text-slate-400">Escanea o escribe el nombre del producto para ver el precio</div>
+          ) : (
+            <div className="text-sm text-slate-400">{searching ? 'Buscando...' : 'Selecciona un producto de la lista'}</div>
+          )}
+        </div>
+        <div className="flex justify-end">
+          <Button variant="secondary" onClick={onClose}>Cerrar</Button>
+        </div>
+      </div>
+      </Modal>
+      <BarcodeScanner
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onDetect={(detectedCode) => {
+          if (debounceRef.current) clearTimeout(debounceRef.current);
+          void runSearch(detectedCode);
+        }}
+        title="Escanear precio"
+      />
+    </>
+  );
+}
