@@ -10,9 +10,10 @@ import { PageHeader, Card, EmptyState } from '@/components/ui';
 import Button from '@/components/Button';
 import BarcodeScanner from '@/components/BarcodeScanner';
 import LabelDesignerModal from '@/components/LabelDesignerModal';
+import LabelStripRollModal from '@/components/LabelStripRollModal';
 import { printLabels, getProductCode, type LabelData } from '@/lib/labelPrint';
 import { LABEL_PRINTER_STORAGE_KEY, defaultLabelTemplates, loadLabelTemplates, saveLabelTemplates, type LabelTemplate } from '@/lib/labelTemplates';
-import { Camera, FileSpreadsheet, Image as ImageIcon, PackageSearch, Plus, Printer, Receipt, RefreshCw, Save, ScanLine, Trash2, X } from 'lucide-react';
+import { Camera, FileSpreadsheet, Image as ImageIcon, Layers, PackageSearch, Plus, Printer, Receipt, RefreshCw, Save, ScanLine, Trash2, X } from 'lucide-react';
 
 interface QueueItem {
   product: Product;
@@ -82,10 +83,10 @@ function formatRollPrice(value: number): string {
 
 function getRollPriceFontSize(priceText: string): number {
   const len = priceText.length;
-  if (len <= 3) return 50; // ej. $4, $45
-  if (len === 4) return 44; // ej. $120
-  if (len === 5) return 38; // ej. $4.50, $1250
-  return 32; // ej. $125.50
+  if (len <= 3) return 50;
+  if (len === 4) return 44;
+  if (len === 5) return 38;
+  return 32;
 }
 
 function abbreviateRollProductName(rawName: string, maxLen = 28): string {
@@ -188,7 +189,6 @@ function abbreviateRollProductName(rawName: string, maxLen = 28): string {
   let joined = abbreviated.join(' ');
   if (joined.length <= maxLen) return joined;
 
-  // Segunda pasada: acortar palabras largas restantes a 4 letras + punto
   joined = abbreviated
     .map((word) => {
       if (word.endsWith('.') || word.endsWith('/') || word.length <= 5) return word;
@@ -446,6 +446,7 @@ function LabelsPageContent() {
   const [productInput, setProductInput] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [designerOpen, setDesignerOpen] = useState(false);
+  const [stripModalOpen, setStripModalOpen] = useState(false);
   const [templates, setTemplates] = useState<LabelTemplate[]>(() => [...defaultLabelTemplates(), ...loadLabelTemplates()]);
   const [activeTemplateId, setActiveTemplateId] = useState('builtin-standard-37x30');
   const [printers, setPrinters] = useState<PrinterInfo[]>([]);
@@ -719,7 +720,6 @@ function LabelsPageContent() {
       return { ...prev, valueStr: trimmed || '1', replaceOnFirstDigit: false };
     });
   };
-
 
   const removeItem = (productId: string) => setQueue((current) => current.filter((item) => item.product.id !== productId));
 
@@ -1143,9 +1143,13 @@ function LabelsPageContent() {
               <Printer size={16} />
               {printing ? 'Imprimiendo...' : `Imprimir ${totalLabels} etiqueta(s)`}
             </Button>
+            <Button className="w-full" variant="secondary" onClick={() => setStripModalOpen(true)} disabled={printing || exporting || printingRoll || queue.length === 0}>
+              <Layers size={16} />
+              {`Configurar e imprimir en tira (${totalLabels})`}
+            </Button>
             <Button className="w-full" variant="secondary" onClick={() => void handlePrintRoll()} disabled={printing || exporting || printingRoll || queue.length === 0}>
               <Receipt size={16} />
-              {printingRoll ? 'Imprimiendo rollo...' : `Imprimir en rollo de ticket (${totalLabels})`}
+              {printingRoll ? 'Imprimiendo rollo...' : `Imprimir rápido en rollo (${totalLabels})`}
             </Button>
             <Button className="w-full" variant="secondary" onClick={() => void handleExportExcel()} disabled={printing || exporting || printingRoll || queue.length === 0}>
               <FileSpreadsheet size={16} />
@@ -1154,7 +1158,6 @@ function LabelsPageContent() {
           </div>
         </div>
       </div>
-
 
       {numpadTarget && (
         <div
@@ -1223,6 +1226,16 @@ function LabelsPageContent() {
 
       <BarcodeScanner open={scannerOpen} onClose={() => setScannerOpen(false)} onDetect={(code) => { void handleProductInput(code); }} title="Escanear producto para etiquetas" />
       <LabelDesignerModal open={designerOpen} onClose={() => setDesignerOpen(false)} product={queue[0]?.product ?? null} template={activeTemplate ?? { id: 'fallback', name: 'Estándar 37.5 × 30 mm (Sin logo)', layout: defaultLabelTemplates()[0].layout, builtin: true }} onSaveTemplate={handleSaveTemplate} departmentNames={departmentNames} />
+      <LabelStripRollModal
+        open={stripModalOpen}
+        onClose={() => setStripModalOpen(false)}
+        queue={queue}
+        departmentNames={departmentNames}
+        onPrintedSuccess={async (count) => {
+          await markBatchPrintedIfSelected();
+          setMessage(`${count} etiqueta(s) enviadas en formato de tira / rollo.`);
+        }}
+      />
     </div>
   );
 }
