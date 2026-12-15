@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
-import { Printer, RotateCcw, SlidersHorizontal, Square, X } from 'lucide-react';
+import { Printer, Scale, SlidersHorizontal, X } from 'lucide-react';
 import Button from '@/components/Button';
 import { getProductCode } from '@/lib/labelPrint';
 import type { Product } from '@/lib/types';
@@ -18,7 +18,28 @@ interface LabelStripRollModalProps {
   onPrintedSuccess?: (totalCount: number) => Promise<void> | void;
 }
 
-function escapeRollHtml(value: string): string {
+interface BulkPackageEntry {
+  uid: string;
+  product: Product;
+  code: string;
+  copies: number;
+  gramsPerPack: number;
+  unitMode: 'g' | 'kg';
+}
+
+const BIENESTAR_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 110 100" width="110" height="100">
+  <circle cx="55" cy="50" r="42" fill="#000"/>
+  <path d="M55 15 C64 26, 66 41, 58 56 C49 42, 47 27, 55 15 Z" fill="#fff"/>
+  <path d="M25 31 C37 36, 43 47, 40 60 C28 54, 23 43, 25 31 Z" fill="#fff"/>
+  <ellipse cx="35" cy="58" rx="10" ry="6" transform="rotate(18 35 58)" fill="#fff"/>
+  <circle cx="71" cy="44" r="8" fill="#fff"/>
+  <circle cx="80" cy="55" r="7" fill="#fff"/>
+  <path d="M20 60 C41 58, 63 68, 86 80 C66 92, 37 90, 20 60 Z" fill="#fff"/>
+</svg>`;
+
+const BIENESTAR_MARK_DATA_URL = `data:image/svg+xml;utf8,${encodeURIComponent(BIENESTAR_MARK_SVG)}`;
+
+function escapeHtml(value: string): string {
   return String(value ?? '').replace(/[&<>'"]/g, (ch) => ({
     '&': '&amp;',
     '<': '&lt;',
@@ -28,371 +49,274 @@ function escapeRollHtml(value: string): string {
   }[ch] ?? ch));
 }
 
-function formatRollPrice(value: number): string {
-  const num = Number(value) || 0;
-  return Number.isInteger(num) ? `$${num}` : `$${num.toFixed(2)}`;
-}
-
-function getSingleColPriceFontSize(priceText: string, labelHeightMm: number): number {
-  const heightScale = Math.max(0.65, Math.min(1.25, labelHeightMm / 26));
-  const len = priceText.length;
-  let base = 26;
-  if (len <= 3) base = 36;
-  else if (len === 4) base = 31;
-  else if (len === 5) base = 26;
-  else base = 22;
-  return Math.round(base * heightScale);
-}
-
-function abbreviateRollProductName(rawName: string, maxLen = 26): string {
-  const normalized = (rawName ?? '')
-    .trim()
-    .replace(/\s+/g, ' ')
-    .toUpperCase();
-  if (normalized.length <= maxLen) return normalized;
-
-  const abbrMap: Record<string, string> = {
-    ACEITE: 'ACT.',
-    ACONDICIONADOR: 'ACOND.',
-    AGUA: 'AG.',
-    ALIMENTO: 'ALIM.',
-    AMARILLO: 'AMAR.',
-    ARROZ: 'ARR.',
-    ARTICULO: 'ART.',
-    ATUN: 'AT.',
-    AZUCAR: 'AZUC.',
-    BEBIDA: 'BEB.',
-    BLANCO: 'BLCO.',
-    BOLSA: 'BSA.',
-    BOTELLA: 'BOT.',
-    CAFE: 'CAF.',
-    CAJA: 'CJA.',
-    CHOCOLATE: 'CHOC.',
-    CLASICO: 'CLAS.',
-    CLASICA: 'CLAS.',
-    CON: 'C/',
-    CREMA: 'CRM.',
-    CREMATIZADO: 'CREMAT.',
-    CREMATIZADA: 'CREMAT.',
-    CUADRADO: 'CUAD.',
-    DE: 'D/',
-    DESINFECTANTE: 'DESINF.',
-    DETERGENTE: 'DET.',
-    DULCE: 'DLC.',
-    EMPAQUE: 'EMP.',
-    ESPECIAL: 'ESP.',
-    EXTRA: 'EXT.',
-    FAMILIAR: 'FAM.',
-    FRESA: 'FRS.',
-    FRIJOL: 'FRJ.',
-    GALLETA: 'GALL.',
-    GALLETAS: 'GALL.',
-    GRANDE: 'GDE.',
-    HARINA: 'HAR.',
-    INSTANTANEO: 'INST.',
-    INSTANTANEA: 'INST.',
-    JABON: 'JAB.',
-    JUGO: 'JGO.',
-    KILOGRAMO: 'KG',
-    KILOGRAMOS: 'KG',
-    LATA: 'LTA.',
-    LECHE: 'LCH.',
-    LIMON: 'LIM.',
-    LIMPIADOR: 'LIMP.',
-    LIQUIDO: 'LIQ.',
-    LIQUIDA: 'LIQ.',
-    LITRO: 'LT',
-    LITROS: 'LT',
-    MANTECA: 'MANT.',
-    MANZANA: 'MANZ.',
-    MAYONESA: 'MAY.',
-    MEDIANO: 'MED.',
-    MEDIANA: 'MED.',
-    MILILITROS: 'ML',
-    NATURAL: 'NAT.',
-    NEGRO: 'NGO.',
-    ORIGINAL: 'ORIG.',
-    PAQUETE: 'PAQ.',
-    PASTA: 'PST.',
-    PEQUENO: 'PEQ.',
-    PEQUENA: 'PEQ.',
-    PIEZA: 'PZA.',
-    PIEZAS: 'PZAS.',
-    POLVO: 'PLV.',
-    PROTECCION: 'PROT.',
-    PURO: 'PRO.',
-    PURA: 'PRA.',
-    REFRESCO: 'REF.',
-    ROLLO: 'RLL.',
-    SABOR: 'SAB.',
-    SALSA: 'SLS.',
-    SHAMPOO: 'SHAMP.',
-    SIN: 'S/',
-    SUAVIZANTE: 'SUAV.',
-    TRADICIONAL: 'TRAD.',
-    VAINILLA: 'VAIN.',
-    VEGETAL: 'VEG.',
-    VERDE: 'VDE.',
-  };
-
-  const words = normalized.split(' ');
-  const abbreviated = words.map((word) => {
-    const plain = word.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    return abbrMap[plain] ?? word;
-  });
-
-  let joined = abbreviated.join(' ');
-  if (joined.length <= maxLen) return joined;
-
-  joined = abbreviated
-    .map((word) => {
-      if (word.endsWith('.') || word.endsWith('/') || word.length <= 5) return word;
-      return `${word.slice(0, 4)}.`;
-    })
-    .join(' ');
-
-  if (joined.length <= maxLen) return joined;
-  return `${joined.slice(0, maxLen - 1).trimEnd()}.`;
-}
-
-function getDepartmentAbbr4(department: string | null | undefined): string {
-  const clean = (department ?? '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9]/g, '')
-    .toUpperCase();
-  if (!clean) return 'GRAL';
-  return clean.slice(0, 4).padEnd(4, 'X');
-}
-
-interface ExpandedLabel {
-  key: string;
-  displayProductName: string;
-  priceText: string;
-  priceFontPx: number;
+export function buildBulkQrPayload(params: {
   code: string;
-  deptAbbr: string;
+  name: string;
+  grams: number;
+  salePrice: number;
+}): string {
+  const cleanCode = String(params.code ?? '').trim();
+  const cleanGrams = Math.max(0, Number(params.grams) || 0);
+  const kg = Number((cleanGrams / 1000).toFixed(4));
+  const cleanName = String(params.name ?? '').trim().toUpperCase();
+  const price = Number(params.salePrice) || 0;
+  return `GRANEL|COD:${cleanCode}|GR:${cleanGrams}|KG:${kg}|PRECIO:${price}|PROD:${cleanName}`;
+}
+
+function getDefaultGramsFromProduct(product: Product): number {
+  const text = `${product.name ?? ''} ${product.description ?? ''} ${product.unit ?? ''}`.toUpperCase();
+  const kgMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:KG|KILO|KILOGRAMO|KILOGRAMOS)\b/);
+  if (kgMatch) {
+    const val = parseFloat(kgMatch[1]);
+    if (Number.isFinite(val) && val > 0) return Math.round(val * 1000);
+  }
+  const grMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:GR|GRS|GRAMO|GRAMOS|G)\b/);
+  if (grMatch) {
+    const val = parseFloat(grMatch[1]);
+    if (Number.isFinite(val) && val > 0) return Math.round(val);
+  }
+  return 500;
 }
 
 export default function LabelStripRollModal({
   open,
   onClose,
   queue,
-  departmentNames,
   onPrintedSuccess,
 }: LabelStripRollModalProps) {
   const [rollWidthMm, setRollWidthMm] = useState('58');
-  const [labelWidthMm, setLabelWidthMm] = useState('46');
-  const [labelHeightMm, setLabelHeightMm] = useState('24');
-  const [rowGapMm, setRowGapMm] = useState('2');
-  const [showCutLine, setShowCutLine] = useState(false);
+  const [cardGapMm, setCardGapMm] = useState('3');
+  const [showGramsSubtitle, setShowGramsSubtitle] = useState(false);
+  const [entries, setEntries] = useState<BulkPackageEntry[]>([]);
+  const [previewQrMap, setPreviewQrMap] = useState<Record<string, string>>({});
   const [printing, setPrinting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
-  const dims = useMemo(() => {
-    const rw = Math.max(40, Number(rollWidthMm) || 58);
-    const maxSafeW = Math.max(20, rw - 2);
-    const lw = Math.max(20, Math.min(maxSafeW, Number(labelWidthMm) || Math.min(46, maxSafeW)));
-    const lh = Math.max(14, Number(labelHeightMm) || 24);
-    const rowGap = Math.max(0, Number(rowGapMm) || 0);
-    const qrMm = Math.max(7, Math.min(11, lh * 0.42));
-    return { rw, lw, lh, rowGap, qrMm };
-  }, [rollWidthMm, labelWidthMm, labelHeightMm, rowGapMm]);
+  useEffect(() => {
+    if (!open) return;
+    setLocalError(null);
+    setEntries(
+      queue.map((item, idx) => ({
+        uid: `${item.product.id}-${idx}`,
+        product: item.product,
+        code: getProductCode(item.product),
+        copies: Math.max(1, Math.min(999, Math.round(Number(item.quantity) || 1))),
+        gramsPerPack: getDefaultGramsFromProduct(item.product),
+        unitMode: 'g',
+      })),
+    );
+  }, [open, queue]);
 
-  const expandedItems = useMemo(() => {
-    const out: ExpandedLabel[] = [];
+  const totalLabelsCount = useMemo(
+    () => entries.reduce((acc, row) => acc + Math.max(1, row.copies || 1), 0),
+    [entries],
+  );
 
-    queue.forEach((item, qIdx) => {
-      const copies = Math.max(1, Math.min(999, Math.round(Number(item.quantity) || 1)));
-      const code = getProductCode(item.product);
-      const rawDept =
-        departmentNames[item.product.department ?? ''] ??
-        item.product.department ??
-        item.product.category?.name ??
-        'GRAL';
-      const deptAbbr = getDepartmentAbbr4(rawDept);
-      const displayProductName = abbreviateRollProductName(item.product.name, 26);
-      const priceText = formatRollPrice(Number(item.product.sale_price ?? 0));
-      const priceFontPx = getSingleColPriceFontSize(priceText, dims.lh);
-
-      for (let c = 0; c < copies; c++) {
-        out.push({
-          key: `${item.product.id}-${qIdx}-${c}`,
-          displayProductName,
-          priceText,
-          priceFontPx,
-          code,
-          deptAbbr,
+  useEffect(() => {
+    if (!open || entries.length === 0) {
+      setPreviewQrMap({});
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const nextMap: Record<string, string> = {};
+      for (const row of entries) {
+        const payload = buildBulkQrPayload({
+          code: row.code,
+          name: row.product.name,
+          grams: row.gramsPerPack,
+          salePrice: Number(row.product.sale_price ?? 0),
         });
+        try {
+          nextMap[row.uid] = await QRCode.toDataURL(payload, {
+            errorCorrectionLevel: 'H',
+            margin: 1,
+            width: 240,
+            color: { dark: '#000000', light: '#ffffff' },
+          });
+        } catch {
+          nextMap[row.uid] = '';
+        }
       }
-    });
-
-    return out;
-  }, [queue, departmentNames, dims.lh]);
+      if (!cancelled) {
+        setPreviewQrMap(nextMap);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, entries]);
 
   if (!open) return null;
 
-  const resetDefaults = () => {
-    setRollWidthMm('58');
-    setLabelWidthMm('46');
-    setLabelHeightMm('24');
-    setRowGapMm('2');
-    setShowCutLine(false);
-    setLocalError(null);
+  const updateEntryGrams = (uid: string, rawVal: string, unitMode: 'g' | 'kg') => {
+    const parsed = parseFloat(rawVal);
+    const grams = !Number.isFinite(parsed) || parsed < 0
+      ? 0
+      : unitMode === 'kg'
+        ? Math.round(parsed * 1000)
+        : Math.round(parsed);
+    setEntries((prev) =>
+      prev.map((row) => (row.uid === uid ? { ...row, gramsPerPack: Math.max(0, grams) } : row)),
+    );
   };
 
-  const renderSingleLabelHtml = (item: ExpandedLabel, qrSrc: string) => {
-    return `
-      <div class="roll-cell" style="width:${dims.lw}mm;height:${dims.lh}mm;">
-        <div class="roll-product">${escapeRollHtml(item.displayProductName)}</div>
-        <div class="roll-top-row">
-          ${qrSrc ? `<img src="${qrSrc}" alt="${escapeRollHtml(item.code)}" class="roll-qr" style="width:${dims.qrMm}mm;height:${dims.qrMm}mm;" />` : `<div class="roll-qr-empty" style="width:${dims.qrMm}mm;height:${dims.qrMm}mm;"></div>`}
-          <div class="roll-price" style="font-size:${item.priceFontPx}px">${escapeRollHtml(item.priceText)}</div>
-        </div>
-        <div class="roll-bottom-row">
-          <div class="roll-dept-box">${escapeRollHtml(item.deptAbbr)}</div>
-          <div class="roll-code">${escapeRollHtml(item.code)}</div>
-        </div>
-      </div>
-    `;
+  const updateEntryCopies = (uid: string, rawVal: string) => {
+    const parsed = parseInt(rawVal || '1', 10);
+    const copies = Math.max(1, Math.min(999, Number.isFinite(parsed) ? parsed : 1));
+    setEntries((prev) => prev.map((row) => (row.uid === uid ? { ...row, copies } : row)));
   };
 
-  const handlePrintStrip = async () => {
+  const updateEntryUnitMode = (uid: string, unitMode: 'g' | 'kg') => {
+    setEntries((prev) => prev.map((row) => (row.uid === uid ? { ...row, unitMode } : row)));
+  };
+
+  const handlePrintBulkTickets = async () => {
     setLocalError(null);
-    if (expandedItems.length === 0) {
-      setLocalError('No hay etiquetas en la cola para imprimir.');
+    if (entries.length === 0 || totalLabelsCount === 0) {
+      setLocalError('No hay productos a granel en la cola para imprimir.');
       return;
     }
 
+    const rw = Math.max(44, Math.min(110, Number(rollWidthMm) || 58));
+    const gapMm = Math.max(0, Math.min(30, Number(cardGapMm) || 0));
+
     setPrinting(true);
     try {
-      const qrCache = new Map<string, string>();
-      for (const item of expandedItems) {
-        if (!item.code || qrCache.has(item.code)) continue;
-        const qrUrl = await QRCode.toDataURL(item.code, {
-          margin: 0,
-          width: 180,
+      const qrByUid = new Map<string, string>();
+      for (const row of entries) {
+        const payload = buildBulkQrPayload({
+          code: row.code,
+          name: row.product.name,
+          grams: row.gramsPerPack,
+          salePrice: Number(row.product.sale_price ?? 0),
+        });
+        const qrUrl = await QRCode.toDataURL(payload, {
+          errorCorrectionLevel: 'H',
+          margin: 1,
+          width: 320,
           color: { dark: '#000000', light: '#ffffff' },
         });
-        qrCache.set(item.code, qrUrl);
+        qrByUid.set(row.uid, qrUrl);
       }
 
-      const rowsHtml = expandedItems
-        .map((item) => {
-          const qrSrc = qrCache.get(item.code) ?? '';
-          return `
-            <div class="strip-row-slot" style="margin-bottom:${dims.rowGap}mm;">
-              ${renderSingleLabelHtml(item, qrSrc)}
-              ${showCutLine ? `<div class="roll-cut-line"></div>` : ''}
-            </div>
-          `;
-        })
-        .join('');
+      const cardsHtml: string[] = [];
+      for (const row of entries) {
+        const qrSrc = qrByUid.get(row.uid) ?? '';
+        const productTitle = String(row.product.name ?? '').trim().toUpperCase();
+        const gramsLabel =
+          row.gramsPerPack >= 1000
+            ? `${(row.gramsPerPack / 1000).toFixed(row.gramsPerPack % 1000 === 0 ? 0 : 2)} KG (${row.gramsPerPack} g)`
+            : `${row.gramsPerPack} g`;
 
-      const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas en Rollo (1 por fila)</title><style>
-        @page { size: ${dims.rw}mm auto; margin: 0mm; }
+        for (let c = 0; c < row.copies; c++) {
+          cardsHtml.push(`
+            <div class="bulk-ticket-card" style="margin-bottom:${gapMm}mm;">
+              <div class="bulk-header">
+                <img src="${BIENESTAR_MARK_DATA_URL}" alt="Tienda Bienestar" class="bulk-logo-img" />
+                <div class="bulk-brand-stack">
+                  <span class="bulk-brand-top">Tienda</span>
+                  <span class="bulk-brand-main">Bienestar</span>
+                </div>
+              </div>
+              <div class="bulk-qr-wrap">
+                ${qrSrc ? `<img src="${qrSrc}" alt="${escapeHtml(row.code)}" class="bulk-qr-img" />` : ''}
+              </div>
+              <div class="bulk-title">${escapeHtml(productTitle)}</div>
+              ${showGramsSubtitle ? `<div class="bulk-grams-sub">${escapeHtml(gramsLabel)} · ${escapeHtml(row.code)}</div>` : ''}
+            </div>
+          `);
+        }
+      }
+
+      const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas a Granel</title><style>
+        @page { size: ${rw}mm auto; margin: 0mm; }
         * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         html, body {
-          width: ${dims.rw}mm;
+          width: ${rw}mm;
           margin: 0;
           padding: 0;
           background: #fff;
           color: #000;
           font-family: Arial, Helvetica, sans-serif;
         }
-        body { padding: 0.5mm; }
-        .strip-wrap {
+        body {
+          padding: 1.5mm;
+        }
+        .bulk-ticket-card {
           width: 100%;
+          border: 2.2px solid #000;
+          padding: 2.2mm 2mm 2.4mm 2mm;
+          background: #fff;
+          text-align: center;
+          display: block;
+        }
+        .bulk-header {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 1.8mm;
+          margin-bottom: 1.8mm;
+        }
+        .bulk-logo-img {
+          width: 11mm;
+          height: 10mm;
+          flex-shrink: 0;
+          display: block;
+          object-fit: contain;
+        }
+        .bulk-brand-stack {
           display: flex;
           flex-direction: column;
           align-items: flex-start;
+          line-height: 0.95;
         }
-        .strip-row-slot {
-          width: 100%;
-          display: block;
-        }
-        .roll-cell {
-          padding: 0.7mm 0.9mm;
-          text-align: center;
-          display: flex;
-          flex-direction: column;
-          justify-content: space-between;
-          overflow: hidden;
-        }
-        .roll-product {
+        .bulk-brand-top {
+          font-family: Georgia, 'Times New Roman', serif;
           font-size: 7.5px;
-          font-weight: 900;
-          text-transform: uppercase;
-          line-height: 1.05;
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          margin-bottom: 0.4mm;
-          text-align: center;
+          font-weight: 700;
+          margin-bottom: 0.3mm;
+        }
+        .bulk-brand-main {
+          font-family: Georgia, 'Times New Roman', serif;
+          font-size: 13.5px;
+          font-weight: 800;
+          letter-spacing: -0.3px;
+        }
+        .bulk-qr-wrap {
           width: 100%;
-        }
-        .roll-top-row {
           display: flex;
+          justify-content: center;
           align-items: center;
-          justify-content: space-between;
-          gap: 1.2mm;
-          margin: 0.2mm 0;
+          margin: 1mm 0 2mm 0;
         }
-        .roll-qr {
-          flex-shrink: 0;
+        .bulk-qr-img {
+          width: 34mm;
+          height: 34mm;
+          max-width: 100%;
           display: block;
           image-rendering: pixelated;
           image-rendering: crisp-edges;
         }
-        .roll-qr-empty {
-          flex-shrink: 0;
-        }
-        .roll-price {
+        .bulk-title {
+          font-size: 10.5px;
           font-weight: 900;
-          line-height: 0.92;
-          letter-spacing: -0.8px;
-          white-space: nowrap;
-          text-align: center;
-          flex: 1 1 auto;
-        }
-        .roll-bottom-row {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 1mm;
-          margin-top: 0.3mm;
-        }
-        .roll-dept-box {
-          border: 1.2px solid #000;
-          padding: 0.2mm 1.3mm;
-          font-size: 7px;
-          font-weight: 900;
-          letter-spacing: 0.2px;
-          line-height: 1.05;
           text-transform: uppercase;
-          white-space: nowrap;
-          flex-shrink: 0;
+          line-height: 1.12;
+          letter-spacing: 0.2px;
+          word-break: break-word;
+          margin-top: 0.5mm;
         }
-        .roll-code {
+        .bulk-grams-sub {
+          font-size: 7.5px;
+          font-weight: 700;
+          margin-top: 1mm;
           font-family: 'Courier New', Courier, monospace;
-          font-size: 7px;
-          font-weight: 800;
-          letter-spacing: 0.1px;
-          line-height: 1.05;
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          text-align: right;
-          flex: 1 1 auto;
         }
-        .roll-cut-line {
-          width: 100%;
-          height: 0;
-          border-top: 1px dashed #000;
-          margin-top: 0.4mm;
+        @media print {
+          html, body { width: ${rw}mm; margin: 0; }
         }
-        @media print { html, body { width: ${dims.rw}mm; margin: 0; } }
-      </style></head><body><div class="strip-wrap">${rowsHtml}</div><script>
+      </style></head><body>${cardsHtml.join('')}<script>
         (function () {
           function goPrint() { try { window.focus(); window.print(); } catch (e) {} }
           if (document.readyState === 'complete') { setTimeout(goPrint, 200); }
@@ -415,7 +339,7 @@ export default function LabelStripRollModal({
       } else {
         const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
         const url = URL.createObjectURL(blob);
-        const win = window.open(url, '_blank', 'noopener,noreferrer,width=420,height=680');
+        const win = window.open(url, '_blank', 'noopener,noreferrer,width=420,height=720');
         if (win) {
           win.focus();
           win.addEventListener('load', () => URL.revokeObjectURL(url));
@@ -426,42 +350,14 @@ export default function LabelStripRollModal({
       }
 
       if (onPrintedSuccess) {
-        await onPrintedSuccess(expandedItems.length);
+        await onPrintedSuccess(totalLabelsCount);
       }
       onClose();
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'No se pudieron imprimir las etiquetas en tira.');
+      setLocalError(err instanceof Error ? err.message : 'No se pudieron imprimir las etiquetas a granel.');
     } finally {
       setPrinting(false);
     }
-  };
-
-  const renderPreviewCard = (item: ExpandedLabel) => {
-    return (
-      <div
-        style={{
-          width: `${Math.min(240, Math.max(150, dims.lw * 4.5))}px`,
-          height: `${Math.min(115, Math.max(75, dims.lh * 3.1))}px`,
-        }}
-        className="flex flex-col justify-between rounded border border-slate-300 bg-white px-2.5 py-1.5 text-center text-black"
-      >
-        <div className="truncate text-[10px] font-black uppercase tracking-tight">
-          {item.displayProductName}
-        </div>
-        <div className="my-0.5 flex items-center justify-between gap-2">
-          <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center border border-slate-800 text-[8px] font-black">
-            QR
-          </div>
-          <div className="flex-1 truncate text-center text-2xl font-black leading-none tracking-tight">
-            {item.priceText}
-          </div>
-        </div>
-        <div className="flex items-center justify-between gap-2 text-[9px] font-extrabold">
-          <span className="border border-black px-1.5 leading-tight">{item.deptAbbr}</span>
-          <span className="truncate font-mono">{item.code}</span>
-        </div>
-      </div>
-    );
   };
 
   return (
@@ -469,9 +365,9 @@ export default function LabelStripRollModal({
       <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
           <div>
-            <h2 className="text-base font-bold text-slate-900">Etiquetas en tira / rollo (1 etiqueta por fila)</h2>
+            <h2 className="text-base font-bold text-slate-900">Etiquetas a granel con QR y gramaje (formato ticket)</h2>
             <p className="text-xs text-slate-500">
-              Ajusta el ancho útil dentro del rollo, el alto de cada etiqueta y el espacio blanco entre etiquetas para que no se corte.
+              Cada QR codifica el código del producto y el gramaje envasado para lectura en caja, impreso como ticket en rollo.
             </p>
           </div>
           <button
@@ -484,87 +380,128 @@ export default function LabelStripRollModal({
           </button>
         </div>
 
-        <div className="grid flex-1 gap-5 overflow-y-auto p-5 lg:grid-cols-[1.05fr_0.95fr]">
+        <div className="grid flex-1 gap-5 overflow-y-auto p-5 lg:grid-cols-[1.15fr_0.85fr]">
           <div className="space-y-4">
-            <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2">
-              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-700">
-                <SlidersHorizontal size={14} className="text-emerald-600" />
-                <span>1 etiqueta por fila · medidas y espacio blanco</span>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <div className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-700">
+                <Scale size={14} className="text-emerald-600" />
+                <span>Gramaje envasado y copias por producto</span>
               </div>
-              <button
-                type="button"
-                onClick={resetDefaults}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-800"
-              >
-                <RotateCcw size={13} /> Valores base
-              </button>
+
+              {entries.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500">Agrega productos a granel a la cola primero.</p>
+              ) : (
+                <div className="max-h-60 space-y-2.5 overflow-y-auto pr-1">
+                  {entries.map((row) => {
+                    const displayGramInput =
+                      row.unitMode === 'kg'
+                        ? String(Number((row.gramsPerPack / 1000).toFixed(3)))
+                        : String(row.gramsPerPack);
+
+                    return (
+                      <div
+                        key={row.uid}
+                        className="rounded-lg border border-slate-200 bg-white p-2.5 shadow-2xs"
+                      >
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-extrabold uppercase text-slate-800">
+                            {row.product.name}
+                          </span>
+                          <span className="flex-shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600">
+                            {row.code}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                          <label className="block text-[11px] font-semibold text-slate-600">
+                            Gramaje envasado
+                            <input
+                              type="number"
+                              min="0"
+                              step={row.unitMode === 'kg' ? '0.05' : '10'}
+                              value={displayGramInput}
+                              onChange={(e) => updateEntryGrams(row.uid, e.target.value, row.unitMode)}
+                              className="mt-1 w-full rounded border border-slate-200 px-2 py-1 text-xs font-bold text-slate-800 outline-none focus:border-emerald-500"
+                            />
+                          </label>
+
+                          <label className="block text-[11px] font-semibold text-slate-600">
+                            Unidad
+                            <select
+                              value={row.unitMode}
+                              onChange={(e) => updateEntryUnitMode(row.uid, e.target.value as 'g' | 'kg')}
+                              className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs font-bold text-slate-800 outline-none focus:border-emerald-500"
+                            >
+                              <option value="g">Gramos (g)</option>
+                              <option value="kg">Kilogramos (kg)</option>
+                            </select>
+                          </label>
+
+                          <label className="block text-[11px] font-semibold text-slate-600">
+                            Etiquetas (copias)
+                            <input
+                              type="number"
+                              min="1"
+                              max="999"
+                              step="1"
+                              value={row.copies}
+                              onChange={(e) => updateEntryCopies(row.uid, e.target.value)}
+                              className="mt-1 w-full rounded border border-slate-200 px-2 py-1 text-xs font-bold text-slate-800 outline-none focus:border-emerald-500"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="mt-1.5 truncate font-mono text-[10px] text-slate-400">
+                          QR: {buildBulkQrPayload({ code: row.code, name: row.product.name, grams: row.gramsPerPack, salePrice: Number(row.product.sale_price ?? 0) })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <label className="block text-xs font-semibold text-slate-600">
-                Ancho del rollo (mm)
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <div className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-700">
+                <SlidersHorizontal size={14} className="text-emerald-600" />
+                <span>Ajuste de rollo / ticket</span>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-xs font-semibold text-slate-600">
+                  Ancho del rollo (mm)
+                  <input
+                    type="number"
+                    min="44"
+                    max="110"
+                    step="1"
+                    value={rollWidthMm}
+                    onChange={(e) => setRollWidthMm(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-800 outline-none focus:border-emerald-500"
+                  />
+                </label>
+
+                <label className="block text-xs font-semibold text-slate-600">
+                  Separación entre tickets (mm)
+                  <input
+                    type="number"
+                    min="0"
+                    max="30"
+                    step="1"
+                    value={cardGapMm}
+                    onChange={(e) => setCardGapMm(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-800 outline-none focus:border-emerald-500"
+                  />
+                </label>
+              </div>
+
+              <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
                 <input
-                  type="number"
-                  min="40"
-                  max="120"
-                  step="0.5"
-                  value={rollWidthMm}
-                  onChange={(e) => setRollWidthMm(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-2 text-sm text-slate-800 outline-none focus:border-emerald-500"
+                  type="checkbox"
+                  checked={showGramsSubtitle}
+                  onChange={(e) => setShowGramsSubtitle(e.target.checked)}
                 />
+                Mostrar línea pequeña con gramaje y código debajo del nombre (desactivado = igual a la imagen)
               </label>
-
-              <label className="block text-xs font-semibold text-slate-600">
-                Ancho impreso de etiqueta (mm)
-                <input
-                  type="number"
-                  min="20"
-                  max="110"
-                  step="0.5"
-                  value={labelWidthMm}
-                  onChange={(e) => setLabelWidthMm(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-2 text-sm text-slate-800 outline-none focus:border-emerald-500"
-                />
-              </label>
-
-              <label className="block text-xs font-semibold text-slate-600">
-                Alto de cada etiqueta (mm)
-                <input
-                  type="number"
-                  min="14"
-                  max="120"
-                  step="0.5"
-                  value={labelHeightMm}
-                  onChange={(e) => setLabelHeightMm(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-2 text-sm text-slate-800 outline-none focus:border-emerald-500"
-                />
-              </label>
-
-              <label className="block text-xs font-semibold text-slate-600">
-                Espacio blanco entre etiquetas (mm)
-                <input
-                  type="number"
-                  min="0"
-                  max="40"
-                  step="0.5"
-                  value={rowGapMm}
-                  onChange={(e) => setRowGapMm(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-2 text-sm text-slate-800 outline-none focus:border-emerald-500"
-                />
-              </label>
-            </div>
-
-            <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 p-3 text-xs font-medium text-slate-700">
-              <input
-                type="checkbox"
-                checked={showCutLine}
-                onChange={(e) => setShowCutLine(e.target.checked)}
-              />
-              Imprimir línea punteada de corte en el espacio blanco entre etiquetas
-            </label>
-
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-              <b>Si ves recorte a la derecha o empalme entre etiquetas:</b> baja un poco <b>Ancho impreso de etiqueta (mm)</b> (por ejemplo a 44–46 mm en rollo de 58 mm) y ajusta <b>Alto de cada etiqueta (mm)</b> + <b>Espacio blanco entre etiquetas (mm)</b> al alto real de cada etiqueta y su separación.
             </div>
 
             {localError && (
@@ -574,36 +511,53 @@ export default function LabelStripRollModal({
 
           <div className="flex flex-col rounded-xl border border-slate-200 bg-slate-100 p-4">
             <div className="mb-3 flex items-center justify-between text-xs font-bold uppercase tracking-wide text-slate-600">
-              <span className="flex items-center gap-1.5">
-                <Square size={14} className="text-emerald-600" />
-                Vista previa ({expandedItems.length} etiq. · 1 por fila)
-              </span>
-              <span>{dims.lw} / {dims.rw} mm</span>
+              <span>Vista previa ticket ({totalLabelsCount} etiq.)</span>
+              <span>{rollWidthMm} mm</span>
             </div>
 
-            <div className="max-h-[350px] flex-1 overflow-y-auto rounded-lg border border-dashed border-slate-300 bg-slate-200/70 p-3">
-              {expandedItems.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-500">Agrega productos a la cola primero.</div>
+            <div className="max-h-[420px] flex-1 space-y-3 overflow-y-auto rounded-lg border border-dashed border-slate-300 bg-slate-200/70 p-3">
+              {entries.length === 0 ? (
+                <div className="py-14 text-center text-xs text-slate-500">Agrega productos a la cola primero.</div>
               ) : (
-                <div className="mx-auto flex w-fit flex-col items-center bg-white px-2.5 py-2 shadow-sm">
-                  {expandedItems.map((item) => (
-                    <div
-                      key={item.key}
-                      style={{ marginBottom: `${Math.min(28, dims.rowGap * 2.5)}px` }}
-                      className="flex flex-col items-center"
-                    >
-                      {renderPreviewCard(item)}
-                      {dims.rowGap > 0 && (
-                        <div className="mt-0.5 text-[9px] font-medium text-slate-400">
-                          — espacio blanco ({dims.rowGap} mm) —
+                entries.map((row) => (
+                  <div
+                    key={row.uid}
+                    style={{ marginBottom: `${Math.min(24, Math.max(4, Number(cardGapMm) * 2))}px` }}
+                    className="mx-auto w-[210px] border-2 border-black bg-white p-2.5 text-center text-black shadow-xs"
+                  >
+                    <div className="mb-1.5 flex items-center justify-center gap-1.5">
+                      <img src={BIENESTAR_MARK_DATA_URL} alt="Tienda Bienestar" className="h-7 w-7 object-contain" />
+                      <div className="flex flex-col items-start leading-none">
+                        <span className="font-serif text-[9px] font-bold">Tienda</span>
+                        <span className="font-serif text-sm font-extrabold tracking-tight">Bienestar</span>
+                      </div>
+                    </div>
+
+                    <div className="my-1.5 flex justify-center">
+                      {previewQrMap[row.uid] ? (
+                        <img
+                          src={previewQrMap[row.uid]}
+                          alt={row.code}
+                          className="h-32 w-32 object-contain"
+                        />
+                      ) : (
+                        <div className="flex h-32 w-32 items-center justify-center border border-slate-400 text-xs font-bold">
+                          QR
                         </div>
                       )}
-                      {showCutLine && (
-                        <div className="mt-0.5 w-full border-t border-dashed border-black" />
-                      )}
                     </div>
-                  ))}
-                </div>
+
+                    <div className="text-xs font-black uppercase tracking-tight">
+                      {String(row.product.name ?? '').trim().toUpperCase()}
+                    </div>
+
+                    {showGramsSubtitle && (
+                      <div className="mt-1 font-mono text-[10px] font-bold text-slate-700">
+                        {row.gramsPerPack} g · {row.code}
+                      </div>
+                    )}
+                  </div>
+                ))
               )}
             </div>
           </div>
@@ -613,9 +567,9 @@ export default function LabelStripRollModal({
           <Button variant="secondary" onClick={onClose} disabled={printing}>
             Cancelar
           </Button>
-          <Button onClick={() => void handlePrintStrip()} disabled={printing || expandedItems.length === 0}>
+          <Button onClick={() => void handlePrintBulkTickets()} disabled={printing || totalLabelsCount === 0}>
             <Printer size={15} />
-            {printing ? 'Imprimiendo tira...' : `Imprimir tira (${expandedItems.length})`}
+            {printing ? 'Imprimiendo...' : `Imprimir ticket granel (${totalLabelsCount})`}
           </Button>
         </div>
       </div>
