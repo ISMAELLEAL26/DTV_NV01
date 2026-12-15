@@ -1090,7 +1090,7 @@ export default function POSSubMenu({ onTurnChange }: Props) {
         </Modal>
 
         {/* Close turn — step 1: breakdown */}
-        <Modal open={closeOpen && !closeConfirm} onClose={() => setCloseOpen(false)} title="Corte de caja — Arqueo" size="md">
+        <Modal open={closeOpen && !closeConfirm} onClose={() => setCloseOpen(false)} title="Corte de caja — Arqueo" size="xl">
           <div className="space-y-4">
             {/* Paso 1 obligatorio: Retiros parciales por departamento (integrado en la misma ventana, sin ventana flotante) */}
             <div className={`rounded-xl border p-3.5 ${allPartialsCompleted ? 'border-emerald-200 bg-emerald-50/50' : 'border-amber-300 bg-amber-50/60'}`}>
@@ -1136,9 +1136,9 @@ export default function POSSubMenu({ onTurnChange }: Props) {
                               : 'border-slate-200 bg-white'
                         }`}
                       >
-                        <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[1.35fr_0.9fr_0.95fr_0.8fr_0.75fr]">
-                          <div>
-                            <div className="text-xs font-extrabold text-slate-900">{dept}</div>
+                        <div className="grid grid-cols-1 items-center gap-2.5 md:grid-cols-[1.3fr_0.95fr_1.1fr_0.75fr_0.7fr]">
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold leading-snug text-slate-900 break-words">{dept}</div>
                             {isDone && record && (
                               <div className="font-mono text-[10px] font-bold text-emerald-700">
                                 Folio: {record.folio}
@@ -1146,17 +1146,17 @@ export default function POSSubMenu({ onTurnChange }: Props) {
                             )}
                           </div>
 
-                          <div className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-center">
+                          <div className="min-w-0 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-center">
                             <div className="text-[9px] font-bold uppercase text-slate-500">Sugerido</div>
-                            <div className="text-xs font-extrabold text-slate-900">
+                            <div className="text-xs font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
                               {formatCurrency(suggested, currencySymbol)}
                             </div>
                           </div>
 
-                          <div className="rounded border border-slate-200 bg-white px-2 py-1">
+                          <div className="min-w-[106px] rounded border border-slate-200 bg-white px-2 py-1">
                             <div className="text-center text-[9px] font-bold uppercase text-slate-500">Retiro</div>
                             {isDone && record ? (
-                              <div className="text-center text-xs font-extrabold text-emerald-700">
+                              <div className="text-center text-xs font-extrabold text-emerald-700 tabular-nums whitespace-nowrap">
                                 {formatCurrency(record.withdrawnAmount, currencySymbol)}
                               </div>
                             ) : (
@@ -1167,7 +1167,7 @@ export default function POSSubMenu({ onTurnChange }: Props) {
                                 value={rawInput}
                                 onChange={(e) => setPartialInputs((prev) => ({ ...prev, [dept]: e.target.value }))}
                                 placeholder="0.00"
-                                className="w-full rounded border border-slate-300 px-1.5 py-0.5 text-center text-xs font-bold text-slate-900 focus:border-blue-500 focus:outline-none"
+                                className="w-full min-w-[88px] rounded border border-slate-300 px-2 py-1 text-center text-xs font-bold text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none"
                               />
                             )}
                           </div>
