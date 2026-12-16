@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { Barcode, Image as ImageIcon, PackageCheck, Plus, Printer, Scale, Search, Trash2 } from 'lucide-react';
+import { Barcode, Image as ImageIcon, PackageCheck, Plus, Printer, RotateCcw, Scale, Search, Trash2, Upload } from 'lucide-react';
 import Button from './Button';
 import { matchesQuery } from '../lib/search';
 import type { Product } from '../lib/types';
@@ -39,18 +39,19 @@ interface GranelLabelsTabProps {
   onPrintedSuccess?: (totalCount: number) => Promise<void> | void;
 }
 
-const DEFAULT_ROLL_LOGO_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(`
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 115" width="360" height="115">
-  <circle cx="58" cy="56" r="44" fill="#E8D8A6"/>
-  <path d="M58 14 C69 27, 72 45, 62 63 C51 47, 49 28, 58 14 Z" fill="#A6822A"/>
-  <path d="M22 33 C36 39, 43 52, 39 67 C25 60, 19 47, 22 33 Z" fill="#6B1435"/>
-  <ellipse cx="33" cy="65" rx="13" ry="8" transform="rotate(18 33 65)" fill="#1E1E1E"/>
-  <circle cx="77" cy="49" r="10" fill="#8C1D40"/>
-  <circle cx="88" cy="62" r="9" fill="#8C1D40"/>
-  <path d="M16 68 C42 66, 68 78, 96 92 C72 106, 36 104, 16 68 Z" fill="#134E3A"/>
-  <path d="M44 96 C66 82, 86 78, 102 82 C90 100, 66 105, 44 96 Z" fill="#1B6B50"/>
-  <text x="215" y="45" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="25" fill="#A6822A">Tienda</text>
-  <text x="225" y="88" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="44" fill="#6B1435">Bienestar</text>
+const CUSTOM_LOGO_STORAGE_KEY = 'dtv_granel_roll_logo_v1';
+
+const DEFAULT_BIENESTAR_LOGO_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 200" width="680" height="200">
+  <circle cx="96" cy="100" r="76" fill="#000000"/>
+  <path d="M96 30 C112 52, 116 80, 102 108 C85 83, 82 54, 96 30 Z" fill="#FFFFFF"/>
+  <path d="M44 58 C66 68, 76 88, 70 112 C48 101, 40 81, 44 58 Z" fill="#FFFFFF"/>
+  <ellipse cx="62" cy="110" rx="18" ry="11" transform="rotate(18 62 110)" fill="#FFFFFF"/>
+  <circle cx="126" cy="84" r="14" fill="#FFFFFF"/>
+  <circle cx="142" cy="104" r="12" fill="#FFFFFF"/>
+  <path d="M36 114 C74 110, 114 128, 154 150 C118 172, 66 168, 36 114 Z" fill="#FFFFFF"/>
+  <text x="435" y="72" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="44" fill="#000000">Tienda</text>
+  <text x="435" y="148" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-weight="800" font-size="86" letter-spacing="-1.5" fill="#000000">Bienestar</text>
 </svg>
 `)}`;
 
@@ -64,18 +65,129 @@ function escapeHtml(value: string): string {
   }[ch] ?? ch));
 }
 
-function getLogoSrc(): string {
+function getStoredOrDefaultLogo(): string {
   try {
-    return window.localStorage.getItem('pos_label_logo_data_url') || DEFAULT_ROLL_LOGO_SVG;
+    const saved = window.localStorage.getItem(CUSTOM_LOGO_STORAGE_KEY);
+    if (saved && saved.trim()) return saved.trim();
+    const legacy = window.localStorage.getItem('pos_label_logo_data_url');
+    if (legacy && legacy.trim()) return legacy.trim();
   } catch {
-    return DEFAULT_ROLL_LOGO_SVG;
+    // ignore storage errors
   }
+  return DEFAULT_BIENESTAR_LOGO_SVG;
 }
 
 export function getBarcode1Only(product: Product | null | undefined, fallback = ''): string {
   const b1 = String(product?.barcode ?? '').trim();
   if (b1) return b1;
   return String(fallback ?? '').trim();
+}
+
+function abbreviateSingleLineName(rawName: string, maxLen = 24): string {
+  const normalized = String(rawName ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+  if (!normalized) return '';
+  if (normalized.length <= maxLen) return normalized;
+
+  const abbr: Record<string, string> = {
+    ACEITE: 'ACT.',
+    ACONDICIONADOR: 'ACOND.',
+    AGUA: 'AG.',
+    ALIMENTO: 'ALIM.',
+    AMARILLO: 'AMAR.',
+    ARROZ: 'ARR.',
+    ATUN: 'AT.',
+    AZUCAR: 'AZUC.',
+    BEBIDA: 'BEB.',
+    BLANCO: 'BLCO.',
+    BOLSA: 'BSA.',
+    BOTELLA: 'BOT.',
+    CAFE: 'CAF.',
+    CAJA: 'CJA.',
+    CHILE: 'CHL.',
+    CHOCOLATE: 'CHOC.',
+    CLASICO: 'CLAS.',
+    CLASICA: 'CLAS.',
+    CON: 'C/',
+    CREMA: 'CRM.',
+    DE: 'D/',
+    DESINFECTANTE: 'DESINF.',
+    DETERGENTE: 'DET.',
+    DULCE: 'DLC.',
+    EMPAQUE: 'EMP.',
+    ESPECIAL: 'ESP.',
+    EXTRA: 'EXT.',
+    FAMILIAR: 'FAM.',
+    FRESA: 'FRS.',
+    FRIJOL: 'FRJ.',
+    GALLETA: 'GALL.',
+    GALLETAS: 'GALL.',
+    GRANDE: 'GDE.',
+    GUAJILLO: 'GUAJ.',
+    HARINA: 'HAR.',
+    INSTANTANEO: 'INST.',
+    INSTANTANEA: 'INST.',
+    JABON: 'JAB.',
+    JUGO: 'JGO.',
+    KILOGRAMO: 'KG',
+    KILOGRAMOS: 'KG',
+    LATA: 'LTA.',
+    LECHE: 'LCH.',
+    LIMON: 'LIM.',
+    LIMPIADOR: 'LIMP.',
+    LIQUIDO: 'LIQ.',
+    LIQUIDA: 'LIQ.',
+    LITRO: 'LT',
+    LITROS: 'LT',
+    MANTECA: 'MANT.',
+    MANZANA: 'MANZ.',
+    MAYONESA: 'MAY.',
+    MEDIANO: 'MED.',
+    MEDIANA: 'MED.',
+    MILILITROS: 'ML',
+    NATURAL: 'NAT.',
+    NEGRO: 'NGO.',
+    ORIGINAL: 'ORIG.',
+    PAQUETE: 'PAQ.',
+    PASTA: 'PST.',
+    PEQUENO: 'PEQ.',
+    PEQUENA: 'PEQ.',
+    PIEZA: 'PZA.',
+    PIEZAS: 'PZAS.',
+    POLVO: 'PLV.',
+    PROTECCION: 'PROT.',
+    PURO: 'PRO.',
+    PURA: 'PRA.',
+    REFRESCO: 'REF.',
+    REGULAR: 'REG.',
+    ROLLO: 'RLL.',
+    SABOR: 'SAB.',
+    SALSA: 'SLS.',
+    SHAMPOO: 'SHAMP.',
+    SIN: 'S/',
+    SUAVIZANTE: 'SUAV.',
+    TRADICIONAL: 'TRAD.',
+    VAINILLA: 'VAIN.',
+    VEGETAL: 'VEG.',
+    VERDE: 'VDE.',
+  };
+
+  const words = normalized.split(' ').map((w) => {
+    const plain = w.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return abbr[plain] ?? w;
+  });
+
+  let joined = words.join(' ');
+  if (joined.length <= maxLen) return joined;
+
+  joined = words
+    .map((w) => (w.endsWith('.') || w.endsWith('/') || w.length <= 4 ? w : `${w.slice(0, 3)}.`))
+    .join(' ');
+
+  if (joined.length <= maxLen) return joined;
+  return `${joined.slice(0, maxLen - 1).trimEnd()}.`;
 }
 
 function isBulkProduct(product: Product | null): boolean {
@@ -114,7 +226,7 @@ function calculateGramsFromMoney(product: Product | null, money: number, fallbac
 
 /**
  * - Si es PZ: el QR contiene ÚNICAMENTE el Código de barras 1 (nada más).
- * - Si es GRANEL: el QR contiene la estructura para que el POS lea el Código de barras 1, gramos, kg e importe.
+ * - Si es GRANEL: el QR contiene el código de barras 1, gramos, kg e importe para venta automática.
  */
 export function buildGranelQrPayload(params: {
   mode: GranelSaleMode;
@@ -131,7 +243,7 @@ export function buildGranelQrPayload(params: {
   const cleanGrams = Math.max(0, Math.round(Number(params.grams) || 0));
   const kg = Number((cleanGrams / 1000).toFixed(4));
   const cleanPieces = Math.max(1, Math.round(Number(params.pieces) || 1));
-  const cleanName = String(params.name ?? '').trim().toUpperCase().replace(/\|/g, '/');
+  const cleanName = abbreviateSingleLineName(params.name, 24).replace(/\|/g, '/');
   const price = Number(Number(params.salePrice) || 0).toFixed(2);
   return `DTVQR|TIPO:GRANEL|COD:${cleanBarcode1}|GR:${cleanGrams}|KG:${kg}|PZ:${cleanPieces}|PRECIO:${price}|PROD:${cleanName}`;
 }
@@ -188,6 +300,7 @@ export default function GranelLabelsTab({
   onPrintedSuccess,
 }: GranelLabelsTabProps) {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const logoFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -202,13 +315,12 @@ export default function GranelLabelsTab({
   const [piecesInput, setPiecesInput] = useState('1');
   const [labelsToPrint, setLabelsToPrint] = useState('1');
 
+  const [rollLogoSrc, setRollLogoSrc] = useState<string>(() => getStoredOrDefaultLogo());
   const [rollWidthMm, setRollWidthMm] = useState('58');
   const [jobs, setJobs] = useState<GranelLabelJob[]>([]);
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
   const [printing, setPrinting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-
-  const rollLogoSrc = useMemo(() => getLogoSrc(), []);
 
   const matchingProducts = useMemo(() => {
     const q = searchQuery.trim();
@@ -218,11 +330,40 @@ export default function GranelLabelsTab({
       .slice(0, 10);
   }, [products, searchQuery]);
 
+  const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      setRollLogoSrc(dataUrl);
+      try {
+        window.localStorage.setItem(CUSTOM_LOGO_STORAGE_KEY, dataUrl);
+      } catch {
+        // ignore storage quota errors
+      }
+      setStatusMsg('Logo de etiqueta actualizado.');
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleResetLogo = () => {
+    setRollLogoSrc(DEFAULT_BIENESTAR_LOGO_SVG);
+    try {
+      window.localStorage.removeItem(CUSTOM_LOGO_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    setStatusMsg('Logo restaurado al predeterminado de Tienda Bienestar.');
+  };
+
   const applyProductSelection = (product: Product) => {
     setSelectedProduct(product);
     const b1 = getBarcode1Only(product);
     setManualBarcode1(b1);
-    setManualName(String(product.name ?? '').toUpperCase());
+    setManualName(abbreviateSingleLineName(product.name, 24));
     const prodPrice = Number(product.sale_price ?? 0);
     setManualUnitPrice(String(prodPrice));
     setSearchQuery('');
@@ -282,12 +423,13 @@ export default function GranelLabelsTab({
   const handleAddJob = () => {
     setStatusMsg(null);
     const barcode1 = getBarcode1Only(selectedProduct, manualBarcode1).toUpperCase();
-    const name = (selectedProduct ? selectedProduct.name : manualName).trim().toUpperCase();
+    const rawName = selectedProduct ? selectedProduct.name : manualName;
+    const shortName = abbreviateSingleLineName(rawName, 24) || barcode1;
     const imageUrl = selectedProduct?.image_url ?? null;
     const basePrice = Number(selectedProduct?.sale_price ?? manualUnitPrice) || 0;
     const copies = Math.max(1, Math.min(999, Math.round(Number(labelsToPrint) || 1)));
 
-    if (!barcode1 && !name) {
+    if (!barcode1 && !shortName) {
       setStatusMsg('Escanea o busca un producto con Código de barras 1.');
       return;
     }
@@ -299,7 +441,7 @@ export default function GranelLabelsTab({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         product: selectedProduct,
         barcode1: barcode1 || 'SIN-COD1',
-        productName: name || barcode1,
+        productName: shortName,
         imageUrl,
         unitPrice: basePrice,
         amountMoney: finalPrice,
@@ -326,7 +468,7 @@ export default function GranelLabelsTab({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         product: selectedProduct,
         barcode1: barcode1 || 'SIN-COD1',
-        productName: name || barcode1,
+        productName: shortName,
         imageUrl,
         unitPrice: basePrice,
         amountMoney: Number(finalMoney.toFixed(2)),
@@ -390,7 +532,7 @@ export default function GranelLabelsTab({
     }
 
     const rw = Math.max(44, Math.min(110, Number(rollWidthMm) || 58));
-    const logoSrc = getLogoSrc();
+    const activeLogoSrc = getStoredOrDefaultLogo();
 
     setPrinting(true);
     try {
@@ -417,23 +559,23 @@ export default function GranelLabelsTab({
       for (const item of jobs) {
         const qrSrc = qrById.get(item.id) ?? '';
         const count = Math.max(1, Math.min(999, Math.round(Number(item.labelsToPrint) || 1)));
-        const priceLabel = formatMoneyShort(item.amountMoney);
-        const detailText =
+        const singleLineName = abbreviateSingleLineName(item.productName, 24);
+        const infoText =
           item.mode === 'GRANEL'
-            ? `${priceLabel} · ${item.grams}g (${item.kg}kg) · ${item.barcode1}`
-            : `${priceLabel} · ${item.barcode1}`;
+            ? `${formatMoneyShort(item.amountMoney)} · ${item.grams}g (${item.kg}kg) · ${item.barcode1}`
+            : `PZ · ${item.barcode1}`;
 
         for (let i = 0; i < count; i++) {
           cards.push(`
             <div class="granel-strip-item">
               <div class="granel-logo-wrap">
-                <img src="${logoSrc}" alt="Tienda Bienestar" class="granel-logo" />
+                <img src="${activeLogoSrc}" alt="Tienda Bienestar" class="granel-logo" />
               </div>
               <div class="granel-qr-wrap">
                 ${qrSrc ? `<img src="${qrSrc}" alt="${escapeHtml(item.barcode1)}" class="granel-qr" />` : ''}
               </div>
-              <div class="granel-name">${escapeHtml(item.productName)}</div>
-              <div class="granel-info">${escapeHtml(detailText)}</div>
+              <div class="granel-name">${escapeHtml(singleLineName)}</div>
+              <div class="granel-info">${escapeHtml(infoText)}</div>
               <div class="granel-cut">----------------------------------------</div>
             </div>
           `);
@@ -444,20 +586,18 @@ export default function GranelLabelsTab({
         @page { size: ${rw}mm auto; margin: 0mm; }
         * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         html, body {
-          width: ${rw}mm;
+          width: 100%;
           max-width: ${rw}mm;
-          min-width: ${rw}mm;
           margin: 0;
           padding: 0;
-          overflow: hidden;
           background: #fff;
           color: #000;
           font-family: Arial, Helvetica, sans-serif;
+          text-align: center;
         }
         .granel-strip-item {
           width: 100%;
-          max-width: 100%;
-          padding: 0 1mm;
+          padding: 0;
           margin: 0;
           background: #fff;
           text-align: center;
@@ -476,9 +616,10 @@ export default function GranelLabelsTab({
         .granel-logo {
           width: 100%;
           max-width: 100%;
-          max-height: 11mm;
+          max-height: 12mm;
           height: auto;
           display: block;
+          margin: 0 auto;
           object-fit: contain;
         }
         .granel-qr-wrap {
@@ -492,6 +633,7 @@ export default function GranelLabelsTab({
           width: 19mm;
           height: 19mm;
           display: block;
+          margin: 0 auto;
           image-rendering: pixelated;
           image-rendering: crisp-edges;
         }
@@ -500,8 +642,11 @@ export default function GranelLabelsTab({
           font-size: 9.5px;
           font-weight: 900;
           text-transform: uppercase;
-          line-height: 1.08;
-          word-break: break-word;
+          line-height: 1.05;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: clip;
+          text-align: center;
         }
         .granel-info {
           width: 100%;
@@ -509,7 +654,10 @@ export default function GranelLabelsTab({
           font-weight: 800;
           margin-top: 0.3mm;
           font-family: 'Courier New', Courier, monospace;
-          word-break: break-all;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: clip;
+          text-align: center;
         }
         .granel-cut {
           width: 100%;
@@ -520,15 +668,14 @@ export default function GranelLabelsTab({
           white-space: nowrap;
           margin: 0.5mm 0 0 0;
           padding: 0;
+          text-align: center;
         }
         @media print {
           html, body {
-            width: ${rw}mm;
+            width: 100%;
             max-width: ${rw}mm;
-            min-width: ${rw}mm;
             margin: 0;
             padding: 0;
-            overflow: hidden;
           }
         }
       </style></head><body>${cards.join('')}<script>
@@ -579,11 +726,38 @@ export default function GranelLabelsTab({
     <div className="grid gap-5 lg:grid-cols-[1.2fr_0.8fr]">
       <div className="space-y-4">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
               <Barcode size={16} className="text-emerald-600" />
               Buscar o escanear por Código de barras 1
             </h3>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                ref={logoFileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleLogoFileChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => logoFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+              >
+                <Upload size={12} /> Cambiar logo
+              </button>
+              {rollLogoSrc !== DEFAULT_BIENESTAR_LOGO_SVG && (
+                <button
+                  type="button"
+                  onClick={handleResetLogo}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-100"
+                  title="Restaurar logo Tienda Bienestar"
+                >
+                  <RotateCcw size={12} /> Default
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="relative">
@@ -787,8 +961,8 @@ export default function GranelLabelsTab({
           <div className="flex items-center justify-between pt-1">
             <span className="text-[11px] text-slate-500">
               {mode === 'GRANEL'
-                ? 'QR incluye Código de barras 1 y peso/importe para venta automática.'
-                : 'QR incluye únicamente el Código de barras 1.'}
+                ? 'QR con COD1, peso e importe para venta automática.'
+                : 'PZ: QR con COD1 únicamente y sin precio en etiqueta.'}
             </span>
             <Button type="button" onClick={handleAddJob}>
               <Plus size={14} /> Agregar etiqueta
@@ -815,7 +989,7 @@ export default function GranelLabelsTab({
                   key={item.id}
                   className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
                 >
-                  <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center overflow-hidden rounded bg-white border border-slate-200">
+                  <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center overflow-hidden rounded border border-slate-200 bg-white">
                     {item.imageUrl ? (
                       <img src={item.imageUrl} alt={item.productName} className="h-full w-full object-cover" />
                     ) : (
@@ -830,8 +1004,9 @@ export default function GranelLabelsTab({
                       </span>
                     </div>
                     <div className="font-mono text-[11px] text-slate-600">
-                      COD1: {item.barcode1} · {formatMoneyShort(item.amountMoney)}
-                      {item.mode === 'GRANEL' ? ` · ${item.grams}g (${item.kg}kg)` : ''} · ×{item.labelsToPrint}
+                      {item.mode === 'GRANEL'
+                        ? `${formatMoneyShort(item.amountMoney)} · ${item.grams}g (${item.kg}kg) · COD1: ${item.barcode1}`
+                        : `PZ · COD1: ${item.barcode1}`} · ×{item.labelsToPrint}
                     </div>
                   </div>
                   <button
@@ -886,48 +1061,55 @@ export default function GranelLabelsTab({
         <div className="max-h-[460px] flex-1 overflow-y-auto rounded-lg bg-white p-0">
           {jobs.length === 0 ? (
             <div className="py-16 text-center text-xs text-slate-500">
-              Aquí verás la etiqueta en rollo ajustada al ancho con logo, QR, foto de referencia y línea de corte.
+              Vista previa centrada con logo de Tienda Bienestar, QR, nombre en 1 renglón y línea de corte.
             </div>
           ) : (
-            jobs.map((item) => (
-              <div key={item.id} className="w-full bg-white text-center text-black">
-                <div className="flex w-full justify-center">
-                  <img
-                    src={rollLogoSrc}
-                    alt="Tienda Bienestar"
-                    className="h-11 w-full max-w-[230px] object-contain"
-                  />
-                </div>
+            jobs.map((item) => {
+              const singleLineName = abbreviateSingleLineName(item.productName, 24);
+              const infoText =
+                item.mode === 'GRANEL'
+                  ? `${formatMoneyShort(item.amountMoney)} · ${item.grams}g (${item.kg}kg) · ${item.barcode1}`
+                  : `PZ · ${item.barcode1}`;
 
-                <div className="my-1 flex w-full items-center justify-center gap-2 px-2">
-                  {item.imageUrl && (
+              return (
+                <div key={item.id} className="w-full bg-white text-center text-black">
+                  <div className="flex w-full justify-center">
                     <img
-                      src={item.imageUrl}
-                      alt={item.productName}
-                      className="h-14 w-14 rounded object-cover"
+                      src={rollLogoSrc}
+                      alt="Tienda Bienestar"
+                      className="mx-auto h-11 w-full max-w-[230px] object-contain"
                     />
-                  )}
-                  {qrMap[item.id] ? (
-                    <img src={qrMap[item.id]} alt={item.barcode1} className="h-20 w-20 object-contain" />
-                  ) : (
-                    <div className="flex h-20 w-20 items-center justify-center text-xs font-bold">
-                      QR
-                    </div>
-                  )}
-                </div>
+                  </div>
 
-                <div className="w-full px-1 text-xs font-black uppercase tracking-tight">
-                  {item.productName}
+                  <div className="my-1 flex w-full items-center justify-center gap-2 px-2">
+                    {item.imageUrl && (
+                      <img
+                        src={item.imageUrl}
+                        alt={singleLineName}
+                        className="h-12 w-12 rounded object-cover"
+                      />
+                    )}
+                    {qrMap[item.id] ? (
+                      <img src={qrMap[item.id]} alt={item.barcode1} className="h-20 w-20 object-contain" />
+                    ) : (
+                      <div className="flex h-20 w-20 items-center justify-center text-xs font-bold">
+                        QR
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="w-full truncate px-1 text-center text-xs font-black uppercase tracking-tight">
+                    {singleLineName}
+                  </div>
+                  <div className="mt-0.5 w-full truncate px-1 text-center font-mono text-[10px] font-bold text-slate-700">
+                    {infoText}
+                  </div>
+                  <div className="mt-1 overflow-hidden whitespace-nowrap text-center font-mono text-[10px] tracking-tighter text-slate-700">
+                    ----------------------------------------
+                  </div>
                 </div>
-                <div className="mt-0.5 w-full px-1 font-mono text-[10px] font-bold text-slate-700">
-                  {formatMoneyShort(item.amountMoney)}
-                  {item.mode === 'GRANEL' ? ` · ${item.grams}g (${item.kg}kg)` : ''} · {item.barcode1}
-                </div>
-                <div className="mt-1 overflow-hidden whitespace-nowrap font-mono text-[10px] tracking-tighter text-slate-700">
-                  ----------------------------------------
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>
