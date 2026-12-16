@@ -1,15 +1,15 @@
-import BulkPieceRollModal, { type StripQueueItem } from '@/components/BulkPieceRollModal';
-import type { Product } from '@/lib/types';
+import BulkPieceRollModal, { type StripQueueItem } from './BulkPieceRollModal';
+import type { Product } from '../lib/types';
 
-export { buildBulkPieceQrPayload, parseScannedBulkPieceQr } from '@/components/BulkPieceRollModal';
-export type { StripQueueItem, SaleKindMode, ParsedBulkPieceQr } from '@/components/BulkPieceRollModal';
+export { buildBulkPieceQrPayload, parseScannedBulkPieceQr } from './BulkPieceRollModal';
+export type { StripQueueItem, SaleKindMode, ParsedBulkPieceQr } from './BulkPieceRollModal';
 
 interface LabelStripRollModalProps {
   open: boolean;
   onClose: () => void;
   queue: StripQueueItem[];
   products?: Product[];
-  departmentNames: Record<string, string>;
+  departmentNames?: Record<string, string>;
   onPrintedSuccess?: (totalCount: number) => Promise<void> | void;
 }
 
