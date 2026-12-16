@@ -527,6 +527,8 @@ export default function GranelLabelsTab({
       return;
     }
 
+    const rw = Math.max(44, Math.min(110, Number(rollWidthMm) || 58));
+    const innerWidthMm = Math.max(38, rw - 6);
     const activeLogoSrc = getStoredOrDefaultLogo();
 
     setPrinting(true);
@@ -574,11 +576,11 @@ export default function GranelLabelsTab({
       }
 
       const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas Granel</title><style>
-        @page { size: auto; margin: 0mm; }
+        @page { size: ${rw}mm auto; margin: 0mm; }
         * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         html, body {
-          width: 100%;
-          max-width: 100%;
+          width: ${rw}mm;
+          max-width: ${rw}mm;
           margin: 0;
           padding: 0;
           background: #fff;
@@ -587,8 +589,8 @@ export default function GranelLabelsTab({
           text-align: center;
         }
         .roll-item {
-          width: 100%;
-          margin: 0;
+          width: ${innerWidthMm}mm;
+          margin: 0 auto;
           padding: 1mm 0 0 0;
           text-align: center;
           page-break-inside: avoid;
@@ -597,16 +599,16 @@ export default function GranelLabelsTab({
         .roll-logo {
           display: block;
           width: 100%;
-          max-width: 100%;
+          max-width: ${innerWidthMm}mm;
           height: auto;
-          max-height: 15mm;
+          max-height: 12mm;
           margin: 0 auto 1mm auto;
           object-fit: contain;
         }
         .roll-qr {
           display: block;
-          width: 24mm;
-          height: 24mm;
+          width: 21mm;
+          height: 21mm;
           margin: 0 auto 1mm auto;
           image-rendering: pixelated;
           image-rendering: crisp-edges;
@@ -614,36 +616,36 @@ export default function GranelLabelsTab({
         .roll-name {
           width: 100%;
           text-align: center;
-          font-size: 11px;
+          font-size: 9.5px;
           font-weight: 900;
           line-height: 1.1;
           text-transform: uppercase;
           white-space: nowrap;
-          margin: 0;
+          margin: 0 auto;
           padding: 0;
         }
         .roll-info {
           width: 100%;
           text-align: center;
-          font-size: 9px;
+          font-size: 7.5px;
           font-weight: 800;
           line-height: 1.15;
           font-family: 'Courier New', Courier, monospace;
           white-space: nowrap;
-          margin: 0.5mm 0 1.5mm 0;
+          margin: 0.4mm auto 1.2mm auto;
           padding: 0;
         }
         .roll-cut {
           width: 100%;
           height: 0;
-          border-top: 2px dashed #000;
-          margin: 0;
+          border-top: 1.5px dashed #000;
+          margin: 0 auto;
           padding: 0;
         }
         @media print {
           html, body {
-            width: 100%;
-            max-width: 100%;
+            width: ${rw}mm;
+            max-width: ${rw}mm;
             margin: 0;
             padding: 0;
             text-align: center;
@@ -1032,7 +1034,7 @@ export default function GranelLabelsTab({
         <div className="max-h-[460px] flex-1 overflow-y-auto rounded-lg bg-white p-0 text-center">
           {jobs.length === 0 ? (
             <div className="py-16 text-center text-xs text-slate-500">
-              Vista previa centrada al 100% del ancho con logo, QR, nombre en 1 renglón y línea de corte.
+              Vista previa centrada con logo, QR, nombre en 1 renglón y línea de corte.
             </div>
           ) : (
             jobs.map((item) => {
@@ -1043,20 +1045,20 @@ export default function GranelLabelsTab({
                   : `PZ · ${item.barcode1}`;
 
               return (
-                <div key={item.id} className="w-full bg-white text-center text-black">
+                <div key={item.id} className="mx-auto w-full bg-white text-center text-black">
                   <div className="w-full pt-1">
                     <img
                       src={rollLogoSrc}
                       alt="Tienda Bienestar"
-                      className="mx-auto h-12 w-full object-contain"
+                      className="mx-auto h-11 w-auto max-w-[92%] object-contain"
                     />
                   </div>
 
                   <div className="my-1 flex w-full items-center justify-center">
                     {qrMap[item.id] ? (
-                      <img src={qrMap[item.id]} alt={item.barcode1} className="mx-auto h-24 w-24 object-contain" />
+                      <img src={qrMap[item.id]} alt={item.barcode1} className="mx-auto h-20 w-20 object-contain" />
                     ) : (
-                      <div className="mx-auto flex h-24 w-24 items-center justify-center text-xs font-bold">
+                      <div className="mx-auto flex h-20 w-20 items-center justify-center text-xs font-bold">
                         QR
                       </div>
                     )}
@@ -1068,7 +1070,7 @@ export default function GranelLabelsTab({
                   <div className="mt-0.5 w-full truncate px-1 text-center font-mono text-[10px] font-bold text-slate-700">
                     {infoText}
                   </div>
-                  <div className="mt-1.5 w-full border-t-2 border-dashed border-black" />
+                  <div className="mx-auto mt-1 w-11/12 border-t-[1.5px] border-dashed border-black" />
                 </div>
               );
             })
