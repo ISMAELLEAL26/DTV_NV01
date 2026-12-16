@@ -39,19 +39,19 @@ interface GranelLabelsTabProps {
   onPrintedSuccess?: (totalCount: number) => Promise<void> | void;
 }
 
-const CUSTOM_LOGO_STORAGE_KEY = 'dtv_granel_roll_logo_v1';
+const CUSTOM_LOGO_STORAGE_KEY = 'dtv_granel_custom_logo_v2';
 
 const DEFAULT_BIENESTAR_LOGO_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(`
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 200" width="680" height="200">
-  <circle cx="96" cy="100" r="76" fill="#000000"/>
-  <path d="M96 30 C112 52, 116 80, 102 108 C85 83, 82 54, 96 30 Z" fill="#FFFFFF"/>
-  <path d="M44 58 C66 68, 76 88, 70 112 C48 101, 40 81, 44 58 Z" fill="#FFFFFF"/>
-  <ellipse cx="62" cy="110" rx="18" ry="11" transform="rotate(18 62 110)" fill="#FFFFFF"/>
-  <circle cx="126" cy="84" r="14" fill="#FFFFFF"/>
-  <circle cx="142" cy="104" r="12" fill="#FFFFFF"/>
-  <path d="M36 114 C74 110, 114 128, 154 150 C118 172, 66 168, 36 114 Z" fill="#FFFFFF"/>
-  <text x="435" y="72" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="44" fill="#000000">Tienda</text>
-  <text x="435" y="148" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-weight="800" font-size="86" letter-spacing="-1.5" fill="#000000">Bienestar</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 210" width="760" height="210">
+  <circle cx="98" cy="105" r="82" fill="#000000"/>
+  <path d="M98 30 C116 54, 120 84, 104 114 C86 87, 83 56, 98 30 Z" fill="#FFFFFF"/>
+  <path d="M40 60 C64 71, 76 92, 69 118 C45 106, 36 85, 40 60 Z" fill="#FFFFFF"/>
+  <ellipse cx="60" cy="116" rx="19" ry="12" transform="rotate(18 60 116)" fill="#FFFFFF"/>
+  <circle cx="130" cy="88" r="15" fill="#FFFFFF"/>
+  <circle cx="147" cy="109" r="13" fill="#FFFFFF"/>
+  <path d="M32 120 C74 116, 118 135, 160 158 C120 182, 64 178, 32 120 Z" fill="#FFFFFF"/>
+  <text x="485" y="68" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="48" fill="#000000">Tienda</text>
+  <text x="485" y="152" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-weight="800" font-size="92" letter-spacing="-2" fill="#000000">Bienestar</text>
 </svg>
 `)}`;
 
@@ -69,8 +69,6 @@ function getStoredOrDefaultLogo(): string {
   try {
     const saved = window.localStorage.getItem(CUSTOM_LOGO_STORAGE_KEY);
     if (saved && saved.trim()) return saved.trim();
-    const legacy = window.localStorage.getItem('pos_label_logo_data_url');
-    if (legacy && legacy.trim()) return legacy.trim();
   } catch {
     // ignore storage errors
   }
@@ -83,7 +81,7 @@ export function getBarcode1Only(product: Product | null | undefined, fallback = 
   return String(fallback ?? '').trim();
 }
 
-function abbreviateSingleLineName(rawName: string, maxLen = 24): string {
+function abbreviateSingleLineName(rawName: string, maxLen = 22): string {
   const normalized = String(rawName ?? '')
     .trim()
     .replace(/\s+/g, ' ')
@@ -224,10 +222,6 @@ function calculateGramsFromMoney(product: Product | null, money: number, fallbac
   return Math.round((cash / basePrice) * 1000);
 }
 
-/**
- * - Si es PZ: el QR contiene ÚNICAMENTE el Código de barras 1 (nada más).
- * - Si es GRANEL: el QR contiene el código de barras 1, gramos, kg e importe para venta automática.
- */
 export function buildGranelQrPayload(params: {
   mode: GranelSaleMode;
   barcode1: string;
@@ -243,7 +237,7 @@ export function buildGranelQrPayload(params: {
   const cleanGrams = Math.max(0, Math.round(Number(params.grams) || 0));
   const kg = Number((cleanGrams / 1000).toFixed(4));
   const cleanPieces = Math.max(1, Math.round(Number(params.pieces) || 1));
-  const cleanName = abbreviateSingleLineName(params.name, 24).replace(/\|/g, '/');
+  const cleanName = abbreviateSingleLineName(params.name, 22).replace(/\|/g, '/');
   const price = Number(Number(params.salePrice) || 0).toFixed(2);
   return `DTVQR|TIPO:GRANEL|COD:${cleanBarcode1}|GR:${cleanGrams}|KG:${kg}|PZ:${cleanPieces}|PRECIO:${price}|PROD:${cleanName}`;
 }
@@ -341,9 +335,9 @@ export default function GranelLabelsTab({
       try {
         window.localStorage.setItem(CUSTOM_LOGO_STORAGE_KEY, dataUrl);
       } catch {
-        // ignore storage quota errors
+        // ignore storage errors
       }
-      setStatusMsg('Logo de etiqueta actualizado.');
+      setStatusMsg('Logo personalizado guardado.');
     };
     reader.readAsDataURL(file);
     e.target.value = '';
@@ -356,14 +350,14 @@ export default function GranelLabelsTab({
     } catch {
       // ignore
     }
-    setStatusMsg('Logo restaurado al predeterminado de Tienda Bienestar.');
+    setStatusMsg('Logo oficial de Tienda Bienestar restaurado.');
   };
 
   const applyProductSelection = (product: Product) => {
     setSelectedProduct(product);
     const b1 = getBarcode1Only(product);
     setManualBarcode1(b1);
-    setManualName(abbreviateSingleLineName(product.name, 24));
+    setManualName(abbreviateSingleLineName(product.name, 22));
     const prodPrice = Number(product.sale_price ?? 0);
     setManualUnitPrice(String(prodPrice));
     setSearchQuery('');
@@ -424,7 +418,7 @@ export default function GranelLabelsTab({
     setStatusMsg(null);
     const barcode1 = getBarcode1Only(selectedProduct, manualBarcode1).toUpperCase();
     const rawName = selectedProduct ? selectedProduct.name : manualName;
-    const shortName = abbreviateSingleLineName(rawName, 24) || barcode1;
+    const shortName = abbreviateSingleLineName(rawName, 22) || barcode1;
     const imageUrl = selectedProduct?.image_url ?? null;
     const basePrice = Number(selectedProduct?.sale_price ?? manualUnitPrice) || 0;
     const copies = Math.max(1, Math.min(999, Math.round(Number(labelsToPrint) || 1)));
@@ -559,7 +553,7 @@ export default function GranelLabelsTab({
       for (const item of jobs) {
         const qrSrc = qrById.get(item.id) ?? '';
         const count = Math.max(1, Math.min(999, Math.round(Number(item.labelsToPrint) || 1)));
-        const singleLineName = abbreviateSingleLineName(item.productName, 24);
+        const singleLineName = abbreviateSingleLineName(item.productName, 22);
         const infoText =
           item.mode === 'GRANEL'
             ? `${formatMoneyShort(item.amountMoney)} · ${item.grams}g (${item.kg}kg) · ${item.barcode1}`
@@ -567,115 +561,90 @@ export default function GranelLabelsTab({
 
         for (let i = 0; i < count; i++) {
           cards.push(`
-            <div class="granel-strip-item">
-              <div class="granel-logo-wrap">
-                <img src="${activeLogoSrc}" alt="Tienda Bienestar" class="granel-logo" />
-              </div>
-              <div class="granel-qr-wrap">
-                ${qrSrc ? `<img src="${qrSrc}" alt="${escapeHtml(item.barcode1)}" class="granel-qr" />` : ''}
-              </div>
-              <div class="granel-name">${escapeHtml(singleLineName)}</div>
-              <div class="granel-info">${escapeHtml(infoText)}</div>
-              <div class="granel-cut">----------------------------------------</div>
+            <div class="roll-block">
+              <img src="${activeLogoSrc}" alt="Tienda Bienestar" class="roll-logo" />
+              ${qrSrc ? `<img src="${qrSrc}" alt="${escapeHtml(item.barcode1)}" class="roll-qr" />` : ''}
+              <div class="roll-name">${escapeHtml(singleLineName)}</div>
+              <div class="roll-info">${escapeHtml(infoText)}</div>
+              <div class="roll-cut-line"></div>
             </div>
           `);
         }
       }
 
       const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas Granel</title><style>
-        @page { size: ${rw}mm auto; margin: 0mm; }
+        @page { size: auto; margin: 0mm; }
         * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         html, body {
           width: 100%;
-          max-width: ${rw}mm;
           margin: 0;
-          padding: 0;
+          padding: 0 2mm 0 0;
           background: #fff;
           color: #000;
           font-family: Arial, Helvetica, sans-serif;
           text-align: center;
         }
-        .granel-strip-item {
+        .roll-block {
           width: 100%;
-          padding: 0;
           margin: 0;
-          background: #fff;
+          padding: 0.4mm 0 0 0;
           text-align: center;
-          display: block;
           page-break-inside: avoid;
           break-inside: avoid;
         }
-        .granel-logo-wrap {
-          width: 100%;
-          display: flex;
-          justify-content: center;
-          align-items: center;
-          padding: 0;
-          margin: 0;
-        }
-        .granel-logo {
-          width: 100%;
-          max-width: 100%;
-          max-height: 12mm;
-          height: auto;
+        .roll-logo {
           display: block;
-          margin: 0 auto;
+          width: 92%;
+          max-width: ${Math.max(40, rw - 6)}mm;
+          max-height: 11mm;
+          height: auto;
+          margin: 0 auto 0.5mm auto;
           object-fit: contain;
         }
-        .granel-qr-wrap {
-          width: 100%;
-          display: flex;
-          justify-content: center;
-          align-items: center;
-          margin: 0.4mm 0;
-        }
-        .granel-qr {
+        .roll-qr {
+          display: block;
           width: 19mm;
           height: 19mm;
-          display: block;
-          margin: 0 auto;
+          margin: 0 auto 0.6mm auto;
           image-rendering: pixelated;
           image-rendering: crisp-edges;
         }
-        .granel-name {
+        .roll-name {
           width: 100%;
+          text-align: center;
           font-size: 9.5px;
           font-weight: 900;
+          line-height: 1.08;
           text-transform: uppercase;
-          line-height: 1.05;
           white-space: nowrap;
           overflow: hidden;
-          text-overflow: clip;
-          text-align: center;
+          margin: 0;
+          padding: 0;
         }
-        .granel-info {
+        .roll-info {
           width: 100%;
+          text-align: center;
           font-size: 7.5px;
           font-weight: 800;
-          margin-top: 0.3mm;
+          line-height: 1.1;
           font-family: 'Courier New', Courier, monospace;
           white-space: nowrap;
           overflow: hidden;
-          text-overflow: clip;
-          text-align: center;
-        }
-        .granel-cut {
-          width: 100%;
-          font-size: 8px;
-          line-height: 1;
-          letter-spacing: -0.6px;
-          overflow: hidden;
-          white-space: nowrap;
-          margin: 0.5mm 0 0 0;
+          margin: 0.3mm 0 0.8mm 0;
           padding: 0;
-          text-align: center;
+        }
+        .roll-cut-line {
+          width: 100%;
+          height: 0;
+          border-top: 1.5px dashed #000;
+          margin: 0;
+          padding: 0;
         }
         @media print {
           html, body {
             width: 100%;
-            max-width: ${rw}mm;
             margin: 0;
-            padding: 0;
+            padding: 0 2mm 0 0;
           }
         }
       </style></head><body>${cards.join('')}<script>
@@ -1061,11 +1030,11 @@ export default function GranelLabelsTab({
         <div className="max-h-[460px] flex-1 overflow-y-auto rounded-lg bg-white p-0">
           {jobs.length === 0 ? (
             <div className="py-16 text-center text-xs text-slate-500">
-              Vista previa centrada con logo de Tienda Bienestar, QR, nombre en 1 renglón y línea de corte.
+              Vista previa centrada con logo oficial de Tienda Bienestar, QR, nombre en 1 renglón y línea de corte.
             </div>
           ) : (
             jobs.map((item) => {
-              const singleLineName = abbreviateSingleLineName(item.productName, 24);
+              const singleLineName = abbreviateSingleLineName(item.productName, 22);
               const infoText =
                 item.mode === 'GRANEL'
                   ? `${formatMoneyShort(item.amountMoney)} · ${item.grams}g (${item.kg}kg) · ${item.barcode1}`
@@ -1073,11 +1042,11 @@ export default function GranelLabelsTab({
 
               return (
                 <div key={item.id} className="w-full bg-white text-center text-black">
-                  <div className="flex w-full justify-center">
+                  <div className="flex w-full justify-center pt-1">
                     <img
                       src={rollLogoSrc}
                       alt="Tienda Bienestar"
-                      className="mx-auto h-11 w-full max-w-[230px] object-contain"
+                      className="mx-auto h-11 w-11/12 object-contain"
                     />
                   </div>
 
@@ -1104,9 +1073,7 @@ export default function GranelLabelsTab({
                   <div className="mt-0.5 w-full truncate px-1 text-center font-mono text-[10px] font-bold text-slate-700">
                     {infoText}
                   </div>
-                  <div className="mt-1 overflow-hidden whitespace-nowrap text-center font-mono text-[10px] tracking-tighter text-slate-700">
-                    ----------------------------------------
-                  </div>
+                  <div className="mt-1 w-full border-t-[1.5px] border-dashed border-black" />
                 </div>
               );
             })
