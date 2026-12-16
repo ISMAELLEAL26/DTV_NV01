@@ -4,6 +4,7 @@ import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
 import { formatCurrency, generateFolio } from '@/lib/format';
 import { PROGRAM_LOGO } from '@/lib/branding';
+import { parseGranelQrForCart } from '@/lib/granelQr';
 import { printTicket, buildTicketText, buildWhatsAppUrl, generateQrDataUrl, generateTicketPdfBase64, type TicketData } from '@/components/TicketPrint';
 import POSSubMenu from '@/components/POSSubMenu';
 import PhoneDigitsInput from '@/components/PhoneDigitsInput';
@@ -799,6 +800,72 @@ export default function POSPage() {
     });
   };
 
+  const addScannedGranelToCart = (
+    product: Product,
+    grams: number,
+    kg: number,
+    amount: number,
+    availableStock = stockMap,
+  ) => {
+    const unitLower = String(product.unit ?? '').trim().toLowerCase();
+    const isGramsUnit = unitLower === 'g' || unitLower === 'gr' || unitLower === 'gramo' || unitLower === 'gramos';
+    const quantity = isGramsUnit
+      ? Math.max(0.001, grams > 0 ? grams : Number((kg * 1000).toFixed(3)))
+      : Math.max(0.001, kg > 0 ? kg : Number((grams / 1000).toFixed(4)));
+
+    const stock = getAvailableStock(product, availableStock);
+    if (quantity > stock && !canSellWithoutStock) {
+      const msg = `ALERTA: La cantidad (${quantity}) supera la existencia disponible de ${product.name}.`;
+      setScanAlert(msg);
+      hablarPos(msg);
+      return;
+    }
+
+    const safeAmount = amount > 0
+      ? Number(amount.toFixed(2))
+      : Number((quantity * Number(product.sale_price)).toFixed(2));
+    const effectiveUnitPrice = quantity > 0
+      ? Number((safeAmount / quantity).toFixed(4))
+      : Number(product.sale_price);
+
+    setCart((prev) => {
+      const key = product.id;
+      const existing = prev.find((item) => cartLineKey(item) === key);
+      if (existing) {
+        const nextQty = Number((existing.quantity + quantity).toFixed(4));
+        const nextTotal = Number((existing.line_total + safeAmount).toFixed(2));
+        const nextItem: CartItem = {
+          ...existing,
+          quantity: nextQty,
+          unit_price: nextQty > 0 ? Number((nextTotal / nextQty).toFixed(4)) : existing.unit_price,
+          line_total: nextTotal,
+        };
+        hablarProductoPos(product.name, nextTotal);
+        return [nextItem, ...prev.filter((item) => cartLineKey(item) !== key)];
+      }
+
+      const newItem: CartItem = {
+        product_id: product.id,
+        product_name: product.name,
+        quantity,
+        unit_price: effectiveUnitPrice,
+        discount: 0,
+        line_total: safeAmount,
+        stock,
+        image_url: product.image_url,
+        sku: product.sku,
+        barcode: product.barcode,
+        tax_rate: Number(product.tax_rate ?? 0),
+        ieps_rate: Number(product.ieps_rate ?? 0),
+        bulk: true,
+        presentation_id: null,
+        pieces_per_unit: 1,
+      };
+      hablarProductoPos(product.name, safeAmount);
+      return [newItem, ...prev];
+    });
+  };
+
   const handleScan = async (codeArg?: string, fromCamera = false) => {
     const rawCode = codeArg !== undefined ? codeArg : search;
     if (!rawCode.trim()) return;
@@ -809,6 +876,69 @@ export default function POSPage() {
     }
     lastScanRef.current = { code: rawCode, time: Date.now() };
     setScanAlert(null);
+
+    const granelData = parseGranelQrForCart(rawCode);
+    if (granelData.isGranel) {
+      const targetCode = granelData.barcode.trim().toLowerCase();
+      let match = products.find(
+        (p) =>
+          (p.barcode ?? '').trim().toLowerCase() === targetCode ||
+          (p.barcode_2 ?? '').trim().toLowerCase() === targetCode ||
+          (p.sku ?? '').trim().toLowerCase() === targetCode,
+      );
+
+      if (!match && granelData.barcode) {
+        const { data: dbProduct } = await supabase
+          .from('products')
+          .select('*, category:categories(*)')
+          .eq('active', true)
+          .or(`barcode.eq.${granelData.barcode},barcode_2.eq.${granelData.barcode},sku.eq.${granelData.barcode}`)
+          .maybeSingle();
+
+        if (dbProduct && currentBranch) {
+          const { data: branchPrice } = await supabase
+            .from('product_branch_prices')
+            .select('*')
+            .eq('product_id', (dbProduct as Product).id)
+            .eq('branch_id', currentBranch.id)
+            .maybeSingle();
+          match = {
+            ...(dbProduct as Product),
+            ...effectivePrices(dbProduct as Product, (branchPrice as ProductBranchPrice | null) ?? undefined),
+          };
+          setProducts((prev) => (prev.some((p) => p.id === match!.id) ? prev : [...prev, match!]));
+        }
+      }
+
+      if (!match) {
+        const msg = `ALERTA: Producto a granel no encontrado (${granelData.productName || granelData.barcode}).`;
+        setScanAlert(msg);
+        hablarPos(msg);
+        setSearch('');
+        focusScanInput(!fromCamera);
+        return;
+      }
+
+      const stock = getAvailableStock(match, stockMap);
+      if (stock <= 0 && !canSellWithoutStock) {
+        const msg = `ALERTA: "${match.name}" sin stock disponible.`;
+        setScanAlert(msg);
+        hablarPos(msg);
+        setSearch('');
+        focusScanInput(!fromCamera);
+        return;
+      }
+
+      if (!fromCamera) playScanBeep();
+      addScannedGranelToCart(match, granelData.grams, granelData.kg, granelData.amount, stockMap);
+      setSearch('');
+      focusScanInput(!fromCamera);
+      if (match.track_inventory && !fromCamera) {
+        void refreshProductStock(match.id);
+      }
+      return;
+    }
+
     const presentation = presentations.find((pr) => pr.code === rawCode || pr.code.toLowerCase() === rawCode.toLowerCase()) ?? null;
     let match = presentation
       ? products.find((p) => p.id === presentation.product_id)
@@ -1078,7 +1208,12 @@ export default function POSPage() {
       setLastSale(ticketData);
       openAndPrintTicket({
         ...ticketData,
-        footerText: `${ticketData.footerText ? `${ticketData.footerText}\n\n` : ''}GRACIAS POR SU COMPRA\n\n              .-.\n`,
+        footerText: `${ticketData.footerText ? `${ticketData.footerText}
+
+` : ''}GRACIAS POR SU COMPRA
+
+              .-.
+`,
       }, ticketPopupRef);
       setQrUrl('');
       generateQrDataUrl(buildTicketText(ticketData)).then((url) => setQrUrl(url));
@@ -1388,7 +1523,12 @@ export default function POSPage() {
     // Dispara la impresión de inmediato al confirmar y mantiene abierta la pestaña de Venta completada
     openAndPrintTicket({
       ...ticketData,
-      footerText: `${ticketData.footerText ? `${ticketData.footerText}\n\n` : ''}GRACIAS POR SU COMPRA\n\n              .-.\n`,
+      footerText: `${ticketData.footerText ? `${ticketData.footerText}
+
+` : ''}GRACIAS POR SU COMPRA
+
+              .-.
+`,
     }, ticketPopupRef);
     setLastSale(ticketData);
     setSaleElapsed(0);
