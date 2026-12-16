@@ -312,6 +312,7 @@ export default function GranelLabelsTab({
   const [labelsToPrint, setLabelsToPrint] = useState('1');
 
   const [rollLogoSrc, setRollLogoSrc] = useState<string>(() => getStoredOrDefaultLogo());
+  // Rollo térmico de ticket estándar de 58 mm
   const [rollWidthMm, setRollWidthMm] = useState('58');
   const [jobs, setJobs] = useState<GranelLabelJob[]>([]);
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
@@ -527,6 +528,9 @@ export default function GranelLabelsTab({
       return;
     }
 
+    // Medida base de rollo térmico de ticket de 58 mm
+    const rw = Math.max(44, Math.min(80, Number(rollWidthMm) || 58));
+    const printableWidthMm = Math.max(40, rw - 10);
     const activeLogoSrc = getStoredOrDefaultLogo();
 
     setPrinting(true);
@@ -544,7 +548,7 @@ export default function GranelLabelsTab({
         const qrUrl = await QRCode.toDataURL(payload, {
           errorCorrectionLevel: 'H',
           margin: 0,
-          width: 260,
+          width: 240,
           color: { dark: '#000000', light: '#ffffff' },
         });
         qrById.set(item.id, qrUrl);
@@ -573,11 +577,12 @@ export default function GranelLabelsTab({
         }
       }
 
-      const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas Granel</title><style>
-        @page { size: auto; margin: 0mm; }
+      const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas 58mm</title><style>
+        @page { size: ${rw}mm auto; margin: 0mm; }
         * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         html, body {
-          width: 100%;
+          width: ${rw}mm;
+          max-width: ${rw}mm;
           margin: 0;
           padding: 0;
           background: #fff;
@@ -586,18 +591,19 @@ export default function GranelLabelsTab({
           text-align: center;
         }
         .roll-item {
-          width: 100%;
-          margin: 0;
-          padding: 1mm 6mm 0 2mm;
+          width: ${printableWidthMm}mm;
+          margin: 0 7mm 0 3mm;
+          padding: 1mm 0 0 0;
           text-align: center;
           page-break-inside: avoid;
           break-inside: avoid;
         }
         .roll-logo {
           display: block;
-          width: auto;
-          max-width: 100%;
-          height: 11mm;
+          width: 100%;
+          max-width: ${printableWidthMm}mm;
+          height: auto;
+          max-height: 11mm;
           margin: 0 auto 0.8mm auto;
           object-fit: contain;
         }
@@ -612,35 +618,36 @@ export default function GranelLabelsTab({
         .roll-name {
           width: 100%;
           text-align: center;
-          font-size: 9.5px;
+          font-size: 9px;
           font-weight: 900;
           line-height: 1.1;
           text-transform: uppercase;
           white-space: nowrap;
-          margin: 0;
+          margin: 0 auto;
           padding: 0;
         }
         .roll-info {
           width: 100%;
           text-align: center;
-          font-size: 7.5px;
+          font-size: 7px;
           font-weight: 800;
           line-height: 1.15;
           font-family: 'Courier New', Courier, monospace;
           white-space: nowrap;
-          margin: 0.4mm 0 1.2mm 0;
+          margin: 0.4mm auto 1.2mm auto;
           padding: 0;
         }
         .roll-cut {
           width: 100%;
           height: 0;
           border-top: 1.5px dashed #000;
-          margin: 0;
+          margin: 0 auto;
           padding: 0;
         }
         @media print {
           html, body {
-            width: 100%;
+            width: ${rw}mm;
+            max-width: ${rw}mm;
             margin: 0;
             padding: 0;
             text-align: center;
@@ -684,7 +691,7 @@ export default function GranelLabelsTab({
       }
       setJobs([]);
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'No se pudo imprimir en rollo.');
+      setStatusMsg(err instanceof Error ? err.message : 'No se pudo imprimir en rollo de 58 mm.');
     } finally {
       setPrinting(false);
     }
@@ -942,7 +949,7 @@ export default function GranelLabelsTab({
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-700">
               {mode === 'GRANEL' ? <Scale size={14} className="text-emerald-600" /> : <PackageCheck size={14} className="text-emerald-600" />}
-              Etiquetas listas para rollo ({totalLabels} en total)
+              Etiquetas listas para rollo 58 mm ({totalLabels} en total)
             </span>
           </div>
 
@@ -992,11 +999,11 @@ export default function GranelLabelsTab({
 
           <div className="pt-1">
             <label className="block text-xs font-semibold text-slate-600">
-              Ancho del rollo (mm)
+              Ancho del rollo térmico (mm)
               <input
                 type="number"
                 min="44"
-                max="110"
+                max="80"
                 step="1"
                 value={rollWidthMm}
                 onChange={(e) => setRollWidthMm(e.target.value)}
@@ -1029,7 +1036,7 @@ export default function GranelLabelsTab({
         <div className="max-h-[460px] flex-1 overflow-y-auto rounded-lg bg-white p-0 text-center">
           {jobs.length === 0 ? (
             <div className="py-16 text-center text-xs text-slate-500">
-              Vista previa centrada con logo, QR, nombre en 1 renglón y línea de corte.
+              Vista previa centrada para rollo térmico de 58 mm con logo, QR, nombre en 1 renglón y línea de corte.
             </div>
           ) : (
             jobs.map((item) => {
