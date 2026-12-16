@@ -39,19 +39,21 @@ interface GranelLabelsTabProps {
   onPrintedSuccess?: (totalCount: number) => Promise<void> | void;
 }
 
-const CUSTOM_LOGO_STORAGE_KEY = 'dtv_granel_custom_logo_v2';
+const CUSTOM_LOGO_STORAGE_KEY = 'dtv_granel_custom_logo_v3';
 
+// Logo oficial de Tienda Bienestar (LOGO TICKERT.png / Imagen2.png)
 const DEFAULT_BIENESTAR_LOGO_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(`
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 210" width="760" height="210">
-  <circle cx="98" cy="105" r="82" fill="#000000"/>
-  <path d="M98 30 C116 54, 120 84, 104 114 C86 87, 83 56, 98 30 Z" fill="#FFFFFF"/>
-  <path d="M40 60 C64 71, 76 92, 69 118 C45 106, 36 85, 40 60 Z" fill="#FFFFFF"/>
-  <ellipse cx="60" cy="116" rx="19" ry="12" transform="rotate(18 60 116)" fill="#FFFFFF"/>
-  <circle cx="130" cy="88" r="15" fill="#FFFFFF"/>
-  <circle cx="147" cy="109" r="13" fill="#FFFFFF"/>
-  <path d="M32 120 C74 116, 118 135, 160 158 C120 182, 64 178, 32 120 Z" fill="#FFFFFF"/>
-  <text x="485" y="68" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="48" fill="#000000">Tienda</text>
-  <text x="485" y="152" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-weight="800" font-size="92" letter-spacing="-2" fill="#000000">Bienestar</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 220" width="820" height="220">
+  <rect width="820" height="220" fill="#FFFFFF"/>
+  <circle cx="105" cy="110" r="84" fill="#000000"/>
+  <path d="M105 32 C123 57, 127 89, 110 120 C91 92, 88 59, 105 32 Z" fill="#FFFFFF"/>
+  <path d="M44 63 C69 75, 82 97, 74 124 C49 112, 40 90, 44 63 Z" fill="#FFFFFF"/>
+  <ellipse cx="65" cy="122" rx="20" ry="12" transform="rotate(18 65 122)" fill="#FFFFFF"/>
+  <circle cx="139" cy="92" r="16" fill="#FFFFFF"/>
+  <circle cx="157" cy="114" r="14" fill="#FFFFFF"/>
+  <path d="M35 126 C80 122, 126 142, 170 166 C128 191, 69 187, 35 126 Z" fill="#FFFFFF"/>
+  <text x="515" y="72" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="50" fill="#000000">Tienda</text>
+  <text x="515" y="158" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-weight="800" font-size="96" letter-spacing="-2" fill="#000000">Bienestar</text>
 </svg>
 `)}`;
 
@@ -337,7 +339,7 @@ export default function GranelLabelsTab({
       } catch {
         // ignore storage errors
       }
-      setStatusMsg('Logo personalizado guardado.');
+      setStatusMsg('Logo cambiado y guardado.');
     };
     reader.readAsDataURL(file);
     e.target.value = '';
@@ -350,7 +352,7 @@ export default function GranelLabelsTab({
     } catch {
       // ignore
     }
-    setStatusMsg('Logo oficial de Tienda Bienestar restaurado.');
+    setStatusMsg('Logo restaurado al predeterminado.');
   };
 
   const applyProductSelection = (product: Product) => {
@@ -561,44 +563,55 @@ export default function GranelLabelsTab({
 
         for (let i = 0; i < count; i++) {
           cards.push(`
-            <div class="roll-block">
-              <img src="${activeLogoSrc}" alt="Tienda Bienestar" class="roll-logo" />
-              ${qrSrc ? `<img src="${qrSrc}" alt="${escapeHtml(item.barcode1)}" class="roll-qr" />` : ''}
+            <div class="roll-item">
+              <div class="roll-center">
+                <img src="${activeLogoSrc}" alt="Tienda Bienestar" class="roll-logo" />
+              </div>
+              <div class="roll-center">
+                ${qrSrc ? `<img src="${qrSrc}" alt="${escapeHtml(item.barcode1)}" class="roll-qr" />` : ''}
+              </div>
               <div class="roll-name">${escapeHtml(singleLineName)}</div>
               <div class="roll-info">${escapeHtml(infoText)}</div>
-              <div class="roll-cut-line"></div>
+              <div class="roll-cut">----------------------------------------</div>
             </div>
           `);
         }
       }
 
       const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas Granel</title><style>
-        @page { size: auto; margin: 0mm; }
+        @page { size: ${rw}mm auto; margin: 0mm; }
         * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         html, body {
           width: 100%;
-          margin: 0;
-          padding: 0 2mm 0 0;
+          max-width: ${rw}mm;
+          margin: 0 auto;
+          padding: 0;
           background: #fff;
           color: #000;
           font-family: Arial, Helvetica, sans-serif;
           text-align: center;
         }
-        .roll-block {
+        .roll-item {
           width: 100%;
-          margin: 0;
+          margin: 0 auto;
           padding: 0.4mm 0 0 0;
           text-align: center;
           page-break-inside: avoid;
           break-inside: avoid;
         }
+        .roll-center {
+          width: 100%;
+          display: flex;
+          justify-content: center;
+          align-items: center;
+          text-align: center;
+        }
         .roll-logo {
           display: block;
-          width: 92%;
-          max-width: ${Math.max(40, rw - 6)}mm;
-          max-height: 11mm;
-          height: auto;
-          margin: 0 auto 0.5mm auto;
+          width: auto;
+          max-width: 92%;
+          height: 10.5mm;
+          margin: 0 auto 0.6mm auto;
           object-fit: contain;
         }
         .roll-qr {
@@ -618,7 +631,7 @@ export default function GranelLabelsTab({
           text-transform: uppercase;
           white-space: nowrap;
           overflow: hidden;
-          margin: 0;
+          margin: 0 auto;
           padding: 0;
         }
         .roll-info {
@@ -630,21 +643,27 @@ export default function GranelLabelsTab({
           font-family: 'Courier New', Courier, monospace;
           white-space: nowrap;
           overflow: hidden;
-          margin: 0.3mm 0 0.8mm 0;
+          margin: 0.3mm auto 0.8mm auto;
           padding: 0;
         }
-        .roll-cut-line {
+        .roll-cut {
           width: 100%;
-          height: 0;
-          border-top: 1.5px dashed #000;
-          margin: 0;
+          text-align: center;
+          font-size: 8px;
+          line-height: 1;
+          letter-spacing: -0.6px;
+          overflow: hidden;
+          white-space: nowrap;
+          margin: 0 auto;
           padding: 0;
         }
         @media print {
           html, body {
             width: 100%;
-            margin: 0;
-            padding: 0 2mm 0 0;
+            max-width: ${rw}mm;
+            margin: 0 auto;
+            padding: 0;
+            text-align: center;
           }
         }
       </style></head><body>${cards.join('')}<script>
@@ -714,14 +733,14 @@ export default function GranelLabelsTab({
                 onClick={() => logoFileInputRef.current?.click()}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
               >
-                <Upload size={12} /> Cambiar logo
+                <Upload size={12} /> Subir / Cambiar logo
               </button>
               {rollLogoSrc !== DEFAULT_BIENESTAR_LOGO_SVG && (
                 <button
                   type="button"
                   onClick={handleResetLogo}
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-100"
-                  title="Restaurar logo Tienda Bienestar"
+                  title="Restaurar logo predeterminado"
                 >
                   <RotateCcw size={12} /> Default
                 </button>
@@ -1027,10 +1046,10 @@ export default function GranelLabelsTab({
           <span>{rollWidthMm} mm</span>
         </div>
 
-        <div className="max-h-[460px] flex-1 overflow-y-auto rounded-lg bg-white p-0">
+        <div className="max-h-[460px] flex-1 overflow-y-auto rounded-lg bg-white p-0 text-center">
           {jobs.length === 0 ? (
             <div className="py-16 text-center text-xs text-slate-500">
-              Vista previa centrada con logo oficial de Tienda Bienestar, QR, nombre en 1 renglón y línea de corte.
+              Vista previa centrada con el logo, QR, nombre en 1 renglón y línea de corte.
             </div>
           ) : (
             jobs.map((item) => {
@@ -1041,39 +1060,32 @@ export default function GranelLabelsTab({
                   : `PZ · ${item.barcode1}`;
 
               return (
-                <div key={item.id} className="w-full bg-white text-center text-black">
+                <div key={item.id} className="mx-auto w-full bg-white text-center text-black">
                   <div className="flex w-full justify-center pt-1">
                     <img
                       src={rollLogoSrc}
                       alt="Tienda Bienestar"
-                      className="mx-auto h-11 w-11/12 object-contain"
+                      className="mx-auto h-11 w-auto max-w-[92%] object-contain"
                     />
                   </div>
 
-                  <div className="my-1 flex w-full items-center justify-center gap-2 px-2">
-                    {item.imageUrl && (
-                      <img
-                        src={item.imageUrl}
-                        alt={singleLineName}
-                        className="h-12 w-12 rounded object-cover"
-                      />
-                    )}
+                  <div className="my-1 flex w-full items-center justify-center">
                     {qrMap[item.id] ? (
-                      <img src={qrMap[item.id]} alt={item.barcode1} className="h-20 w-20 object-contain" />
+                      <img src={qrMap[item.id]} alt={item.barcode1} className="mx-auto h-20 w-20 object-contain" />
                     ) : (
-                      <div className="flex h-20 w-20 items-center justify-center text-xs font-bold">
+                      <div className="mx-auto flex h-20 w-20 items-center justify-center text-xs font-bold">
                         QR
                       </div>
                     )}
                   </div>
 
-                  <div className="w-full truncate px-1 text-center text-xs font-black uppercase tracking-tight">
+                  <div className="mx-auto w-full truncate px-1 text-center text-xs font-black uppercase tracking-tight">
                     {singleLineName}
                   </div>
-                  <div className="mt-0.5 w-full truncate px-1 text-center font-mono text-[10px] font-bold text-slate-700">
+                  <div className="mx-auto mt-0.5 w-full truncate px-1 text-center font-mono text-[10px] font-bold text-slate-700">
                     {infoText}
                   </div>
-                  <div className="mt-1 w-full border-t-[1.5px] border-dashed border-black" />
+                  <div className="mx-auto mt-1 w-full border-t-[1.5px] border-dashed border-black" />
                 </div>
               );
             })
