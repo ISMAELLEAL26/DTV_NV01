@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { Barcode, PackageCheck, Plus, Printer, Scale, Trash2 } from 'lucide-react';
+import { Barcode, PackageCheck, Plus, Printer, Scale, Search, Trash2 } from 'lucide-react';
 import Button from './Button';
 import { getProductCode } from '../lib/labelPrint';
+import { matchesQuery } from '../lib/search';
 import type { Product } from '../lib/types';
 
 export type GranelSaleMode = 'GRANEL' | 'PZ';
@@ -12,10 +13,10 @@ export interface GranelLabelJob {
   product: Product | null;
   code: string;
   productName: string;
-  salePrice: number;
+  unitPrice: number;
+  amountMoney: number;
   mode: GranelSaleMode;
-  weightValue: number;
-  weightUnit: 'g' | 'kg';
+  grams: number;
   piecesCount: number;
   labelsToPrint: number;
 }
@@ -37,7 +38,7 @@ interface GranelLabelsTabProps {
   onPrintedSuccess?: (totalCount: number) => Promise<void> | void;
 }
 
-const BIENESTAR_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 110 100" width="110" height="100">
+const BIENESTAR_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 110 100" width="110" height="110">
   <circle cx="55" cy="50" r="42" fill="#000"/>
   <path d="M55 15 C64 26, 66 41, 58 56 C49 42, 47 27, 55 15 Z" fill="#fff"/>
   <path d="M25 31 C37 36, 43 47, 40 60 C28 54, 23 43, 25 31 Z" fill="#fff"/>
@@ -59,6 +60,48 @@ function escapeHtml(value: string): string {
   }[ch] ?? ch));
 }
 
+function isBulkProduct(product: Product | null): boolean {
+  if (!product) return false;
+  if (Boolean((product as unknown as { bulk?: boolean }).bulk)) return true;
+  const unitText = `${product.unit ?? ''} ${product.name ?? ''}`.toUpperCase();
+  if (/\b(PZ|PZA|PIEZA|PIEZAS|UNIDAD|UNIDADES)\b/.test(unitText) && !/\b(GRANEL|KG|KILO|GR|GRAMO)\b/.test(unitText)) {
+    return false;
+  }
+  return /\b(GRANEL|KG|KILO|KILOS|GR|GRAMO|GRAMOS)\b/.test(unitText);
+}
+
+/**
+ * Calcula el precio en pesos de una cantidad en gramos a partir del precio registrado en el producto.
+ * Si el producto se mide en KG/KILOGRAMO/KILO/GRANEL (sin "GR"), sale_price suele ser por KG (1000 g);
+ * si el unit indica GR/GRAMO, sale_price es por gramo.
+ */
+function calculateMoneyFromGrams(product: Product | null, grams: number, fallbackPrice = 0): number {
+  const g = Math.max(0, Number(grams) || 0);
+  const basePrice = Number(product?.sale_price ?? fallbackPrice) || 0;
+  if (g <= 0 || basePrice <= 0) return 0;
+
+  const unitUpper = String(product?.unit ?? '').toUpperCase();
+  if (/\b(G|GR|GRAMO|GRAMOS)\b/.test(unitUpper) && !/\b(KG|KILO|KILOS|KILOGRAMO|KILOGRAMOS)\b/.test(unitUpper)) {
+    return Number((g * basePrice).toFixed(2));
+  }
+  return Number(((g / 1000) * basePrice).toFixed(2));
+}
+
+/**
+ * Calcula los gramos correspondientes a un importe en pesos ($) según el precio del producto.
+ */
+function calculateGramsFromMoney(product: Product | null, money: number, fallbackPrice = 0): number {
+  const cash = Math.max(0, Number(money) || 0);
+  const basePrice = Number(product?.sale_price ?? fallbackPrice) || 0;
+  if (cash <= 0 || basePrice <= 0) return 0;
+
+  const unitUpper = String(product?.unit ?? '').toUpperCase();
+  if (/\b(G|GR|GRAMO|GRAMOS)\b/.test(unitUpper) && !/\b(KG|KILO|KILOS|KILOGRAMO|KILOGRAMOS)\b/.test(unitUpper)) {
+    return Math.round(cash / basePrice);
+  }
+  return Math.round((cash / basePrice) * 1000);
+}
+
 export function buildGranelQrPayload(params: {
   mode: GranelSaleMode;
   code: string;
@@ -68,16 +111,33 @@ export function buildGranelQrPayload(params: {
   salePrice: number;
 }): string {
   const cleanCode = String(params.code ?? '').trim();
-  const cleanGrams = Math.max(0, Number(params.grams) || 0);
+  if (params.mode === 'PZ') {
+    return cleanCode;
+  }
+  const cleanGrams = Math.max(0, Math.round(Number(params.grams) || 0));
   const kg = Number((cleanGrams / 1000).toFixed(4));
   const cleanPieces = Math.max(1, Math.round(Number(params.pieces) || 1));
   const cleanName = String(params.name ?? '').trim().toUpperCase().replace(/\|/g, '/');
-  const price = Number(params.salePrice) || 0;
-  return `DTVQR|TIPO:${params.mode}|COD:${cleanCode}|GR:${cleanGrams}|KG:${kg}|PZ:${cleanPieces}|PRECIO:${price}|PROD:${cleanName}`;
+  const price = Number(Number(params.salePrice) || 0).toFixed(2);
+  return `DTVQR|TIPO:GRANEL|COD:${cleanCode}|GR:${cleanGrams}|KG:${kg}|PZ:${cleanPieces}|PRECIO:${price}|PROD:${cleanName}`;
 }
 
 export function parseGranelQrPayload(scannedText: string): ParsedGranelQrData {
   const raw = String(scannedText ?? '').trim();
+  const isValidQr = raw.startsWith('DTVQR|') || raw.startsWith('GRANEL|');
+  if (!isValidQr) {
+    return {
+      isValidQr: false,
+      mode: 'PZ',
+      code: raw,
+      grams: 0,
+      kg: 0,
+      pieces: 1,
+      salePrice: 0,
+      productName: '',
+      raw,
+    };
+  }
   const map: Record<string, string> = {};
   for (const part of raw.split('|')) {
     const idx = part.indexOf(':');
@@ -85,14 +145,13 @@ export function parseGranelQrPayload(scannedText: string): ParsedGranelQrData {
       map[part.slice(0, idx).trim().toUpperCase()] = part.slice(idx + 1).trim();
     }
   }
-  const isValidQr = raw.startsWith('DTVQR|') || raw.startsWith('GRANEL|');
   const mode: GranelSaleMode = map.TIPO === 'PZ' ? 'PZ' : 'GRANEL';
   const grams = Math.max(0, Number(map.GR) || 0);
   const kg = map.KG !== undefined ? Math.max(0, Number(map.KG) || 0) : Number((grams / 1000).toFixed(4));
   const pieces = Math.max(1, Math.round(Number(map.PZ) || 1));
   const salePrice = Math.max(0, Number(map.PRECIO) || 0);
   return {
-    isValidQr,
+    isValidQr: true,
     mode,
     code: map.COD ?? raw,
     grams,
@@ -104,35 +163,28 @@ export function parseGranelQrPayload(scannedText: string): ParsedGranelQrData {
   };
 }
 
-function getJobGrams(job: GranelLabelJob): number {
-  const raw = Math.max(0, Number(job.weightValue) || 0);
-  if (job.mode === 'PZ') return Math.round(raw);
-  return job.weightUnit === 'kg' ? Math.round(raw * 1000) : Math.round(raw);
-}
-
-function formatJobMeasure(job: GranelLabelJob): string {
-  const grams = getJobGrams(job);
-  if (job.mode === 'PZ') {
-    return grams > 0 ? `${job.piecesCount} PZ · ${grams} g` : `${job.piecesCount} PZ`;
-  }
-  return grams >= 1000
-    ? `${(grams / 1000).toFixed(grams % 1000 === 0 ? 0 : 3)} KG (${grams} g)`
-    : `${grams} g`;
+function formatMoneyShort(value: number): string {
+  const n = Number(value) || 0;
+  return Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`;
 }
 
 export default function GranelLabelsTab({
   products = [],
   onPrintedSuccess,
 }: GranelLabelsTabProps) {
-  const scanInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [scanInput, setScanInput] = useState('');
-  const [selectedProductId, setSelectedProductId] = useState<string>('');
-  const [customName, setCustomName] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [manualCode, setManualCode] = useState('');
+  const [manualName, setManualName] = useState('');
+  const [manualUnitPrice, setManualUnitPrice] = useState('0');
+
   const [mode, setMode] = useState<GranelSaleMode>('GRANEL');
-  const [weightValue, setWeightValue] = useState('500');
-  const [weightUnit, setWeightUnit] = useState<'g' | 'kg'>('g');
-  const [piecesCount, setPiecesCount] = useState('1');
+  const [gramsInput, setGramsInput] = useState('60');
+  const [moneyInput, setMoneyInput] = useState('10');
+  const [piecesInput, setPiecesInput] = useState('1');
   const [labelsToPrint, setLabelsToPrint] = useState('1');
 
   const [rollWidthMm, setRollWidthMm] = useState('58');
@@ -142,29 +194,140 @@ export default function GranelLabelsTab({
   const [printing, setPrinting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!selectedProductId && products.length > 0) {
-      setSelectedProductId(String(products[0].id));
-    }
-  }, [products, selectedProductId]);
+  const matchingProducts = useMemo(() => {
+    const q = searchQuery.trim();
+    if (!q) return [];
+    return products
+      .filter((p) => p.active !== false && matchesQuery(q, p.name, p.sku ?? '', p.barcode ?? '', p.barcode_2 ?? ''))
+      .slice(0, 10);
+  }, [products, searchQuery]);
 
-  const matchedProduct = useMemo(() => {
-    const q = scanInput.trim().toLowerCase();
-    if (q) {
-      const found = products.find((p) => {
-        const pCode = getProductCode(p).toLowerCase();
-        const barcode = String((p as unknown as { barcode?: string }).barcode ?? '').toLowerCase();
-        const sku = String((p as unknown as { sku?: string }).sku ?? '').toLowerCase();
-        const name = String(p.name ?? '').toLowerCase();
-        return pCode === q || barcode === q || sku === q || pCode.includes(q) || name.includes(q);
-      });
-      if (found) return found;
+  const applyProductSelection = (product: Product) => {
+    setSelectedProduct(product);
+    setManualCode(getProductCode(product));
+    setManualName(String(product.name ?? '').toUpperCase());
+    const prodPrice = Number(product.sale_price ?? 0);
+    setManualUnitPrice(String(prodPrice));
+    setSearchQuery('');
+    setDropdownOpen(false);
+    setStatusMsg(null);
+
+    const detectedGranel = isBulkProduct(product);
+    if (detectedGranel) {
+      setMode('GRANEL');
+      const defaultGrams = 100;
+      const calcMoney = calculateMoneyFromGrams(product, defaultGrams, prodPrice);
+      setGramsInput(String(defaultGrams));
+      setMoneyInput(calcMoney > 0 ? String(calcMoney) : '');
+    } else {
+      setMode('PZ');
+      setPiecesInput('1');
+      setMoneyInput(prodPrice > 0 ? String(prodPrice) : '0');
+      setGramsInput('0');
     }
-    return products.find((p) => String(p.id) === String(selectedProductId)) ?? null;
-  }, [products, scanInput, selectedProductId]);
+  };
+
+  const handleGramsChange = (val: string) => {
+    setGramsInput(val);
+    if (mode !== 'GRANEL') return;
+    const g = Math.max(0, Number(val) || 0);
+    const computedMoney = calculateMoneyFromGrams(selectedProduct, g, Number(manualUnitPrice) || 0);
+    if (computedMoney > 0) {
+      setMoneyInput(String(computedMoney));
+    }
+  };
+
+  const handleMoneyChange = (val: string) => {
+    setMoneyInput(val);
+    if (mode !== 'GRANEL') return;
+    const cash = Math.max(0, Number(val) || 0);
+    const computedGrams = calculateGramsFromMoney(selectedProduct, cash, Number(manualUnitPrice) || 0);
+    if (computedGrams > 0) {
+      setGramsInput(String(computedGrams));
+    }
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const q = searchQuery.trim().toLowerCase();
+      if (!q) return;
+      const exact = products.find((p) => {
+        const code = getProductCode(p).toLowerCase();
+        const b1 = String(p.barcode ?? '').toLowerCase();
+        const b2 = String(p.barcode_2 ?? '').toLowerCase();
+        const sku = String(p.sku ?? '').toLowerCase();
+        return code === q || b1 === q || b2 === q || sku === q;
+      });
+      if (exact) {
+        applyProductSelection(exact);
+        return;
+      }
+      if (matchingProducts.length === 1) {
+        applyProductSelection(matchingProducts[0]);
+      }
+    }
+  };
+
+  const handleAddJob = () => {
+    setStatusMsg(null);
+    const code = (selectedProduct ? getProductCode(selectedProduct) : manualCode).trim().toUpperCase();
+    const name = (selectedProduct ? selectedProduct.name : manualName).trim().toUpperCase();
+    const basePrice = Number(selectedProduct?.sale_price ?? manualUnitPrice) || 0;
+    const copies = Math.max(1, Math.min(999, Math.round(Number(labelsToPrint) || 1)));
+
+    if (!code && !name) {
+      setStatusMsg('Escanea o busca un producto primero.');
+      return;
+    }
+
+    if (mode === 'PZ') {
+      const pcs = Math.max(1, Math.min(999, Math.round(Number(piecesInput) || 1)));
+      const finalPrice = Number((basePrice * pcs).toFixed(2));
+      const newJob: GranelLabelJob = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        product: selectedProduct,
+        code: code || 'SIN-COD',
+        productName: name || code,
+        unitPrice: basePrice,
+        amountMoney: finalPrice,
+        mode: 'PZ',
+        grams: 0,
+        piecesCount: pcs,
+        labelsToPrint: copies,
+      };
+      setJobs((prev) => [newJob, ...prev]);
+    } else {
+      const g = Math.max(0, Math.round(Number(gramsInput) || 0));
+      const cash = Math.max(0, Number(moneyInput) || 0);
+      const finalGrams = g > 0 ? g : calculateGramsFromMoney(selectedProduct, cash, basePrice);
+      const finalMoney = cash > 0 ? cash : calculateMoneyFromGrams(selectedProduct, finalGrams, basePrice);
+
+      if (finalGrams <= 0 && finalMoney <= 0) {
+        setStatusMsg('Captura el peso en gramos o el importe en pesos ($).');
+        return;
+      }
+
+      const newJob: GranelLabelJob = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        product: selectedProduct,
+        code: code || 'SIN-COD',
+        productName: name || code,
+        unitPrice: basePrice,
+        amountMoney: Number(finalMoney.toFixed(2)),
+        mode: 'GRANEL',
+        grams: finalGrams,
+        piecesCount: 1,
+        labelsToPrint: copies,
+      };
+      setJobs((prev) => [newJob, ...prev]);
+    }
+
+    window.setTimeout(() => searchInputRef.current?.focus(), 40);
+  };
 
   const totalLabels = useMemo(
-    () => jobs.reduce((acc, item) => acc + Math.max(1, Math.min(999, Math.round(Number(item.labelsToPrint) || 1))), 0),
+    () => jobs.reduce((sum, j) => sum + Math.max(1, Math.min(999, Math.round(Number(j.labelsToPrint) || 1))), 0),
     [jobs],
   );
 
@@ -181,9 +344,9 @@ export default function GranelLabelsTab({
           mode: item.mode,
           code: item.code,
           name: item.productName,
-          grams: getJobGrams(item),
+          grams: item.grams,
           pieces: item.piecesCount,
-          salePrice: item.salePrice,
+          salePrice: item.amountMoney,
         });
         try {
           next[item.id] = await QRCode.toDataURL(payload, {
@@ -203,73 +366,10 @@ export default function GranelLabelsTab({
     };
   }, [jobs]);
 
-  const handleScanChange = (val: string) => {
-    setScanInput(val);
-    const q = val.trim().toLowerCase();
-    if (!q) return;
-    const exact = products.find((p) => {
-      const pCode = getProductCode(p).toLowerCase();
-      const barcode = String((p as unknown as { barcode?: string }).barcode ?? '').toLowerCase();
-      const sku = String((p as unknown as { sku?: string }).sku ?? '').toLowerCase();
-      return pCode === q || barcode === q || sku === q;
-    });
-    if (exact) {
-      setSelectedProductId(String(exact.id));
-      setCustomName('');
-    }
-  };
-
-  const handleAddJob = () => {
-    setStatusMsg(null);
-    const typedCode = scanInput.trim().toUpperCase();
-    const resolvedCode = matchedProduct ? getProductCode(matchedProduct) : typedCode;
-    const resolvedName = (
-      customName.trim() ||
-      matchedProduct?.name ||
-      typedCode
-    ).trim().toUpperCase();
-
-    if (!resolvedCode && !resolvedName) {
-      setStatusMsg('Escanea o escribe el código del producto.');
-      return;
-    }
-
-    const parsedWeight = Math.max(0, Number(weightValue) || 0);
-    const parsedPieces = Math.max(1, Math.min(999, Math.round(Number(piecesCount) || 1)));
-    const parsedLabels = Math.max(1, Math.min(999, Math.round(Number(labelsToPrint) || 1)));
-
-    if (mode === 'GRANEL' && parsedWeight <= 0) {
-      setStatusMsg('Captura cuánto pesa el producto a granel.');
-      return;
-    }
-
-    const newJob: GranelLabelJob = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      product: matchedProduct,
-      code: resolvedCode || 'SIN-COD',
-      productName: resolvedName,
-      salePrice: Number(matchedProduct?.sale_price ?? 0),
-      mode,
-      weightValue: parsedWeight,
-      weightUnit,
-      piecesCount: parsedPieces,
-      labelsToPrint: parsedLabels,
-    };
-
-    setJobs((prev) => [newJob, ...prev]);
-    setScanInput('');
-    setCustomName('');
-    window.setTimeout(() => scanInputRef.current?.focus(), 40);
-  };
-
-  const handleRemoveJob = (id: string) => {
-    setJobs((prev) => prev.filter((j) => j.id !== id));
-  };
-
   const handlePrintRoll = async () => {
     setStatusMsg(null);
     if (jobs.length === 0 || totalLabels === 0) {
-      setStatusMsg('Agrega al menos un producto con peso/cantidad para imprimir.');
+      setStatusMsg('Agrega al menos una etiqueta antes de imprimir.');
       return;
     }
 
@@ -284,9 +384,9 @@ export default function GranelLabelsTab({
           mode: item.mode,
           code: item.code,
           name: item.productName,
-          grams: getJobGrams(item),
+          grams: item.grams,
           pieces: item.piecesCount,
-          salePrice: item.salePrice,
+          salePrice: item.amountMoney,
         });
         const qrUrl = await QRCode.toDataURL(payload, {
           errorCorrectionLevel: 'H',
@@ -297,14 +397,18 @@ export default function GranelLabelsTab({
         qrById.set(item.id, qrUrl);
       }
 
-      const ticketCards: string[] = [];
+      const cards: string[] = [];
       for (const item of jobs) {
         const qrSrc = qrById.get(item.id) ?? '';
-        const measureText = formatJobMeasure(item);
         const count = Math.max(1, Math.min(999, Math.round(Number(item.labelsToPrint) || 1)));
+        const priceLabel = formatMoneyShort(item.amountMoney);
+        const detailText =
+          item.mode === 'GRANEL'
+            ? `${priceLabel} · ${item.grams} g · ${item.code}`
+            : `${priceLabel} · ${item.code}`;
 
         for (let i = 0; i < count; i++) {
-          ticketCards.push(`
+          cards.push(`
             <div class="granel-ticket" style="margin-bottom:${spaceMm}mm;">
               <div class="granel-head">
                 <img src="${BIENESTAR_MARK_DATA_URL}" alt="Tienda Bienestar" class="granel-logo" />
@@ -317,13 +421,13 @@ export default function GranelLabelsTab({
                 ${qrSrc ? `<img src="${qrSrc}" alt="${escapeHtml(item.code)}" class="granel-qr" />` : ''}
               </div>
               <div class="granel-name">${escapeHtml(item.productName)}</div>
-              <div class="granel-info">${escapeHtml(item.mode)} · ${escapeHtml(measureText)} · ${escapeHtml(item.code)}</div>
+              <div class="granel-info">${escapeHtml(detailText)}</div>
             </div>
           `);
         }
       }
 
-      const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas Granel en Rollo</title><style>
+      const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas Granel</title><style>
         @page { size: ${rw}mm auto; margin: 0mm; }
         * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         html, body {
@@ -398,13 +502,13 @@ export default function GranelLabelsTab({
           word-break: break-word;
         }
         .granel-info {
-          font-size: 7.5px;
+          font-size: 8px;
           font-weight: 800;
           margin-top: 1mm;
           font-family: 'Courier New', Courier, monospace;
         }
         @media print { html, body { width: ${rw}mm; margin: 0; } }
-      </style></head><body>${ticketCards.join('')}<script>
+      </style></head><body>${cards.join('')}<script>
         (function () {
           function goPrint() { try { window.focus(); window.print(); } catch (e) {} }
           if (document.readyState === 'complete') { setTimeout(goPrint, 200); }
@@ -442,7 +546,7 @@ export default function GranelLabelsTab({
       }
       setJobs([]);
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Error al imprimir etiquetas a granel.');
+      setStatusMsg(err instanceof Error ? err.message : 'No se pudo imprimir en rollo.');
     } finally {
       setPrinting(false);
     }
@@ -455,69 +559,114 @@ export default function GranelLabelsTab({
           <div className="flex items-center justify-between">
             <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
               <Barcode size={16} className="text-emerald-600" />
-              Escanear o ingresar código, pesar / cantidad y cuántas etiquetas imprimir
+              Buscar o escanear producto, calcular peso / importe y generar etiqueta
             </h3>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="relative">
             <label className="block text-xs font-semibold text-slate-600">
-              Código o escaneo directo
-              <input
-                ref={scanInputRef}
-                type="text"
-                value={scanInput}
-                onChange={(e) => handleScanChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddJob();
-                  }
-                }}
-                placeholder="Escanea o escribe código..."
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-emerald-600"
-              />
+              Buscar por nombre o escanear código (igual que en venta)
+              <div className="relative mt-1">
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onFocus={() => setDropdownOpen(true)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setDropdownOpen(true);
+                  }}
+                  onKeyDown={handleSearchKeyDown}
+                  placeholder="Escribe nombre o escanea código y presiona Enter..."
+                  className="w-full rounded-lg border border-slate-300 py-2 pl-3 pr-9 text-sm text-slate-900 outline-none focus:border-emerald-600"
+                />
+                <Search size={15} className="pointer-events-none absolute right-3 top-2.5 text-slate-400" />
+              </div>
             </label>
 
-            <label className="block text-xs font-semibold text-slate-600">
-              Catálogo (opcional si ya escribiste código)
-              <select
-                value={matchedProduct ? String(matchedProduct.id) : selectedProductId}
-                onChange={(e) => setSelectedProductId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 outline-none focus:border-emerald-600"
-              >
-                {products.length === 0 ? (
-                  <option value="">Código manual</option>
-                ) : (
-                  products.map((p) => (
-                    <option key={String(p.id)} value={String(p.id)}>
-                      {p.name} ({getProductCode(p)})
-                    </option>
-                  ))
-                )}
-              </select>
-            </label>
+            {dropdownOpen && matchingProducts.length > 0 && (
+              <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-60 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+                {matchingProducts.map((p) => (
+                  <button
+                    key={String(p.id)}
+                    type="button"
+                    onClick={() => applyProductSelection(p)}
+                    className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-emerald-50"
+                  >
+                    <span className="font-bold text-slate-800">{p.name}</span>
+                    <span className="ml-2 font-mono text-[11px] text-slate-500">
+                      {getProductCode(p)} · ${Number(p.sale_price ?? 0).toFixed(2)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          <label className="block text-xs font-semibold text-slate-600">
-            Nombre en la etiqueta (si es código nuevo o quieres cambiarlo)
-            <input
-              type="text"
-              value={customName}
-              onChange={(e) => setCustomName(e.target.value)}
-              placeholder={matchedProduct ? matchedProduct.name.toUpperCase() : 'EJ. AZUCAR A GRANEL'}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold uppercase text-slate-900 outline-none focus:border-emerald-600"
-            />
-          </label>
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+            {selectedProduct ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-extrabold uppercase text-slate-900">{selectedProduct.name}</span>
+                  <span className="ml-2 font-mono text-[11px] text-slate-600">
+                    COD: {getProductCode(selectedProduct)} · Precio sistema: ${Number(selectedProduct.sale_price ?? 0).toFixed(2)}
+                  </span>
+                </div>
+                <span className="rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                  {mode === 'GRANEL' ? 'A GRANEL' : 'POR PIEZA (PZ)'}
+                </span>
+              </div>
+            ) : (
+              <div className="grid gap-2 sm:grid-cols-3">
+                <input
+                  type="text"
+                  value={manualCode}
+                  onChange={(e) => setManualCode(e.target.value)}
+                  placeholder="Código del producto"
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                />
+                <input
+                  type="text"
+                  value={manualName}
+                  onChange={(e) => setManualName(e.target.value)}
+                  placeholder="Nombre del producto"
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={manualUnitPrice}
+                  onChange={(e) => setManualUnitPrice(e.target.value)}
+                  placeholder="Precio en sistema ($)"
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                />
+              </div>
+            )}
+          </div>
 
           <div className="grid gap-3 sm:grid-cols-4">
             <label className="block text-xs font-semibold text-slate-600">
               Tipo
               <select
                 value={mode}
-                onChange={(e) => setMode(e.target.value as GranelSaleMode)}
+                onChange={(e) => {
+                  const nextMode = e.target.value as GranelSaleMode;
+                  setMode(nextMode);
+                  if (nextMode === 'PZ') {
+                    const base = Number(selectedProduct?.sale_price ?? manualUnitPrice) || 0;
+                    const pcs = Math.max(1, Math.round(Number(piecesInput) || 1));
+                    setMoneyInput(String(Number((base * pcs).toFixed(2))));
+                  } else {
+                    const g = Math.max(0, Number(gramsInput) || 0);
+                    if (g > 0) {
+                      setMoneyInput(String(calculateMoneyFromGrams(selectedProduct, g, Number(manualUnitPrice) || 0)));
+                    }
+                  }
+                }}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-900"
               >
-                <option value="GRANEL">A Granel (Peso)</option>
+                <option value="GRANEL">A Granel (Peso ↔ $)</option>
                 <option value="PZ">Por Pieza (PZ)</option>
               </select>
             </label>
@@ -525,27 +674,27 @@ export default function GranelLabelsTab({
             {mode === 'GRANEL' ? (
               <>
                 <label className="block text-xs font-semibold text-slate-600">
-                  Peso
+                  Peso (gramos)
                   <input
                     type="number"
                     min="0"
-                    step={weightUnit === 'kg' ? '0.05' : '10'}
-                    value={weightValue}
-                    onChange={(e) => setWeightValue(e.target.value)}
+                    step="1"
+                    value={gramsInput}
+                    onChange={(e) => handleGramsChange(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-bold text-slate-900"
                   />
                 </label>
 
                 <label className="block text-xs font-semibold text-slate-600">
-                  Unidad
-                  <select
-                    value={weightUnit}
-                    onChange={(e) => setWeightUnit(e.target.value as 'g' | 'kg')}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-bold text-slate-900"
-                  >
-                    <option value="g">Gramos (g)</option>
-                    <option value="kg">Kilogramos (kg)</option>
-                  </select>
+                  A vender en ($)
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={moneyInput}
+                    onChange={(e) => handleMoneyChange(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-bold text-slate-900"
+                  />
                 </label>
               </>
             ) : (
@@ -557,20 +706,25 @@ export default function GranelLabelsTab({
                     min="1"
                     max="999"
                     step="1"
-                    value={piecesCount}
-                    onChange={(e) => setPiecesCount(e.target.value)}
+                    value={piecesInput}
+                    onChange={(e) => {
+                      setPiecesInput(e.target.value);
+                      const pcs = Math.max(1, Math.round(Number(e.target.value) || 1));
+                      const base = Number(selectedProduct?.sale_price ?? manualUnitPrice) || 0;
+                      setMoneyInput(String(Number((base * pcs).toFixed(2))));
+                    }}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-bold text-slate-900"
                   />
                 </label>
 
                 <label className="block text-xs font-semibold text-slate-600">
-                  Peso ref. (g)
+                  Precio pieza ($)
                   <input
                     type="number"
                     min="0"
-                    step="10"
-                    value={weightValue}
-                    onChange={(e) => setWeightValue(e.target.value)}
+                    step="0.01"
+                    value={moneyInput}
+                    onChange={(e) => setMoneyInput(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs font-bold text-slate-900"
                   />
                 </label>
@@ -593,7 +747,9 @@ export default function GranelLabelsTab({
 
           <div className="flex items-center justify-between pt-1">
             <span className="text-[11px] text-slate-500">
-              Presiona <b>Enter</b> en el código para agregar directo sin elegir lote.
+              {mode === 'GRANEL'
+                ? 'Si pones gramos calcula el $; si pones $ calcula los gramos.'
+                : 'Por pieza imprime el código directo sin recargo de granel.'}
             </span>
             <Button type="button" onClick={handleAddJob}>
               <Plus size={14} /> Agregar etiqueta
@@ -611,7 +767,7 @@ export default function GranelLabelsTab({
 
           {jobs.length === 0 ? (
             <p className="py-5 text-center text-xs text-slate-400">
-              Aún no agregas productos. Escribe un código y pon el peso o piezas.
+              Busca o escanea un producto y agrégalo para generar su QR.
             </p>
           ) : (
             <div className="max-h-52 space-y-2 overflow-y-auto pr-1">
@@ -628,12 +784,13 @@ export default function GranelLabelsTab({
                       </span>
                     </div>
                     <div className="font-mono text-[11px] text-slate-600">
-                      COD: {item.code} · {formatJobMeasure(item)} · ×{item.labelsToPrint}
+                      COD: {item.code} · {formatMoneyShort(item.amountMoney)}
+                      {item.mode === 'GRANEL' ? ` · ${item.grams} g` : ` · ${item.piecesCount} PZ`} · ×{item.labelsToPrint}
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleRemoveJob(item.id)}
+                    onClick={() => setJobs((prev) => prev.filter((j) => j.id !== item.id))}
                     className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
                     title="Eliminar"
                   >
@@ -696,7 +853,7 @@ export default function GranelLabelsTab({
         <div className="max-h-[460px] flex-1 space-y-3 overflow-y-auto rounded-lg border border-dashed border-slate-300 bg-slate-200/70 p-3">
           {jobs.length === 0 ? (
             <div className="py-16 text-center text-xs text-slate-500">
-              Aquí verás la etiqueta con el QR del código y el peso/pieza.
+              Aquí verás la etiqueta con el QR del código y el peso/importe.
             </div>
           ) : (
             jobs.map((item) => (
@@ -725,7 +882,8 @@ export default function GranelLabelsTab({
 
                 <div className="text-xs font-black uppercase tracking-tight">{item.productName}</div>
                 <div className="mt-1 font-mono text-[10px] font-bold text-slate-700">
-                  {item.mode} · {formatJobMeasure(item)} · ×{item.labelsToPrint}
+                  {formatMoneyShort(item.amountMoney)}
+                  {item.mode === 'GRANEL' ? ` · ${item.grams} g` : ''} · {item.code}
                 </div>
               </div>
             ))
