@@ -527,8 +527,6 @@ export default function GranelLabelsTab({
       return;
     }
 
-    const rw = Math.max(44, Math.min(110, Number(rollWidthMm) || 58));
-    const innerWidthMm = Math.max(38, rw - 6);
     const activeLogoSrc = getStoredOrDefaultLogo();
 
     setPrinting(true);
@@ -576,11 +574,10 @@ export default function GranelLabelsTab({
       }
 
       const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiquetas Granel</title><style>
-        @page { size: ${rw}mm auto; margin: 0mm; }
+        @page { size: auto; margin: 0mm; }
         * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         html, body {
-          width: ${rw}mm;
-          max-width: ${rw}mm;
+          width: 100%;
           margin: 0;
           padding: 0;
           background: #fff;
@@ -589,27 +586,26 @@ export default function GranelLabelsTab({
           text-align: center;
         }
         .roll-item {
-          width: ${innerWidthMm}mm;
-          margin: 0 auto;
-          padding: 1mm 0 0 0;
+          width: 100%;
+          margin: 0;
+          padding: 1mm 6mm 0 2mm;
           text-align: center;
           page-break-inside: avoid;
           break-inside: avoid;
         }
         .roll-logo {
           display: block;
-          width: 100%;
-          max-width: ${innerWidthMm}mm;
-          height: auto;
-          max-height: 12mm;
-          margin: 0 auto 1mm auto;
+          width: auto;
+          max-width: 100%;
+          height: 11mm;
+          margin: 0 auto 0.8mm auto;
           object-fit: contain;
         }
         .roll-qr {
           display: block;
-          width: 21mm;
-          height: 21mm;
-          margin: 0 auto 1mm auto;
+          width: 20mm;
+          height: 20mm;
+          margin: 0 auto 0.8mm auto;
           image-rendering: pixelated;
           image-rendering: crisp-edges;
         }
@@ -621,7 +617,7 @@ export default function GranelLabelsTab({
           line-height: 1.1;
           text-transform: uppercase;
           white-space: nowrap;
-          margin: 0 auto;
+          margin: 0;
           padding: 0;
         }
         .roll-info {
@@ -632,20 +628,19 @@ export default function GranelLabelsTab({
           line-height: 1.15;
           font-family: 'Courier New', Courier, monospace;
           white-space: nowrap;
-          margin: 0.4mm auto 1.2mm auto;
+          margin: 0.4mm 0 1.2mm 0;
           padding: 0;
         }
         .roll-cut {
           width: 100%;
           height: 0;
           border-top: 1.5px dashed #000;
-          margin: 0 auto;
+          margin: 0;
           padding: 0;
         }
         @media print {
           html, body {
-            width: ${rw}mm;
-            max-width: ${rw}mm;
+            width: 100%;
             margin: 0;
             padding: 0;
             text-align: center;
