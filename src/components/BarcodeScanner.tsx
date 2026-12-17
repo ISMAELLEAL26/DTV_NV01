@@ -21,7 +21,7 @@ interface BarcodeScannerProps {
 }
 
 const SUPPORTED_FORMATS = [
-  'qr_code', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'code_93', 'codabar', 'itf', 'data_matrix', 'pdf417',
+  'qr_code', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'code_93', 'codabar', 'itf', 'data_matrix',
 ];
 
 function playScanBeep() {
@@ -109,14 +109,22 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
 
       if (runIdRef.current !== currentRunId) return;
 
-      const baseConstraints: MediaTrackConstraints = chosenDeviceId
-        ? { deviceId: { exact: chosenDeviceId } }
-        : { facingMode: { ideal: 'environment' } };
+      const videoConstraints: MediaTrackConstraints = chosenDeviceId
+        ? {
+            deviceId: { exact: chosenDeviceId },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          }
+        : {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          };
 
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: baseConstraints,
+          video: videoConstraints,
           audio: false,
         });
       } catch {
@@ -132,27 +140,11 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
       }
 
       streamRef.current = stream;
-      const track = stream.getVideoTracks()[0];
-      const capabilities = (track?.getCapabilities?.() ?? {}) as MediaTrackCapabilities & {
-        focusMode?: string[];
-      };
-
-      if (track && Array.isArray(capabilities.focusMode) && capabilities.focusMode.includes('continuous')) {
-        try {
-          await track.applyConstraints({
-            advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
-          });
-        } catch { /* ignorar si el driver rechaza el modo */ }
-      }
-
       const videoEl = videoRef.current;
       if (!videoEl || runIdRef.current !== currentRunId) return;
       videoEl.srcObject = stream;
-      try {
-        await videoEl.play();
-      } catch {
-        if (runIdRef.current !== currentRunId) return;
-      }
+      await videoEl.play();
+      if (runIdRef.current !== currentRunId) return;
 
       const DetectorCtor = window.BarcodeDetector;
       if (!DetectorCtor) {
