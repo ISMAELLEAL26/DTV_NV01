@@ -68,7 +68,7 @@ interface TimerState {
   updatedAt: string;
 }
 
-function readTimerState(sessionId: string, fallbackStartedAt?: string): number {
+function readTimerState(sessionId: string): number {
   if (!sessionId) return 0;
   try {
     const raw = window.localStorage.getItem(`${TIMER_PREFIX}${sessionId}`);
@@ -80,9 +80,6 @@ function readTimerState(sessionId: string, fallbackStartedAt?: string): number {
     }
   } catch {
     // ignore
-  }
-  if (fallbackStartedAt) {
-    return Math.max(0, Math.floor((Date.now() - new Date(fallbackStartedAt).getTime()) / 1000));
   }
   return 0;
 }
@@ -348,7 +345,7 @@ export default function InventoryAdjustmentPage() {
     return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
   };
 
-  const hydrateSessionState = useCallback((session: InventorySession, rows: InventoryCount[]) => {
+  const hydrateSessionState = useCallback((session: InventorySession, rows: InventoryCount[], opts?: { resetTimer?: boolean; pauseTimer?: boolean }) => {
     setInventorySession(session);
     setInventoryCounts(rows);
     const dbCounts = Object.fromEntries(
@@ -383,10 +380,10 @@ export default function InventoryAdjustmentPage() {
     const combinedOrder = Array.from(new Set([...restoredOrder, ...countedFromDb, ...Object.keys(mergedCounts).filter((id) => mergedCounts[id]?.trim() !== '')]));
     setScanOrder(combinedOrder);
     setCounts(mergedCounts);
-    const savedSec = readTimerState(session.id, session.started_at);
+    const savedSec = opts?.resetTimer ? 0 : readTimerState(session.id);
     setElapsedSeconds(savedSec);
     writeTimerState(session.id, savedSec);
-    setTimerRunning(session.status !== 'closed');
+    setTimerRunning(opts?.pauseTimer ? false : session.status !== 'closed');
   }, []);
 
   const restoreFromBackup = useCallback(async () => {
@@ -513,6 +510,51 @@ export default function InventoryAdjustmentPage() {
     }
   }, [selectedBranchId, hydrateSessionState]);
 
+  const restartInventorySession = useCallback(async () => {
+    if (!selectedBranchId) return;
+    setTimerRunning(false);
+    setSaving(true);
+    setError(null);
+    try {
+      if (inventorySession?.id) {
+        try {
+          window.localStorage.removeItem(`${TIMER_PREFIX}${inventorySession.id}`);
+          window.localStorage.removeItem(`inv_draft_${inventorySession.id}`);
+        } catch { /* ignore */ }
+      }
+      if (pendingSessionForResume?.id) {
+        try {
+          window.localStorage.removeItem(`${TIMER_PREFIX}${pendingSessionForResume.id}`);
+          window.localStorage.removeItem(`inv_draft_${pendingSessionForResume.id}`);
+        } catch { /* ignore */ }
+      }
+      clearBackup(selectedBranchId);
+      setAvailableBackup(null);
+      setPendingSessionForResume(null);
+      setCounts({});
+      setScanOrder([]);
+      setElapsedSeconds(0);
+      writeTimerState(inventorySession?.id ?? '', 0);
+
+      await supabase.functions.invoke('authorize-inventory', { body: { action: 'close_all_sessions' } }).catch(() => null);
+      const { data, error: fnError } = await supabase.functions.invoke('authorize-inventory', { body: { action: 'start', branchId: selectedBranchId } });
+      const response = data as FunctionResponse | null;
+      if (fnError || !response?.session) {
+        setError(response?.error ?? fnError?.message ?? 'No se pudo reiniciar el inventario.');
+        return;
+      }
+      writeTimerState(response.session.id, 0);
+      hydrateSessionState(response.session, response.counts ?? [], { resetTimer: true, pauseTimer: false });
+      setElapsedSeconds(0);
+      setTimerRunning(true);
+      showToast('Inventario reiniciado desde cero (00:00:00)');
+    } catch {
+      setError('No se pudo reiniciar el inventario.');
+    } finally {
+      setSaving(false);
+    }
+  }, [selectedBranchId, inventorySession?.id, pendingSessionForResume?.id, hydrateSessionState, showToast]);
+
   const exitInventory = useCallback(() => {
     setTimerRunning(false);
     if (inventorySession?.id) {
@@ -540,10 +582,27 @@ export default function InventoryAdjustmentPage() {
     setError(null);
   }, [inventorySession?.id, elapsedSeconds]);
 
-  const selectMode = (selected: InventoryMode) => {
+  const selectMode = async (selected: InventoryMode) => {
     setError(null);
     setPendingMode(selected);
     setStartConfirmOpen(true);
+    if (selectedBranchId && !pendingSessionForResume) {
+      try {
+        const { data: openSession } = await supabase
+          .from('inventory_sessions')
+          .select('*')
+          .eq('branch_id', selectedBranchId)
+          .in('status', ['open', 'authorization_requested'])
+          .order('started_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (openSession && !isSessionExpiredForResume(openSession as InventorySession)) {
+          setPendingSessionForResume(openSession as InventorySession);
+        }
+      } catch {
+        // ignore
+      }
+    }
   };
 
   const resumePendingSession = async () => {
@@ -596,6 +655,8 @@ export default function InventoryAdjustmentPage() {
         } catch { /* ignore */ }
         setPendingSessionForResume(null);
       }
+      clearBackup(selectedBranchId);
+      setAvailableBackup(null);
       setMode(pendingMode);
       if (pendingMode === 'scan') {
         setScanInputMethod(null);
@@ -610,6 +671,7 @@ export default function InventoryAdjustmentPage() {
       setStartConfirmOpen(false);
       setHeaderCollapsed(true);
       await startInventory();
+      setElapsedSeconds(0);
       setTimerRunning(true);
     } finally {
       setStarting(false);
@@ -1322,7 +1384,7 @@ export default function InventoryAdjustmentPage() {
                 <>
                   <p className="font-bold">Ya existe un inventario pendiente en esta sucursal.</p>
                   <p className="mt-1.5 text-xs text-amber-800">
-                    Iniciado: {new Date(pendingSessionForResume.started_at).toLocaleString('es-MX')} · Tiempo acumulado: <strong className="font-mono">{formatElapsed(readTimerState(pendingSessionForResume.id, pendingSessionForResume.started_at))}</strong>.
+                    Iniciado: {new Date(pendingSessionForResume.started_at).toLocaleString('es-MX')} · Tiempo guardado: <strong className="font-mono">{formatElapsed(readTimerState(pendingSessionForResume.id))}</strong>.
                   </p>
                   <p className="mt-2">¿Deseas continuar con el inventario pendiente o iniciar uno nuevo?</p>
                 </>
@@ -1337,18 +1399,30 @@ export default function InventoryAdjustmentPage() {
             <div className="flex flex-wrap justify-end gap-2">
               <Button variant="secondary" onClick={() => setStartConfirmOpen(false)}>Cancelar</Button>
               {pendingSessionForResume && (
-                <Button
-                  variant="secondary"
-                  onClick={() => void resumePendingSession()}
-                  disabled={starting}
-                  className="border-emerald-400 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
-                >
-                  Continuar pendiente
+                <>
+                  <Button
+                    variant="secondary"
+                    onClick={() => void resumePendingSession()}
+                    disabled={starting}
+                    className="border-emerald-400 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                  >
+                    Continuar pendiente
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={() => { setStartConfirmOpen(false); void restartInventorySession(); }}
+                    disabled={starting}
+                    className="border-red-300 bg-red-50 text-red-800 hover:bg-red-100"
+                  >
+                    Reiniciar inventario
+                  </Button>
+                </>
+              )}
+              {!pendingSessionForResume && (
+                <Button onClick={() => void confirmStartInventory()} disabled={starting}>
+                  Sí, iniciar inventario
                 </Button>
               )}
-              <Button onClick={() => void confirmStartInventory()} disabled={starting}>
-                {pendingSessionForResume ? 'Iniciar nuevo' : 'Sí, iniciar inventario'}
-              </Button>
             </div>
           </div>
         </Modal>
@@ -1428,7 +1502,15 @@ export default function InventoryAdjustmentPage() {
             </div>
             <div className="flex flex-wrap gap-1.5">
               <Button variant="secondary" onClick={exitInventory} className="text-xs px-2.5 py-1.5">
-                <RotateCcw size={14} /> Cambiar método
+                <RotateCcw size={14} /> Salir y pausar reloj
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => void restartInventorySession()}
+                disabled={saving}
+                className="text-xs px-2.5 py-1.5 border-red-300 bg-red-50 text-red-800 hover:bg-red-100"
+              >
+                <RotateCcw size={14} /> Reiniciar inventario (00:00:00)
               </Button>
               {mode === 'category' && filterCat && (
                 <Button
