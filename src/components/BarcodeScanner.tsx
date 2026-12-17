@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, ScanLine, X, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { Camera, X, AlertTriangle, CheckCircle2 } from 'lucide-react';
 
 type BarcodeFormat = string;
 interface BarcodeDetectorResult { rawValue: string; format: string; }
@@ -50,8 +50,6 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
   const detectedRef = useRef<boolean>(false);
   const [status, setStatus] = useState<'starting' | 'scanning' | 'detected' | 'error' | 'unsupported'>('starting');
   const [message, setMessage] = useState<string>('');
-  const [torchOn, setTorchOn] = useState(false);
-  const [torchSupported, setTorchSupported] = useState(false);
 
   const stop = useCallback(() => {
     if (rafRef.current !== null) {
@@ -65,8 +63,6 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
-    setTorchOn(false);
-    setTorchSupported(false);
   }, []);
 
   const start = useCallback(async () => {
@@ -123,12 +119,9 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
       streamRef.current = stream;
       const track = stream.getVideoTracks()[0];
       const capabilities = (track?.getCapabilities?.() ?? {}) as MediaTrackCapabilities & {
-        torch?: boolean;
         focusMode?: string[];
       };
-      setTorchSupported(Boolean(capabilities.torch));
 
-      // Intentar enfoque continuo si el dispositivo lo soporta para evitar códigos borrosos
       if (track && Array.isArray(capabilities.focusMode) && capabilities.focusMode.includes('continuous')) {
         try {
           await track.applyConstraints({
@@ -205,15 +198,6 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
     return () => stop();
   }, [open, start, stop]);
 
-  const toggleTorch = async () => {
-    const track = streamRef.current?.getVideoTracks()[0];
-    if (!track || !torchSupported) return;
-    try {
-      await track.applyConstraints({ advanced: [{ torch: !torchOn } as MediaTrackConstraintSet] });
-      setTorchOn((value) => !value);
-    } catch { /* torch toggle unsupported at runtime */ }
-  };
-
   if (!open) return null;
 
   return (
@@ -225,15 +209,6 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
 
       <div className="relative flex-1 overflow-hidden bg-black">
         <video ref={videoRef} playsInline muted autoPlay className="absolute inset-0 h-full w-full object-cover" />
-
-        {status === 'scanning' && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="relative h-48 w-72 max-w-[80%] rounded-xl border-2 border-white/70 shadow-lg">
-              <div className="absolute inset-x-2 top-1/2 h-0.5 animate-scan-line bg-emerald-400 shadow-[0_0_12px_2px] shadow-emerald-400/80" />
-            </div>
-            <div className="absolute bottom-8 left-0 right-0 text-center text-sm text-white/80">Centra el código dentro del recuadro</div>
-          </div>
-        )}
 
         {status === 'detected' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-emerald-600/20 backdrop-blur-sm">
@@ -258,17 +233,6 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
           </div>
         )}
       </div>
-
-      {status === 'scanning' && (
-        <div className="flex items-center justify-between bg-slate-900 px-4 py-3">
-          <div className="flex items-center gap-1.5 text-xs text-slate-300"><ScanLine size={14} /> Escaneando…</div>
-          {torchSupported && (
-            <button onClick={() => void toggleTorch()} className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${torchOn ? 'bg-amber-500 text-white' : 'bg-slate-700 text-slate-200 hover:bg-slate-600'}`}>
-              Linterna {torchOn ? 'Encendida' : 'Apagada'}
-            </button>
-          )}
-        </div>
-      )}
     </div>
   );
 }
