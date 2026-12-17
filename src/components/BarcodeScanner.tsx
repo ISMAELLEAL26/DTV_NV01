@@ -101,22 +101,16 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
         // Si enumerateDevices no expone labels aún, usar facingMode environment
       }
 
-      const videoConstraints: MediaTrackConstraints = chosenDeviceId
-        ? {
-            deviceId: { exact: chosenDeviceId },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-          }
-        : {
-            facingMode: { ideal: 'environment' },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-          };
+      const baseConstraints: MediaTrackConstraints = {
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+        ...(chosenDeviceId ? { deviceId: { exact: chosenDeviceId } } : { facingMode: { ideal: 'environment' } }),
+      };
 
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: videoConstraints,
+          video: baseConstraints,
           audio: false,
         });
       } catch {
@@ -127,14 +121,26 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
       }
 
       streamRef.current = stream;
+      const track = stream.getVideoTracks()[0];
+      const capabilities = (track?.getCapabilities?.() ?? {}) as MediaTrackCapabilities & {
+        torch?: boolean;
+        focusMode?: string[];
+      };
+      setTorchSupported(Boolean(capabilities.torch));
+
+      // Intentar enfoque continuo si el dispositivo lo soporta para evitar códigos borrosos
+      if (track && Array.isArray(capabilities.focusMode) && capabilities.focusMode.includes('continuous')) {
+        try {
+          await track.applyConstraints({
+            advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
+          });
+        } catch { /* ignorar si el driver rechaza el modo */ }
+      }
+
       const videoEl = videoRef.current;
       if (!videoEl) return;
       videoEl.srcObject = stream;
       await videoEl.play();
-
-      const track = stream.getVideoTracks()[0];
-      const capabilities = (track?.getCapabilities?.() ?? {}) as MediaTrackCapabilities & { torch?: boolean };
-      setTorchSupported(Boolean(capabilities.torch));
 
       const DetectorCtor = window.BarcodeDetector;
       if (!DetectorCtor) {
