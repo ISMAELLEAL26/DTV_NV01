@@ -159,6 +159,12 @@ export default function ProductsPage() {
   const [selectedCats, setSelectedCats] = useState<Set<string>>(new Set());
   const [selectedProducts, setSelectedProducts] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [resetStockOpen, setResetStockOpen] = useState(false);
+  const [resetScope, setResetScope] = useState<'all' | 'branch' | 'category' | 'department'>('branch');
+  const [resetBranchId, setResetBranchId] = useState('');
+  const [resetCategoryId, setResetCategoryId] = useState('');
+  const [resetDepartmentCode, setResetDepartmentCode] = useState('');
+  const [resetConfirmText, setResetConfirmText] = useState('');
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerTarget, setScannerTarget] = useState<'search' | 'barcode' | 'barcode_2'>('search');
@@ -536,6 +542,121 @@ export default function ProductsPage() {
     await load();
   };
 
+  const openResetStockModal = () => {
+    if (!isOwner) return;
+    setResetScope(branches.length > 0 ? 'branch' : 'all');
+    setResetBranchId('');
+    setResetCategoryId(filterCategory || categories[0]?.id || '');
+    setResetDepartmentCode(filterDept || deptRows[0]?.code || '');
+    setResetConfirmText('');
+    setBulkError(null);
+    setResetStockOpen(true);
+  };
+
+  const resetStockToZero = async () => {
+    if (!isOwner || bulkBusy) return;
+    if (resetScope === 'branch' && !resetBranchId) {
+      setBulkError('Selecciona una sucursal para reiniciar su stock en cero.');
+      return;
+    }
+    if (resetScope === 'category' && !resetCategoryId) {
+      setBulkError('Selecciona una categoría para reiniciar su stock en cero.');
+      return;
+    }
+    if (resetScope === 'department' && !resetDepartmentCode) {
+      setBulkError('Selecciona un departamento para reiniciar su stock en cero.');
+      return;
+    }
+
+    const branchObj = branches.find((b) => b.id === resetBranchId);
+    const catObj = categories.find((c) => c.id === resetCategoryId);
+    const deptObj = deptRows.find((d) => d.code === resetDepartmentCode);
+    const branchSuffix = resetBranchId
+      ? ` en la sucursal "${branchObj?.name ?? resetBranchId}"`
+      : ' parejo (en todas las sucursales)';
+
+    const scopeLabel =
+      resetScope === 'all'
+        ? resetBranchId
+          ? `TODO el inventario de la sucursal "${branchObj?.name ?? resetBranchId}"`
+          : 'TODO el inventario parejo (todas las sucursales y productos)'
+        : resetScope === 'branch'
+          ? `la sucursal "${branchObj?.name ?? resetBranchId}"`
+          : resetScope === 'category'
+            ? `la categoría "${catObj?.name ?? resetCategoryId}"${branchSuffix}`
+            : `el departamento "${deptObj?.name ?? resetDepartmentCode}"${branchSuffix}`;
+
+    if (resetScope === 'all' && resetConfirmText.trim().toUpperCase() !== 'CERO') {
+      setBulkError('Para reiniciar TODO el stock en cero, escribe CERO en la confirmación.');
+      return;
+    }
+
+    if (!confirm(`¿Seguro que deseas poner la existencia (quantity) en 0 de ${scopeLabel}? Los productos NO se eliminarán.`)) {
+      return;
+    }
+
+    setBulkBusy(true);
+    setBulkError(null);
+
+    try {
+      let targetProductIds: string[] | null = null;
+      if (resetScope === 'category') {
+        targetProductIds = allProducts.filter((p) => p.category_id === resetCategoryId).map((p) => p.id);
+      } else if (resetScope === 'department') {
+        targetProductIds = allProducts.filter((p) => p.department === resetDepartmentCode).map((p) => p.id);
+      }
+
+      if (targetProductIds !== null && targetProductIds.length === 0) {
+        setBulkError('No hay productos que coincidan con ese filtro.');
+        setBulkBusy(false);
+        return;
+      }
+
+      const chunkSize = 200;
+      if (targetProductIds !== null) {
+        for (let i = 0; i < targetProductIds.length; i += chunkSize) {
+          const chunk = targetProductIds.slice(i, i + chunkSize);
+          let query = supabase
+            .from('product_stock')
+            .update({ quantity: 0 })
+            .in('product_id', chunk);
+          if (resetBranchId) {
+            query = query.eq('branch_id', resetBranchId);
+          }
+          const { error: stErr } = await query;
+          if (stErr) throw stErr;
+        }
+      } else if (resetScope === 'branch') {
+        const { error: stErr } = await supabase
+          .from('product_stock')
+          .update({ quantity: 0 })
+          .eq('branch_id', resetBranchId);
+        if (stErr) throw stErr;
+      } else {
+        // resetScope === 'all' (parejo en todas las sucursales o en una sucursal específica)
+        let query = supabase
+          .from('product_stock')
+          .update({ quantity: 0 });
+        if (resetBranchId) {
+          query = query.eq('branch_id', resetBranchId);
+        } else {
+          query = query.gte('quantity', -999999999);
+        }
+        const { error: stErr } = await query;
+        if (stErr) throw stErr;
+      }
+
+      setResetStockOpen(false);
+      setResetConfirmText('');
+      await load();
+    } catch (err) {
+      console.error('resetStockToZero error:', err);
+      setBulkError('No se pudo reiniciar el stock en cero. Verifica tus permisos en Supabase.');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const toggleProductSelection = (id: string) => {
     setSelectedProducts((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   };
@@ -717,6 +838,12 @@ export default function ProductsPage() {
               <Button variant="danger" onClick={deleteFilteredProducts} disabled={bulkBusy}>
                 {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
                 Borrar por filtro
+              </Button>
+            )}
+            {isOwner && (
+              <Button variant="secondary" onClick={openResetStockModal} disabled={bulkBusy}>
+                {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Boxes size={14} />}
+                Reiniciar stock a 0
               </Button>
             )}
             <Button variant="danger" onClick={formatAllProducts} disabled={bulkBusy || products.length === 0}>
@@ -1220,6 +1347,130 @@ export default function ProductsPage() {
         </div>
       </Modal>
 
+      {isOwner && (
+        <Modal open={resetStockOpen} onClose={() => { if (!bulkBusy) setResetStockOpen(false); }} title="Reiniciar stock en cero" size="md">
+          <div className="space-y-4">
+            <p className="text-sm text-slate-600">
+              Esta acción pone la existencia (<strong>quantity</strong>) en <strong>0</strong> sin borrar productos del catálogo.
+            </p>
+
+            <Field label="¿Qué deseas reiniciar a 0?">
+              <Select
+                value={resetScope}
+                onChange={(e) => {
+                  const nextScope = e.target.value as 'all' | 'branch' | 'category' | 'department';
+                  setResetScope(nextScope);
+                  if (nextScope === 'branch' && !resetBranchId) {
+                    setResetBranchId(branches[0]?.id ?? '');
+                  }
+                  setResetConfirmText('');
+                  setBulkError(null);
+                }}
+              >
+                <option value="branch">Una sucursal específica</option>
+                <option value="category">Por categoría</option>
+                <option value="department">Por departamento</option>
+                <option value="all">Todo el stock</option>
+              </Select>
+            </Field>
+
+            {resetScope === 'branch' && (
+              <Field label="Sucursal">
+                <Select value={resetBranchId} onChange={(e) => setResetBranchId(e.target.value)}>
+                  <option value="">Selecciona una sucursal</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>{b.name}</option>
+                  ))}
+                </Select>
+              </Field>
+            )}
+
+            {resetScope === 'category' && (
+              <>
+                <Field label="Categoría">
+                  <Select value={resetCategoryId} onChange={(e) => setResetCategoryId(e.target.value)}>
+                    <option value="">Selecciona una categoría</option>
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Alcance en sucursales">
+                  <Select value={resetBranchId} onChange={(e) => setResetBranchId(e.target.value)}>
+                    <option value="">Parejo (todas las sucursales)</option>
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>Solo sucursal: {b.name}</option>
+                    ))}
+                  </Select>
+                </Field>
+              </>
+            )}
+
+            {resetScope === 'department' && (
+              <>
+                <Field label="Departamento">
+                  <Select value={resetDepartmentCode} onChange={(e) => setResetDepartmentCode(e.target.value)}>
+                    <option value="">Selecciona un departamento</option>
+                    {deptRows.map((d) => (
+                      <option key={d.id} value={d.code}>{d.name}</option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Alcance en sucursales">
+                  <Select value={resetBranchId} onChange={(e) => setResetBranchId(e.target.value)}>
+                    <option value="">Parejo (todas las sucursales)</option>
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>Solo sucursal: {b.name}</option>
+                    ))}
+                  </Select>
+                </Field>
+              </>
+            )}
+
+            {resetScope === 'all' && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-3">
+                <Field label="Alcance en sucursales">
+                  <Select value={resetBranchId} onChange={(e) => setResetBranchId(e.target.value)}>
+                    <option value="">Parejo (TODAS las sucursales)</option>
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>Solo sucursal: {b.name}</option>
+                    ))}
+                  </Select>
+                </Field>
+                <div className="text-xs font-semibold text-amber-800">
+                  {resetBranchId
+                    ? 'Se pondrá en 0 la existencia de TODOS los productos únicamente en la sucursal elegida.'
+                    : 'Se pondrá en 0 la existencia de TODOS los productos de forma pareja en TODAS las sucursales.'}
+                </div>
+                <Field label='Escribe CERO para confirmar'>
+                  <Input
+                    value={resetConfirmText}
+                    onChange={(e) => setResetConfirmText(e.target.value)}
+                    placeholder="CERO"
+                  />
+                </Field>
+              </div>
+            )}
+
+            {bulkError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                {bulkError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="secondary" onClick={() => setResetStockOpen(false)} disabled={bulkBusy}>
+                Cancelar
+              </Button>
+              <Button variant="danger" onClick={() => void resetStockToZero()} disabled={bulkBusy}>
+                {bulkBusy ? <Loader2 size={15} className="animate-spin" /> : <Boxes size={15} />}
+                {bulkBusy ? 'Reiniciando...' : 'Poner stock en 0'}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
       <LocationsManager open={locModalOpen} onClose={() => setLocModalOpen(false)} branches={branches} locations={locations} productsByLocation={productsByLocation} onChanged={load} />
       <ProductMassUpdateModal open={massOpen} onClose={() => setMassOpen(false)} products={products} categories={categories} locations={locations} branches={branches} stockRows={stockRows} branchPrices={branchPriceRows} onApplied={load} />
 
@@ -1364,6 +1615,19 @@ export default function ProductsPage() {
   );
 }
 
+const EXCEL_MAX_CELL_CHARS = 32767;
+
+function sanitizeExcelCell(value: unknown): unknown {
+  if (typeof value === 'string' && value.length > EXCEL_MAX_CELL_CHARS) {
+    return value.slice(0, EXCEL_MAX_CELL_CHARS);
+  }
+  return value;
+}
+
+function sanitizeExcelMatrix(rows: (string | number)[][]): (string | number)[][] {
+  return rows.map((row) => row.map((cell) => sanitizeExcelCell(cell) as string | number));
+}
+
 // ─── Import / Export tab ───────────────────────────────────────────────────
 
 type ExportPreview = { type: string; count: number; headers: string[]; rows: (string | number)[][]; filename: string } | null;
@@ -1502,7 +1766,7 @@ function ImportExportTab({ products, lookupProducts, stockRows, locations, categ
       downloadXLSX(exportPreview.filename, [{
         name: exportPreview.type === 'products' ? 'Productos' : exportPreview.type === 'inventory' ? 'Inventario' : exportPreview.type === 'prices' ? 'Precios' : 'Categorías',
         headers: exportPreview.headers,
-        rows: exportPreview.rows,
+        rows: sanitizeExcelMatrix(exportPreview.rows),
       }]);
       setExporting(false);
       setExportPreview(null);
@@ -1515,7 +1779,7 @@ function ImportExportTab({ products, lookupProducts, stockRows, locations, categ
     downloadXLSX('departamentos.xlsx', [{
       name: 'Departamentos',
       headers: ['Código', 'Nombre'],
-      rows: depts.map((d) => [d.code, d.name]),
+      rows: sanitizeExcelMatrix(depts.map((d) => [d.code, d.name])),
     }]);
   };
 
@@ -1932,9 +2196,9 @@ function ImportExportTab({ products, lookupProducts, stockRows, locations, categ
     const rows = importResult.outcomes.map((item) => [item.rowIndex, item.name, item.sku, item.barcode, item.result, item.reason]);
     downloadXLSX('resultado_importacion_productos.xlsx', [
       { name: 'Resumen', headers: ['Métrica', 'Cantidad'], rows: [['Creados', importResult.created], ['Actualizados', importResult.updated], ['Errores', importResult.failed], ['Departamentos nuevos', importResult.depts], ['Categorías nuevas', importResult.cats]] },
-      { name: 'Todos', headers, rows },
-      { name: 'Éxitos', headers, rows: rows.filter((row) => row[4] === 'Éxito') },
-      { name: 'Errores', headers, rows: rows.filter((row) => row[4] === 'Error') },
+      { name: 'Todos', headers, rows: sanitizeExcelMatrix(rows) },
+      { name: 'Éxitos', headers, rows: sanitizeExcelMatrix(rows.filter((row) => row[4] === 'Éxito')) },
+      { name: 'Errores', headers, rows: sanitizeExcelMatrix(rows.filter((row) => row[4] === 'Error')) },
     ]);
   };
 
