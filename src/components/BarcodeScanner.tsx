@@ -48,10 +48,17 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const detectedRef = useRef<boolean>(false);
-  const [status, setStatus] = useState<'starting' | 'scanning' | 'detected' | 'error' | 'unsupported'>('starting');
+  const runIdRef = useRef<number>(0);
+  const onDetectRef = useRef(onDetect);
+  const onCloseRef = useRef(onClose);
+  onDetectRef.current = onDetect;
+  onCloseRef.current = onClose;
+
+  const [status, setStatus] = useState<'scanning' | 'detected' | 'error' | 'unsupported'>('scanning');
   const [message, setMessage] = useState<string>('');
 
   const stop = useCallback(() => {
+    runIdRef.current += 1;
     if (rafRef.current !== null) {
       window.cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -67,13 +74,16 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
 
   const start = useCallback(async () => {
     stop();
+    const currentRunId = runIdRef.current;
     detectedRef.current = false;
-    setStatus('starting');
+    setStatus('scanning');
     setMessage('');
 
     if (!navigator.mediaDevices?.getUserMedia) {
-      setStatus('unsupported');
-      setMessage('Este dispositivo o navegador no permite acceder a la cámara.');
+      if (runIdRef.current === currentRunId) {
+        setStatus('unsupported');
+        setMessage('Este dispositivo o navegador no permite acceder a la cámara.');
+      }
       return;
     }
 
@@ -97,11 +107,11 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
         // Si enumerateDevices no expone labels aún, usar facingMode environment
       }
 
-      const baseConstraints: MediaTrackConstraints = {
-        width: { ideal: 1920 },
-        height: { ideal: 1080 },
-        ...(chosenDeviceId ? { deviceId: { exact: chosenDeviceId } } : { facingMode: { ideal: 'environment' } }),
-      };
+      if (runIdRef.current !== currentRunId) return;
+
+      const baseConstraints: MediaTrackConstraints = chosenDeviceId
+        ? { deviceId: { exact: chosenDeviceId } }
+        : { facingMode: { ideal: 'environment' } };
 
       let stream: MediaStream;
       try {
@@ -114,6 +124,11 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
           video: { facingMode: { ideal: 'environment' } },
           audio: false,
         });
+      }
+
+      if (runIdRef.current !== currentRunId) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
       }
 
       streamRef.current = stream;
@@ -131,14 +146,20 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
       }
 
       const videoEl = videoRef.current;
-      if (!videoEl) return;
+      if (!videoEl || runIdRef.current !== currentRunId) return;
       videoEl.srcObject = stream;
-      await videoEl.play();
+      try {
+        await videoEl.play();
+      } catch {
+        if (runIdRef.current !== currentRunId) return;
+      }
 
       const DetectorCtor = window.BarcodeDetector;
       if (!DetectorCtor) {
-        setStatus('unsupported');
-        setMessage('El lector de códigos no es compatible con este navegador.');
+        if (runIdRef.current === currentRunId) {
+          setStatus('unsupported');
+          setMessage('El lector de códigos no es compatible con este navegador.');
+        }
         return;
       }
 
@@ -149,25 +170,26 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
         detector = new DetectorCtor();
       }
 
-      setStatus('scanning');
       let busy = false;
       const step = async () => {
-        if (detectedRef.current) return;
+        if (runIdRef.current !== currentRunId || detectedRef.current) return;
         const el = videoRef.current;
         if (el && !busy && el.readyState >= 2) {
           busy = true;
           try {
             const list = await detector.detect(el);
             const found = list.find((item) => item.rawValue && item.rawValue.trim())?.rawValue?.trim();
-            if (found && !detectedRef.current) {
+            if (found && !detectedRef.current && runIdRef.current === currentRunId) {
               detectedRef.current = true;
               setStatus('detected');
               setMessage(found);
               playScanBeep();
               if (navigator.vibrate) navigator.vibrate(120);
+              const handleDetect = onDetectRef.current;
+              const handleClose = onCloseRef.current;
               stop();
-              onDetect(found);
-              onClose();
+              handleDetect(found);
+              handleClose();
               return;
             }
           } catch {
@@ -176,13 +198,14 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
             busy = false;
           }
         }
-        if (!detectedRef.current) {
+        if (runIdRef.current === currentRunId && !detectedRef.current) {
           rafRef.current = window.requestAnimationFrame(step);
         }
       };
 
       rafRef.current = window.requestAnimationFrame(step);
     } catch (err) {
+      if (runIdRef.current !== currentRunId) return;
       console.error('camera access failed', err);
       setStatus('error');
       const error = err as DOMException;
@@ -190,7 +213,7 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
       else if (error?.name === 'NotFoundError') setMessage('No se encontró ninguna cámara en este dispositivo.');
       else setMessage('No se pudo iniciar la cámara. Verifica los permisos e inténtalo de nuevo.');
     }
-  }, [stop, onDetect, onClose]);
+  }, [stop]);
 
   useEffect(() => {
     if (open) void start();
@@ -204,7 +227,7 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
     <div className="fixed inset-0 z-[60] flex flex-col bg-slate-950">
       <div className="flex items-center justify-between bg-slate-900 px-4 py-3 text-white">
         <span className="font-semibold">{title}</span>
-        <button onClick={onClose} className="rounded-lg p-2 text-slate-300 hover:bg-slate-800 hover:text-white" aria-label="Cerrar escáner"><X size={22} /></button>
+        <button onClick={() => onCloseRef.current()} className="rounded-lg p-2 text-slate-300 hover:bg-slate-800 hover:text-white" aria-label="Cerrar escáner"><X size={22} /></button>
       </div>
 
       <div className="relative flex-1 overflow-hidden bg-black">
