@@ -824,14 +824,28 @@ export default function InventoryAdjustmentPage() {
 
   const startCloseWithoutValidation = async () => {
     if (!inventorySession) return;
-    if (!window.confirm(`Se omitirán ${pendingCount} producto(s) pendiente(s) de la selección y solo se ajustarán los contados. Se pedirá el token de autorización para continuar.`)) return;
-    const unsavedIds = selectionProductIds.filter((id) => getRow(id)?.physical == null && (counts[id] ?? '').trim() !== '');
-    for (const id of unsavedIds) {
-      if (!(await savePhysical(id, counts[id]))) return;
+    const countedIds = selectionProductIds.filter((id) => (counts[id] ?? '').trim() !== '');
+    if (countedIds.length === 0) {
+      setError('No hay productos contados para guardar.');
+      return;
     }
-    setAuthError(null);
-    setCloseWithoutValidation(true);
-    setAuthorizationOpen(true);
+    const msg = pendingCount > 0
+      ? `Se guardarán los ${countedIds.length} producto(s) contados y se omitirán ${pendingCount} pendiente(s), sin validar afectaciones por venta. Se pedirá el token de autorización.`
+      : `Se guardarán los ${countedIds.length} producto(s) contados sin validar afectaciones por venta. Se pedirá el token de autorización.`;
+    if (!window.confirm(msg)) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const unsavedIds = countedIds.filter((id) => getRow(id)?.physical == null || String(getRow(id)?.physical) !== counts[id].trim());
+      for (const id of unsavedIds) {
+        if (!(await savePhysical(id, counts[id]))) return;
+      }
+      setAuthError(null);
+      setCloseWithoutValidation(true);
+      setAuthorizationOpen(true);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const requestAuthorization = () => {
@@ -1109,6 +1123,19 @@ export default function InventoryAdjustmentPage() {
               </button>
             )}
 
+            {hasPermission('settings') && (
+              <button
+                type="button"
+                onClick={() => void startCloseWithoutValidation()}
+                disabled={saving || inventorySession?.status === 'closed' || filtered.length === pendingCount || (mode === 'category' && !filterCat)}
+                className="flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-amber-600 disabled:opacity-50"
+                title="Guardar lo contado sin validar afectaciones por venta"
+              >
+                <SkipForward size={14} />
+                Guardar sin validar
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setHeaderCollapsed((prev) => !prev)}
@@ -1157,14 +1184,14 @@ export default function InventoryAdjustmentPage() {
                   <Zap size={14} /> {saving ? 'Contando...' : 'Auto contar todo'}
                 </Button>
               )}
-              {pendingCount > 0 && (
+              {hasPermission('settings') && (
                 <Button
                   variant="secondary"
                   onClick={() => void startCloseWithoutValidation()}
                   disabled={saving || inventorySession?.status === 'closed' || filtered.length === pendingCount || (mode === 'category' && !filterCat)}
-                  className="text-xs px-2.5 py-1.5"
+                  className="text-xs px-2.5 py-1.5 border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
                 >
-                  <SkipForward size={14} /> Cerrar sin validar
+                  <SkipForward size={14} /> Guardar sin validar
                 </Button>
               )}
             </div>
