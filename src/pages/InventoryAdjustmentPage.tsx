@@ -48,6 +48,65 @@ interface FunctionResponse {
 type InventoryMode = 'scan' | 'category';
 type ScanInputMethod = 'camera' | 'reader';
 
+const BACKUP_PREFIX = 'inv_backup_';
+const BACKUP_HISTORY_PREFIX = 'inv_backup_history_';
+
+interface InventoryBackupSnapshot {
+  savedAt: string;
+  sessionId: string;
+  branchId: string;
+  mode: InventoryMode | null;
+  scanInputMethod: ScanInputMethod | null;
+  scanOrder: string[];
+  counts: Record<string, string>;
+}
+
+function readBackup(branchId: string): InventoryBackupSnapshot | null {
+  if (!branchId) return null;
+  try {
+    const raw = window.localStorage.getItem(`${BACKUP_PREFIX}${branchId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as InventoryBackupSnapshot;
+    if (!parsed || typeof parsed !== 'object' || !parsed.counts) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeBackup(branchId: string, snapshot: InventoryBackupSnapshot): void {
+  if (!branchId) return;
+  try {
+    const nonEmpty = Object.entries(snapshot.counts ?? {}).filter(([, v]) => v != null && v.trim() !== '');
+    if (nonEmpty.length === 0) return;
+    const cleanSnapshot: InventoryBackupSnapshot = {
+      ...snapshot,
+      counts: Object.fromEntries(nonEmpty),
+    };
+    window.localStorage.setItem(`${BACKUP_PREFIX}${branchId}`, JSON.stringify(cleanSnapshot));
+
+    const histKey = `${BACKUP_HISTORY_PREFIX}${branchId}`;
+    const rawHist = window.localStorage.getItem(histKey);
+    const hist: InventoryBackupSnapshot[] = rawHist ? (JSON.parse(rawHist) as InventoryBackupSnapshot[]) : [];
+    const last = hist[0];
+    if (!last || JSON.stringify(last.counts) !== JSON.stringify(cleanSnapshot.counts)) {
+      window.localStorage.setItem(histKey, JSON.stringify([cleanSnapshot, ...hist].slice(0, 5)));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearBackup(branchId: string): void {
+  if (!branchId) return;
+  try {
+    window.localStorage.removeItem(`${BACKUP_PREFIX}${branchId}`);
+  } catch {
+    // ignore
+  }
+}
+
+
 async function loadActiveProducts(): Promise<Product[]> {
   const products: Product[] = [];
   for (let from = 0; ; from += 1000) {
@@ -154,6 +213,7 @@ export default function InventoryAdjustmentPage() {
   const selectedBranch = useMemo(() => branches.find((branch) => branch.id === selectedBranchId) ?? currentBranch, [branches, selectedBranchId, currentBranch]);
 
   const [toast, setToast] = useState<string | null>(null);
+  const [availableBackup, setAvailableBackup] = useState<InventoryBackupSnapshot | null>(null);
   const toastTimer = useMemo(() => ({ current: 0 as number }), []);
 
   const showToast = useCallback((message: string) => {
@@ -205,6 +265,13 @@ export default function InventoryAdjustmentPage() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    if (!selectedBranchId) return;
+    const snap = readBackup(selectedBranchId);
+    const hasItems = snap && Object.keys(snap.counts ?? {}).length > 0;
+    setAvailableBackup(hasItems ? snap : null);
+  }, [selectedBranchId, inventorySession?.id]);
 
   useEffect(() => {
     if (!selectedBranchId) return;
@@ -276,8 +343,60 @@ export default function InventoryAdjustmentPage() {
     setTimerRunning(session.status !== 'closed');
   }, []);
 
+  const restoreFromBackup = useCallback(async () => {
+    const branchKey = selectedBranchId || inventorySession?.branch_id || '';
+    const snap = readBackup(branchKey) ?? availableBackup;
+    if (!snap || !snap.counts) return;
+    const entries = Object.entries(snap.counts).filter(([, v]) => v != null && v.trim() !== '');
+    if (entries.length === 0) return;
+
+    setCounts((prev) => ({ ...prev, ...snap.counts }));
+    if (Array.isArray(snap.scanOrder) && snap.scanOrder.length > 0) {
+      setScanOrder((prev) => Array.from(new Set([...snap.scanOrder, ...prev])));
+    }
+    if (snap.mode) {
+      setMode((prev) => prev ?? snap.mode ?? 'scan');
+    }
+    if (snap.scanInputMethod) {
+      setScanInputMethod((prev) => prev ?? snap.scanInputMethod ?? null);
+    }
+
+    if (inventorySession?.id && inventorySession.status !== 'closed') {
+      setSaving(true);
+      setError(null);
+      let synced = 0;
+      try {
+        for (const [productId, rawVal] of entries) {
+          const num = Number(rawVal);
+          if (!Number.isFinite(num) || num < 0) continue;
+          const { error: fnErr } = await supabase.functions.invoke('authorize-inventory', {
+            body: { action: 'save_count', sessionId: inventorySession.id, productId, physical: num },
+          });
+          if (!fnErr) synced += 1;
+        }
+        await reloadInventoryCounts(inventorySession.id);
+        showToast(`Respaldo restaurado (${entries.length} conteos; ${synced} sincronizados)`);
+      } catch {
+        showToast(`Respaldo cargado localmente (${entries.length} conteos)`);
+      } finally {
+        setSaving(false);
+      }
+    } else {
+      showToast(`Respaldo cargado localmente (${entries.length} conteos)`);
+    }
+  }, [selectedBranchId, inventorySession?.id, inventorySession?.branch_id, inventorySession?.status, availableBackup, showToast]);
+
   useEffect(() => {
-    if (!inventorySession?.id || inventorySession.status === 'closed') return;
+    if (!inventorySession?.id) return;
+    const snapshot: InventoryBackupSnapshot = {
+      savedAt: new Date().toISOString(),
+      sessionId: inventorySession.id,
+      branchId: selectedBranchId || inventorySession.branch_id,
+      mode,
+      scanInputMethod,
+      scanOrder,
+      counts,
+    };
     try {
       window.localStorage.setItem(
         `inv_draft_${inventorySession.id}`,
@@ -286,7 +405,14 @@ export default function InventoryAdjustmentPage() {
     } catch {
       // ignore storage errors
     }
-  }, [inventorySession?.id, inventorySession?.status, counts, mode, scanOrder, scanInputMethod]);
+    const targetBranch = selectedBranchId || inventorySession.branch_id;
+    if (targetBranch) {
+      writeBackup(targetBranch, snapshot);
+      if (Object.values(counts).some((v) => v != null && v.trim() !== '')) {
+        setAvailableBackup(snapshot);
+      }
+    }
+  }, [inventorySession?.id, inventorySession?.branch_id, selectedBranchId, counts, mode, scanOrder, scanInputMethod]);
 
   useEffect(() => {
     if (!selectedBranchId || products.length === 0) return;
@@ -982,12 +1108,16 @@ export default function InventoryAdjustmentPage() {
           setCategoryIndex(0);
           setCategoryFinished(false);
           if (stageDefinitions.every((stage) => nextCompleted.includes(stage.id))) {
-            showToast(closeWithoutValidation ? 'Inventario actualizado con éxito' : 'Inventario guardado con éxito');
+            clearBackup(selectedBranchId || inventorySession.branch_id);
+          setAvailableBackup(null);
+          showToast(closeWithoutValidation ? 'Inventario actualizado con éxito' : 'Inventario guardado con éxito');
             exitInventory();
           } else {
             showToast('Ubicación guardada. Elige la siguiente ubicación para continuar.');
           }
         } else {
+          clearBackup(selectedBranchId || inventorySession.branch_id);
+          setAvailableBackup(null);
           showToast(closeWithoutValidation ? 'Inventario actualizado con éxito' : 'Inventario guardado con éxito');
           exitInventory();
         }
@@ -1043,6 +1173,27 @@ export default function InventoryAdjustmentPage() {
             {branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
           </Select>
         </div>
+
+        {availableBackup && Object.keys(availableBackup.counts ?? {}).length > 0 && (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+            <div>
+              <div className="font-bold">Respaldo automático encontrado ({Object.keys(availableBackup.counts).length} conteos)</div>
+              <div className="text-xs text-amber-800">
+                Guardado: {new Date(availableBackup.savedAt).toLocaleString('es-MX')} · Inicia o abre una sesión y presiona restaurar para recuperarlos.
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                onClick={() => void restoreFromBackup()}
+                disabled={saving}
+                className="border-amber-400 bg-white text-amber-900 hover:bg-amber-100"
+              >
+                <RotateCcw size={15} /> Restaurar respaldo
+              </Button>
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="group flex flex-col items-center rounded-2xl border-2 border-slate-200 bg-white p-8 text-center transition hover:border-blue-400 hover:shadow-lg">
@@ -1192,6 +1343,16 @@ export default function InventoryAdjustmentPage() {
                   className="text-xs px-2.5 py-1.5 border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
                 >
                   <SkipForward size={14} /> Guardar sin validar
+                </Button>
+              )}
+              {availableBackup && Object.keys(availableBackup.counts ?? {}).length > 0 && (
+                <Button
+                  variant="secondary"
+                  onClick={() => void restoreFromBackup()}
+                  disabled={saving || inventorySession?.status === 'closed'}
+                  className="text-xs px-2.5 py-1.5 border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100"
+                >
+                  <RotateCcw size={14} /> Restaurar respaldo ({Object.keys(availableBackup.counts).length})
                 </Button>
               )}
             </div>
