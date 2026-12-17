@@ -5,7 +5,7 @@ type BarcodeFormat = string;
 interface BarcodeDetectorResult { rawValue: string; format: string; }
 interface BarcodeDetectorConstructor {
   new (options?: { formats?: BarcodeFormat[] }): {
-    detect: (source: CanvasImageSource) => Promise<BarcodeDetectorResult[]>;
+    detect: (source: ImageBitmapSource) => Promise<BarcodeDetectorResult[]>;
   };
 }
 
@@ -21,93 +21,168 @@ interface BarcodeScannerProps {
 }
 
 const SUPPORTED_FORMATS = [
-  'ean_13', 'ean_8', 'code_128', 'code_39', 'code_93', 'upc_a', 'upc_e', 'codabar', 'itf', 'qr_code', 'data_matrix', 'pdf417',
+  'qr_code', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'code_93', 'codabar', 'itf', 'data_matrix', 'pdf417',
 ];
+
+function playScanBeep() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1046.5, ctx.currentTime);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.12);
+    window.setTimeout(() => { void ctx.close(); }, 180);
+  } catch { /* ignore audio errors */ }
+}
 
 export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escanear código' }: BarcodeScannerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const detectorRef = useRef<ReturnType<BarcodeDetectorConstructor['prototype']['detect']> | null>(null);
   const rafRef = useRef<number | null>(null);
-  const lastCodeRef = useRef<string>('');
-  const lastTimeRef = useRef<number>(0);
+  const detectedRef = useRef<boolean>(false);
   const [status, setStatus] = useState<'starting' | 'scanning' | 'detected' | 'error' | 'unsupported'>('starting');
   const [message, setMessage] = useState<string>('');
   const [torchOn, setTorchOn] = useState(false);
   const [torchSupported, setTorchSupported] = useState(false);
 
   const stop = useCallback(() => {
-    if (rafRef.current !== null) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
-    if (streamRef.current) { streamRef.current.getTracks().forEach((track) => track.stop()); streamRef.current = null; }
-    if (videoRef.current) videoRef.current.srcObject = null;
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setTorchOn(false);
+    setTorchSupported(false);
   }, []);
 
-  const startScanLoop = useCallback(() => {
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    const DetectorCtor = window.BarcodeDetector;
-    if (!video || !canvas || !DetectorCtor) {
-      setStatus('unsupported');
-      setMessage('Tu navegador no soporta escaneo con cámara. Usa un lector USB o captura el código manualmente.');
-      return;
-    }
-    const detector = new DetectorCtor({ formats: SUPPORTED_FORMATS });
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return;
-
-    const tick = async () => {
-      if (!video || video.readyState !== video.HAVE_ENOUGH_DATA) { rafRef.current = requestAnimationFrame(tick); return; }
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      try {
-        const results = await detector.detect(canvas);
-        if (results.length > 0) {
-          const code = results[0].rawValue.trim();
-          const now = performance.now();
-          if (code && (code !== lastCodeRef.current || now - lastTimeRef.current > 1500)) {
-            lastCodeRef.current = code;
-            lastTimeRef.current = now;
-            setStatus('detected');
-            setMessage(code);
-            if (navigator.vibrate) navigator.vibrate(120);
-            window.setTimeout(() => { onDetect(code); onClose(); }, 250);
-            return;
-          }
-        }
-      } catch { /* detector transient error - keep scanning */ }
-      rafRef.current = requestAnimationFrame(tick);
-    };
-    setStatus('scanning');
-    rafRef.current = requestAnimationFrame(tick);
-  }, [onDetect, onClose]);
-
   const start = useCallback(async () => {
+    stop();
+    detectedRef.current = false;
     setStatus('starting');
     setMessage('');
-    lastCodeRef.current = '';
-    lastTimeRef.current = 0;
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+
+    if (!navigator.mediaDevices?.getUserMedia) {
       setStatus('unsupported');
       setMessage('Este dispositivo o navegador no permite acceder a la cámara.');
       return;
     }
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
-        audio: false,
-      });
-      streamRef.current = stream;
-      const video = videoRef.current;
-      if (video) {
-        video.srcObject = stream;
-        await video.play();
-        const track = stream.getVideoTracks()[0];
-        const capabilities = (track.getCapabilities?.() ?? {}) as MediaTrackCapabilities & { torch?: boolean };
-        setTorchSupported(Boolean(capabilities.torch));
+      let chosenDeviceId: string | undefined;
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+        const backCams = videoInputs.filter((d) =>
+          /back|rear|environment|trasera|principal|main/i.test(d.label) &&
+          !/ultra|wide|gran angular|0\.5|macro|depth/i.test(d.label)
+        );
+        const candidate =
+          backCams[backCams.length - 1] ??
+          videoInputs.find((d) => /back|rear|environment|trasera/i.test(d.label)) ??
+          videoInputs[videoInputs.length - 1];
+        if (candidate?.deviceId) {
+          chosenDeviceId = candidate.deviceId;
+        }
+      } catch {
+        // Si enumerateDevices no expone labels aún, usar facingMode environment
       }
-      startScanLoop();
+
+      const videoConstraints: MediaTrackConstraints = chosenDeviceId
+        ? {
+            deviceId: { exact: chosenDeviceId },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          }
+        : {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          };
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: videoConstraints,
+          audio: false,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        });
+      }
+
+      streamRef.current = stream;
+      const videoEl = videoRef.current;
+      if (!videoEl) return;
+      videoEl.srcObject = stream;
+      await videoEl.play();
+
+      const track = stream.getVideoTracks()[0];
+      const capabilities = (track?.getCapabilities?.() ?? {}) as MediaTrackCapabilities & { torch?: boolean };
+      setTorchSupported(Boolean(capabilities.torch));
+
+      const DetectorCtor = window.BarcodeDetector;
+      if (!DetectorCtor) {
+        setStatus('unsupported');
+        setMessage('El lector de códigos no es compatible con este navegador.');
+        return;
+      }
+
+      let detector: InstanceType<NonNullable<typeof DetectorCtor>>;
+      try {
+        detector = new DetectorCtor({ formats: SUPPORTED_FORMATS });
+      } catch {
+        detector = new DetectorCtor();
+      }
+
+      setStatus('scanning');
+      let busy = false;
+      const step = async () => {
+        if (detectedRef.current) return;
+        const el = videoRef.current;
+        if (el && !busy && el.readyState >= 2) {
+          busy = true;
+          try {
+            const list = await detector.detect(el);
+            const found = list.find((item) => item.rawValue && item.rawValue.trim())?.rawValue?.trim();
+            if (found && !detectedRef.current) {
+              detectedRef.current = true;
+              setStatus('detected');
+              setMessage(found);
+              playScanBeep();
+              if (navigator.vibrate) navigator.vibrate(120);
+              stop();
+              onDetect(found);
+              onClose();
+              return;
+            }
+          } catch {
+            // Ignorar cuadros sin código
+          } finally {
+            busy = false;
+          }
+        }
+        if (!detectedRef.current) {
+          rafRef.current = window.requestAnimationFrame(step);
+        }
+      };
+
+      rafRef.current = window.requestAnimationFrame(step);
     } catch (err) {
       console.error('camera access failed', err);
       setStatus('error');
@@ -116,7 +191,7 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
       else if (error?.name === 'NotFoundError') setMessage('No se encontró ninguna cámara en este dispositivo.');
       else setMessage('No se pudo iniciar la cámara. Verifica los permisos e inténtalo de nuevo.');
     }
-  }, [startScanLoop]);
+  }, [stop, onDetect, onClose]);
 
   useEffect(() => {
     if (open) void start();
@@ -143,8 +218,7 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
       </div>
 
       <div className="relative flex-1 overflow-hidden bg-black">
-        <video ref={videoRef} playsInline muted className="absolute inset-0 h-full w-full object-cover" />
-        <canvas ref={canvasRef} className="hidden" />
+        <video ref={videoRef} playsInline muted autoPlay className="absolute inset-0 h-full w-full object-cover" />
 
         {status === 'scanning' && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
