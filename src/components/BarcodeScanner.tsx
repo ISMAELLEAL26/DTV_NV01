@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, X, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { X, AlertTriangle, CheckCircle2 } from 'lucide-react';
 
 type BarcodeFormat = string;
 interface BarcodeDetectorResult { rawValue: string; format: string; }
@@ -203,7 +203,7 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
   return (
     <div className="fixed inset-0 z-[60] flex flex-col bg-slate-950">
       <div className="flex items-center justify-between bg-slate-900 px-4 py-3 text-white">
-        <div className="flex items-center gap-2"><Camera size={20} /><span className="font-semibold">{title}</span></div>
+        <span className="font-semibold">{title}</span>
         <button onClick={onClose} className="rounded-lg p-2 text-slate-300 hover:bg-slate-800 hover:text-white" aria-label="Cerrar escáner"><X size={22} /></button>
       </div>
 
@@ -223,13 +223,6 @@ export default function BarcodeScanner({ open, onClose, onDetect, title = 'Escan
             <AlertTriangle size={48} className="text-amber-400" />
             <p className="max-w-xs text-sm text-white/90">{message}</p>
             <button onClick={() => void start()} className="mt-2 rounded-lg bg-white/10 px-4 py-2 text-sm font-medium text-white hover:bg-white/20">Reintentar</button>
-          </div>
-        )}
-
-        {status === 'starting' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-white/80">
-            <Camera size={40} className="animate-pulse" />
-            <p className="text-sm">Iniciando cámara…</p>
           </div>
         )}
       </div>
