@@ -25,6 +25,9 @@ import StockSummaryPanel from '@/components/stock/StockSummaryPanel';
 
 const CATEGORY_LOGO_BUCKET = 'category-logos';
 const PRODUCT_PHOTO_BUCKET = 'product-photos';
+const DRAFT_KEY = 'drisred_new_product_draft_v1';
+const PAGE_SIZE = 50;
+type SortOption = 'newest' | 'name_asc' | 'name_desc' | 'price_desc' | 'price_asc';
 
 type Tab = 'catalog' | 'prices' | 'trash' | 'import-export';
 
@@ -168,6 +171,43 @@ export default function ProductsPage() {
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerTarget, setScannerTarget] = useState<'search' | 'barcode' | 'barcode_2'>('search');
+  const [sortBy, setSortBy] = useState<SortOption>('newest');
+  const [page, setPage] = useState(1);
+  const [hasDraft, setHasDraft] = useState<boolean>(() => {
+    try {
+      return Boolean(window.localStorage.getItem(DRAFT_KEY));
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (!open || editing) return;
+    try {
+      const payload = {
+        form,
+        stockByBranch,
+        branchDrafts,
+        comboItems,
+        priceMode,
+        profitPercent,
+        savedAt: new Date().toISOString(),
+      };
+      window.localStorage.setItem(DRAFT_KEY, JSON.stringify(payload));
+      setHasDraft(true);
+    } catch (e) {
+      console.warn('No se pudo guardar borrador:', e);
+    }
+  }, [open, editing, form, stockByBranch, branchDrafts, comboItems, priceMode, profitPercent]);
+
+  const clearDraft = useCallback(() => {
+    try {
+      window.localStorage.removeItem(DRAFT_KEY);
+      setHasDraft(false);
+    } catch {
+      // ignorar
+    }
+  }, []);
 
   const locationNameById = useMemo(() => new Map(locations.map((l) => [l.id, l.name])), [locations]);
 
@@ -181,7 +221,7 @@ export default function ProductsPage() {
     const all: Product[] = [];
     const select = '*, category:categories(*), supplier:suppliers(*)';
     for (let from = 0; ; from += 1000) {
-      let query = supabase.from('products').select(select).order('name').range(from, from + 999);
+      let query = supabase.from('products').select(select).order('created_at', { ascending: false }).range(from, from + 999);
       if (!includeDeleted) query = query.is('deleted_at', null);
       const { data, error } = await query;
       if (error) { console.error(error); break; }
@@ -262,13 +302,35 @@ export default function ProductsPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return products.filter((p) => {
+    const list = products.filter((p) => {
       if (filterCategory && p.category_id !== filterCategory) return false;
       if (filterDept && p.department !== filterDept) return false;
       if (!q) return true;
       return matchesQuery(q, p.name, p.sku, p.barcode, p.barcode_2);
     });
-  }, [products, search, filterCategory, filterDept]);
+    return [...list].sort((a, b) => {
+      if (sortBy === 'newest') {
+        const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
+        const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
+        return tb - ta;
+      }
+      if (sortBy === 'name_asc') return a.name.localeCompare(b.name, 'es');
+      if (sortBy === 'name_desc') return b.name.localeCompare(a.name, 'es');
+      if (sortBy === 'price_desc') return Number(b.sale_price ?? 0) - Number(a.sale_price ?? 0);
+      if (sortBy === 'price_asc') return Number(a.sale_price ?? 0) - Number(b.sale_price ?? 0);
+      return 0;
+    });
+  }, [products, search, filterCategory, filterDept, sortBy]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, filterCategory, filterDept, sortBy]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const paginated = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE;
+    return filtered.slice(start, start + PAGE_SIZE);
+  }, [filtered, page]);
 
   const computeSaleFromMargin = useCallback((cost: number, marginPct: number, taxRate: number, iepsRate: number): number => {
     const totalTaxRate = taxRate + iepsRate;
@@ -297,6 +359,23 @@ export default function ProductsPage() {
   const openNew = () => {
     setEditing(null);
     setProductPhoto({ file: null, currentUrl: null, removed: false });
+    setError(null);
+    try {
+      const raw = window.localStorage.getItem(DRAFT_KEY);
+      if (raw) {
+        const draft = JSON.parse(raw);
+        setForm(draft.form ?? { active: true, unit: 'pieza', cost_price: 0, sale_price: 0, tax_rate: 16, ieps_rate: 0, bulk: false, track_inventory: true, prices_shared: true, is_package: false, favorite: false, acumula_puntos: true, price_2: 0, price_3: 0 });
+        setStockByBranch(draft.stockByBranch ?? {});
+        setBranchDrafts(draft.branchDrafts ?? {});
+        setComboItems(draft.comboItems ?? []);
+        setPriceMode(draft.priceMode ?? 'manual');
+        setProfitPercent(draft.profitPercent ?? '');
+        setOpen(true);
+        return;
+      }
+    } catch {
+      clearDraft();
+    }
     setForm({ active: true, unit: 'pieza', cost_price: 0, sale_price: 0, tax_rate: 16, ieps_rate: 0, bulk: false, track_inventory: true, prices_shared: true, is_package: false, favorite: false, acumula_puntos: true, price_2: 0, price_3: 0 });
     setPriceMode('manual');
     setProfitPercent('');
@@ -306,7 +385,6 @@ export default function ProductsPage() {
     const zeroPrices = { cost_price: 0, sale_price: 0, price_2: 0, price_3: 0 };
     setBranchDrafts(Object.fromEntries(branches.map((b) => [b.id, draftFromPrices(zeroPrices)])));
     setComboItems([]);
-    setError(null);
     setOpen(true);
   };
 
@@ -419,6 +497,7 @@ export default function ProductsPage() {
         })));
       }
     }
+    if (!editing) clearDraft();
     setSaving(false);
     setOpen(false);
     load();
@@ -754,301 +833,41 @@ export default function ProductsPage() {
 
   if (loading && tab === 'catalog') return <div className="p-6"><Spinner size={32} /></div>;
 
-  return (
-    <div className="device-page p-6">
-      <PageHeader title="Productos e Inventarios" subtitle={`${products.length} productos en catálogo`} />
-
-      {/* Tabs */}
-      <div className="mb-5 flex flex-wrap gap-1 border-b border-slate-200">
-        {TABS.map((t) => (
-          <button
-            key={t.key}
-            onClick={() => setTab(t.key)}
-            className={`flex items-center gap-2 rounded-t-lg px-4 py-2.5 text-sm font-medium transition ${
-              tab === t.key ? 'border-b-2 border-emerald-600 text-emerald-700' : 'text-slate-500 hover:text-slate-700'
-            }`}
-          >
-            {t.icon}
-            {t.label}
-          </button>
-        ))}
-      </div>
-
-      {tab === 'catalog' && (
-        <>
-          {isOwner && <StockSummaryPanel refreshKey={reportVersion} departments={deptRows} categories={categories} locations={locations} branches={branches} />}
-          <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-            <SearchInput value={search} onChange={setSearch} className="flex-1" />
-            <button type="button" onClick={() => { setScannerTarget('search'); setScannerOpen(true); }} title="Escanear código con la cámara" className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-600 transition hover:bg-blue-50 hover:text-blue-700"><ScanLine size={16} /> Escanear</button>
-            <Select value={filterDept} onChange={(e) => setFilterDept(e.target.value)} className="sm:w-48">
-              <option value="">Todos los departamentos</option>
-              {deptRows.map((d) => <option key={d.id} value={d.code}>{d.name}</option>)}
-            </Select>
-            <Select value={filterCategory} onChange={(e) => setFilterCategory(e.target.value)} className="sm:w-48">
-              <option value="">Todas las categorías</option>
-              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </Select>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" onClick={() => { setDeptModalOpen(true); setCatError(null); }}><FolderTree size={16} /> Departamentos</Button>
-              <Button variant="secondary" onClick={() => { setCatModalOpen(true); setCatError(null); setSelectedCats(new Set()); }}><Layers size={16} /> Categorías</Button>
-              <Button variant="secondary" onClick={() => setLocModalOpen(true)}><MapPin size={16} /> Ubicaciones</Button>
-              <Button variant="secondary" onClick={() => setMassOpen(true)}><FileSpreadsheet size={16} /> Actualización masiva</Button>
-              <Button onClick={openNew}><Plus size={16} /> Nuevo producto</Button>
-            </div>
+  if (open) {
+    return (
+      <div className="device-page p-6">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+          <div>
+            <h1 className="text-xl font-bold text-slate-800">
+              {editing ? `Editar: ${editing.name}` : 'Nuevo producto'}
+            </h1>
+            {!editing && (
+              <p className="text-xs font-medium text-emerald-600">
+                Borrador guardado automáticamente en este equipo
+              </p>
+            )}
           </div>
-
-          {/* Bulk actions bar */}
-          {bulkError && <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">{bulkError}</div>}
-          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2">
-            <button
-              onClick={toggleSelectAll}
-              className="text-sm font-medium text-slate-600 hover:text-emerald-600"
-            >
-              {selectedProducts.size === filtered.length && filtered.length > 0 ? 'Quitar selección' : 'Seleccionar todo'}
-            </button>
-            {selectedProducts.size > 0 && (
-              <span className="text-sm text-slate-500">{selectedProducts.size} seleccionado(s)</span>
-            )}
-            <div className="flex-1" />
-            {selectedProducts.size > 0 && (
-              <>
-                <Button variant="secondary" onClick={() => void setBulkGranel(true)} disabled={bulkBusy}>
-                  {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Package size={14} />}
-                  Marcar como granel
-                </Button>
-                <Button variant="secondary" onClick={() => void setBulkGranel(false)} disabled={bulkBusy}>
-                  {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Package size={14} />}
-                  Quitar granel
-                </Button>
-                <Button variant="secondary" onClick={() => void setBulkPuntos(true)} disabled={bulkBusy}>
-                  {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Coins size={14} />}
-                  Acumula puntos
-                </Button>
-                <Button variant="secondary" onClick={() => void setBulkPuntos(false)} disabled={bulkBusy}>
-                  {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Coins size={14} />}
-                  Sin puntos
-                </Button>
-                <Button variant="danger" onClick={deleteSelectedProducts} disabled={bulkBusy}>
-                  {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-                  Eliminar {selectedProducts.size} seleccionado(s)
-                </Button>
-              </>
-            )}
-            {(filterCategory || filterDept) && (
-              <Button variant="danger" onClick={deleteFilteredProducts} disabled={bulkBusy}>
-                {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-                Borrar por filtro
+          <div className="flex flex-wrap gap-2">
+            {!editing && hasDraft && (
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  if (!confirm('¿Descartar el borrador actual y empezar de cero?')) return;
+                  clearDraft();
+                  openNew();
+                }}
+              >
+                Descartar borrador
               </Button>
             )}
-            {isOwner && (
-              <Button variant="secondary" onClick={openResetStockModal} disabled={bulkBusy}>
-                {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Boxes size={14} />}
-                Reiniciar stock a 0
-              </Button>
-            )}
-            <Button variant="danger" onClick={formatAllProducts} disabled={bulkBusy || products.length === 0}>
-              {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <AlertTriangle size={14} />}
-              Formatear todo ({products.length})
+            <Button variant="secondary" onClick={() => setOpen(false)}>
+              ← Volver al catálogo
             </Button>
           </div>
+        </div>
 
-          <Card className="overflow-hidden">
-            {filtered.length === 0 ? (
-              <EmptyState title="Sin productos" description="Agrega tu primer producto al catálogo." icon={<Package size={48} />} />
-            ) : (
-              <div className="device-desktop-only overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="bg-slate-50 text-left text-xs font-semibold uppercase text-slate-500">
-                    <tr>
-                      <th className="px-4 py-3 w-10">
-                        <input
-                          type="checkbox"
-                          checked={selectedProducts.size === filtered.length && filtered.length > 0}
-                          onChange={toggleSelectAll}
-                          className="h-4 w-4 accent-emerald-600"
-                        />
-                      </th>
-                      <th className="px-4 py-3">Producto</th>
-                      <th className="px-4 py-3">Depto</th>
-                      <th className="px-4 py-3">Categoría</th>
-                      <th className="px-4 py-3 text-right">Costo</th>
-                      <th className="px-4 py-3 text-right">P. Venta</th>
-                      {branches.map((b) => (
-                        <Fragment key={b.id}>
-                          <th className="px-4 py-3 text-right">Stock {b.name.replace('BIENESTAR ', '')}</th>
-                          <th className="px-4 py-3">Ubicación {b.name.replace('BIENESTAR ', '')}</th>
-                        </Fragment>
-                      ))}
-                      <th className="px-4 py-3 text-center">Estado</th>
-                      <th className="px-4 py-3"></th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {filtered.map((p) => {
-                      const stocks = stockMap.get(p.id) ?? {};
-                      const combos = comboMap.get(p.id);
-                      const isSelected = selectedProducts.has(p.id);
-                      return (
-                        <tr key={p.id} className={`hover:bg-slate-50/50 ${isSelected ? 'bg-emerald-50/40' : ''}`}>
-                          <td className="px-4 py-3">
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              onChange={() => toggleProductSelection(p.id)}
-                              className="h-4 w-4 accent-emerald-600"
-                            />
-                          </td>
-                          <td className="px-4 py-3">
-                            <div className="flex items-center gap-3">
-                              <div className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-md bg-slate-100">
-                                {p.image_url ? <img src={p.image_url} alt="" className="h-full w-full object-cover" /> : <ImageIcon size={14} className="text-slate-400" />}
-                              </div>
-                              <div>
-                                <div className="font-medium text-slate-800">{p.name}</div>
-                                <div className="text-xs text-slate-400">
-                                  {p.sku ?? 'Sin SKU'} · {p.unit}
-                                  {p.barcode && ` · ${p.barcode}`}
-                                  {p.is_package && <span className="ml-1 text-blue-500">· Combo</span>}
-                                  {p.bulk && <span className="ml-1 text-amber-500">· Granel</span>}
-                                  {!p.track_inventory && <span className="ml-1 text-slate-500">· Aut: este producto no aparece en inventario</span>}
-                                  {(p.tax_rate > 0 || p.ieps_rate > 0) && (
-                                    <span className="ml-1 text-slate-400">· {p.tax_rate > 0 ? `IVA ${p.tax_rate}%` : ''}{p.ieps_rate > 0 ? `${p.tax_rate > 0 ? ' + ' : ''}IEPS ${p.ieps_rate}%` : ''}</span>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-4 py-3 text-slate-600">{deptRows.find((d) => d.code === p.department)?.name ?? p.department ?? '—'}</td>
-                          <td className="px-4 py-3 text-slate-600">{p.category?.name ?? '—'}</td>
-                          <td className="px-4 py-3 text-right text-slate-600">{p.prices_shared ? formatCurrency(p.cost_price) : <span className="text-xs text-slate-400">Por sucursal</span>}</td>
-                          <td className="px-4 py-3 text-right font-semibold text-slate-800">{p.prices_shared ? formatCurrency(p.sale_price) : <span className="text-xs font-normal text-slate-400">Por sucursal</span>}</td>
-                          {p.is_package ? (
-                            <td colSpan={branches.length * 2} className="px-4 py-3 text-xs text-blue-600">
-                              {combos?.length ?? 0} producto(s) en combo
-                            </td>
-                          ) : branches.map((b) => {
-                            const s = stocks[b.id];
-                            if (!p.track_inventory) {
-                              return [
-                                <td key={`${b.id}-stock`} className="px-4 py-3 text-right font-semibold text-slate-500" title="Aut: este producto no aparece en inventario">Aut</td>,
-                                <td key={`${b.id}-location`} className="px-4 py-3 text-slate-400">—</td>,
-                              ];
-                            }
-                            const qty = Number(s?.quantity ?? 0);
-                            const min = Number(s?.min_stock ?? 0);
-                            const low = qty <= min && qty > 0;
-                            const out = qty <= 0;
-                            return [
-                              <td key={`${b.id}-stock`} className="px-4 py-3 text-right">
-                                <span className={out ? 'text-red-600 font-semibold' : low ? 'text-amber-600 font-semibold' : 'text-slate-700'}>
-                                  {qty}
-                                </span>
-                                {low && !out && <AlertTriangle size={12} className="inline ml-1 text-amber-500" />}
-                              </td>,
-                              <td key={`${b.id}-location`} className="px-4 py-3 text-slate-600">{s?.location_id ? locationNameById.get(s.location_id) ?? '—' : '—'}</td>,
-                            ];
-                          })}
-                          <td className="px-4 py-3 text-center">
-                            {p.active ? <Badge variant="success">Activo</Badge> : <Badge variant="default">Inactivo</Badge>}
-                          </td>
-                          <td className="px-4 py-3 text-right">
-                            <div className="flex justify-end gap-1">
-                              <button onClick={() => toggleFavorite(p)} className={`rounded p-1.5 hover:bg-amber-50 ${p.favorite ? 'text-amber-500' : 'text-slate-300 hover:text-amber-400'}`} title="Favorito">
-                                <Star size={15} className={p.favorite ? 'fill-amber-400' : ''} />
-                              </button>
-                              <button onClick={() => openEdit(p)} className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-emerald-600">
-                                <Pencil size={15} />
-                              </button>
-                              <button onClick={() => remove(p)} className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600">
-                                <Trash2 size={15} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {filtered.length > 0 && (
-              <div className="device-mobile-only divide-y divide-slate-100">
-                {filtered.map((p) => {
-                  const stocks = stockMap.get(p.id) ?? {};
-                  const department = deptRows.find((d) => d.code === p.department)?.name ?? p.department ?? 'Sin departamento';
-                  const combos = comboMap.get(p.id);
-                  const isSelected = selectedProducts.has(p.id);
-                  return (
-                    <article key={p.id} className={`p-3 ${isSelected ? 'bg-emerald-50/40' : 'bg-white'}`}>
-                      <div className="flex items-start gap-2">
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => toggleProductSelection(p.id)}
-                          className="mt-1 h-4 w-4 flex-shrink-0 accent-emerald-600"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="break-words text-sm font-semibold leading-5 text-slate-800">{p.name}</div>
-                              <div className="mt-0.5 text-xs text-slate-500">{p.sku ?? 'Sin SKU'} · {p.unit}</div>
-                            </div>
-                            <Badge variant={p.active ? 'success' : 'default'}>{p.active ? 'Activo' : 'Inactivo'}</Badge>
-                          </div>
-                          <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-                            <div className="min-w-0"><span className="text-slate-400">Depto: </span><span className="break-words text-slate-700">{department}</span></div>
-                            <div className="min-w-0"><span className="text-slate-400">Categoría: </span><span className="break-words text-slate-700">{p.category?.name ?? '—'}</span></div>
-                            {p.prices_shared ? (
-                              <>
-                                <div><span className="text-slate-400">Costo: </span><span className="font-medium text-slate-700">{formatCurrency(p.cost_price)}</span></div>
-                                <div><span className="text-slate-400">Venta: </span><span className="font-semibold text-slate-800">{formatCurrency(p.sale_price)}</span></div>
-                              </>
-                            ) : (
-                              <div className="col-span-2 text-slate-500">Precio por sucursal</div>
-                            )}
-                          </div>
-                          <div className="mt-2 space-y-1.5">
-                            {p.is_package ? (
-                              <span className="inline-block rounded-md bg-blue-50 px-2 py-1 text-xs text-blue-700">{combos?.length ?? 0} en combo</span>
-                            ) : !p.track_inventory ? (
-                              <div className="rounded-md bg-slate-50 px-2 py-1.5 text-xs text-slate-500"><span className="font-semibold text-slate-600">Aut</span> · Este producto no aparece en inventario</div>
-                            ) : branches.map((b) => {
-                              const quantity = Number(stocks[b.id]?.quantity ?? 0);
-                              const locationId = stocks[b.id]?.location_id;
-                              return (
-                                <div key={b.id} className="flex items-center justify-between gap-2 rounded-md bg-slate-50 px-2 py-1.5 text-xs">
-                                  <span className="min-w-0 truncate font-semibold text-slate-700">{b.name.replace('BIENESTAR ', '')}</span>
-                                  <span className="flex min-w-0 items-center gap-2">
-                                    <span className="min-w-0 truncate text-slate-500">{(locationId && locationNameById.get(locationId)) || 'Sin ubicación'}</span>
-                                    <span className={`rounded px-1.5 py-0.5 font-semibold ${quantity <= 0 ? 'bg-red-50 text-red-600' : 'bg-white text-slate-700'}`}>{quantity}</span>
-                                  </span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                          <div className="mt-2 flex justify-end gap-1 border-t border-slate-100 pt-2">
-                            <button onClick={() => toggleFavorite(p)} className={`rounded p-2 hover:bg-amber-50 ${p.favorite ? 'text-amber-500' : 'text-slate-300 hover:text-amber-400'}`} title="Favorito"><Star size={16} className={p.favorite ? 'fill-amber-400' : ''} /></button>
-                            <button onClick={() => openEdit(p)} className="rounded p-2 text-slate-400 hover:bg-slate-100 hover:text-emerald-600" title="Editar"><Pencil size={16} /></button>
-                            <button onClick={() => remove(p)} className="rounded p-2 text-slate-400 hover:bg-red-50 hover:text-red-600" title="Eliminar"><Trash2 size={16} /></button>
-                          </div>
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </Card>
-        </>
-      )}
-
-      {tab === 'prices' && <PriceManagerPage />}
-      {tab === 'trash' && <DeletedProductsPage />}
-      {tab === 'import-export' && <ImportExportTab products={products} lookupProducts={allProducts} stockRows={stockRows} locations={locations} categories={categories} branches={branches} branchPriceRows={branchPriceRows} onReload={load} />}
-
-      {/* Product form modal */}
-      <Modal open={open} onClose={() => setOpen(false)} title={editing ? 'Editar producto' : 'Nuevo producto'} size="xl">
-        <div className="space-y-5">
+        <Card className="p-6">
+          <div className="space-y-5">
           {/* General info */}
           <div>
             <h3 className="mb-3 text-sm font-bold uppercase tracking-wide text-slate-500">Información general</h3>
@@ -1345,7 +1164,331 @@ export default function ProductsPage() {
             <Button onClick={save} disabled={saving}>{saving ? 'Guardando...' : 'Guardar'}</Button>
           </div>
         </div>
-      </Modal>
+        </Card>
+
+        <BarcodeScanner
+          open={scannerOpen}
+          onClose={() => setScannerOpen(false)}
+          onDetect={(code) => {
+            if (scannerTarget === 'search') setSearch(code);
+            else setForm((prev) => ({ ...prev, [scannerTarget]: code }));
+          }}
+          title={scannerTarget === 'search' ? 'Escanear producto' : 'Escanear código de barras'}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="device-page p-6">
+      <PageHeader title="Productos e Inventarios" subtitle={`${products.length} productos en catálogo`} />
+
+      {/* Tabs */}
+      <div className="mb-5 flex flex-wrap gap-1 border-b border-slate-200">
+        {TABS.map((t) => (
+          <button
+            key={t.key}
+            onClick={() => setTab(t.key)}
+            className={`flex items-center gap-2 rounded-t-lg px-4 py-2.5 text-sm font-medium transition ${
+              tab === t.key ? 'border-b-2 border-emerald-600 text-emerald-700' : 'text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            {t.icon}
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'catalog' && (
+        <>
+          {isOwner && <StockSummaryPanel refreshKey={reportVersion} departments={deptRows} categories={categories} locations={locations} branches={branches} />}
+          <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+            <SearchInput value={search} onChange={setSearch} className="flex-1" />
+            <button type="button" onClick={() => { setScannerTarget('search'); setScannerOpen(true); }} title="Escanear código con la cámara" className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-600 transition hover:bg-blue-50 hover:text-blue-700"><ScanLine size={16} /> Escanear</button>
+            <Select value={filterDept} onChange={(e) => setFilterDept(e.target.value)} className="sm:w-48">
+              <option value="">Todos los departamentos</option>
+              {deptRows.map((d) => <option key={d.id} value={d.code}>{d.name}</option>)}
+            </Select>
+            <Select value={filterCategory} onChange={(e) => setFilterCategory(e.target.value)} className="sm:w-48">
+              <option value="">Todas las categorías</option>
+              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </Select>
+            <Select value={sortBy} onChange={(e) => setSortBy(e.target.value as SortOption)} className="sm:w-52">
+              <option value="newest">Más recientes primero</option>
+              <option value="name_asc">Nombre: A → Z</option>
+              <option value="name_desc">Nombre: Z → A</option>
+              <option value="price_desc">Mayor precio</option>
+              <option value="price_asc">Menor precio</option>
+            </Select>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={() => { setDeptModalOpen(true); setCatError(null); }}><FolderTree size={16} /> Departamentos</Button>
+              <Button variant="secondary" onClick={() => { setCatModalOpen(true); setCatError(null); setSelectedCats(new Set()); }}><Layers size={16} /> Categorías</Button>
+              <Button variant="secondary" onClick={() => setLocModalOpen(true)}><MapPin size={16} /> Ubicaciones</Button>
+              <Button variant="secondary" onClick={() => setMassOpen(true)}><FileSpreadsheet size={16} /> Actualización masiva</Button>
+              <Button onClick={openNew}><Plus size={16} /> {hasDraft ? 'Continuar borrador' : 'Nuevo producto'}</Button>
+            </div>
+          </div>
+
+          {/* Bulk actions bar */}
+          {bulkError && <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">{bulkError}</div>}
+          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2">
+            <button
+              onClick={toggleSelectAll}
+              className="text-sm font-medium text-slate-600 hover:text-emerald-600"
+            >
+              {selectedProducts.size === filtered.length && filtered.length > 0 ? 'Quitar selección' : 'Seleccionar todo'}
+            </button>
+            {selectedProducts.size > 0 && (
+              <span className="text-sm text-slate-500">{selectedProducts.size} seleccionado(s)</span>
+            )}
+            <div className="flex-1" />
+            {selectedProducts.size > 0 && (
+              <>
+                <Button variant="secondary" onClick={() => void setBulkGranel(true)} disabled={bulkBusy}>
+                  {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Package size={14} />}
+                  Marcar como granel
+                </Button>
+                <Button variant="secondary" onClick={() => void setBulkGranel(false)} disabled={bulkBusy}>
+                  {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Package size={14} />}
+                  Quitar granel
+                </Button>
+                <Button variant="secondary" onClick={() => void setBulkPuntos(true)} disabled={bulkBusy}>
+                  {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Coins size={14} />}
+                  Acumula puntos
+                </Button>
+                <Button variant="secondary" onClick={() => void setBulkPuntos(false)} disabled={bulkBusy}>
+                  {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Coins size={14} />}
+                  Sin puntos
+                </Button>
+                <Button variant="danger" onClick={deleteSelectedProducts} disabled={bulkBusy}>
+                  {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                  Eliminar {selectedProducts.size} seleccionado(s)
+                </Button>
+              </>
+            )}
+            {(filterCategory || filterDept) && (
+              <Button variant="danger" onClick={deleteFilteredProducts} disabled={bulkBusy}>
+                {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                Borrar por filtro
+              </Button>
+            )}
+            {isOwner && (
+              <Button variant="secondary" onClick={openResetStockModal} disabled={bulkBusy}>
+                {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <Boxes size={14} />}
+                Reiniciar stock a 0
+              </Button>
+            )}
+            <Button variant="danger" onClick={formatAllProducts} disabled={bulkBusy || products.length === 0}>
+              {bulkBusy ? <Loader2 size={14} className="animate-spin" /> : <AlertTriangle size={14} />}
+              Formatear todo ({products.length})
+            </Button>
+          </div>
+
+          <Card className="overflow-hidden">
+            {filtered.length === 0 ? (
+              <EmptyState title="Sin productos" description="Agrega tu primer producto al catálogo." icon={<Package size={48} />} />
+            ) : (
+              <div className="device-desktop-only overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 text-left text-xs font-semibold uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3 w-10">
+                        <input
+                          type="checkbox"
+                          checked={selectedProducts.size === filtered.length && filtered.length > 0}
+                          onChange={toggleSelectAll}
+                          className="h-4 w-4 accent-emerald-600"
+                        />
+                      </th>
+                      <th className="px-4 py-3">Producto</th>
+                      <th className="px-4 py-3">Depto</th>
+                      <th className="px-4 py-3">Categoría</th>
+                      <th className="px-4 py-3 text-right">Costo</th>
+                      <th className="px-4 py-3 text-right">P. Venta</th>
+                      {branches.map((b) => (
+                        <Fragment key={b.id}>
+                          <th className="px-4 py-3 text-right">Stock {b.name.replace('BIENESTAR ', '')}</th>
+                          <th className="px-4 py-3">Ubicación {b.name.replace('BIENESTAR ', '')}</th>
+                        </Fragment>
+                      ))}
+                      <th className="px-4 py-3 text-center">Estado</th>
+                      <th className="px-4 py-3"></th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {paginated.map((p) => {
+                      const stocks = stockMap.get(p.id) ?? {};
+                      const combos = comboMap.get(p.id);
+                      const isSelected = selectedProducts.has(p.id);
+                      return (
+                        <tr key={p.id} className={`hover:bg-slate-50/50 ${isSelected ? 'bg-emerald-50/40' : ''}`}>
+                          <td className="px-4 py-3">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleProductSelection(p.id)}
+                              className="h-4 w-4 accent-emerald-600"
+                            />
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-3">
+                              <div className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-md bg-slate-100">
+                                {p.image_url ? <img src={p.image_url} alt="" className="h-full w-full object-cover" /> : <ImageIcon size={14} className="text-slate-400" />}
+                              </div>
+                              <div>
+                                <div className="font-medium text-slate-800">{p.name}</div>
+                                <div className="text-xs text-slate-400">
+                                  {p.sku ?? 'Sin SKU'} · {p.unit}
+                                  {p.barcode && ` · ${p.barcode}`}
+                                  {p.is_package && <span className="ml-1 text-blue-500">· Combo</span>}
+                                  {p.bulk && <span className="ml-1 text-amber-500">· Granel</span>}
+                                  {!p.track_inventory && <span className="ml-1 text-slate-500">· Aut: este producto no aparece en inventario</span>}
+                                  {(p.tax_rate > 0 || p.ieps_rate > 0) && (
+                                    <span className="ml-1 text-slate-400">· {p.tax_rate > 0 ? `IVA ${p.tax_rate}%` : ''}{p.ieps_rate > 0 ? `${p.tax_rate > 0 ? ' + ' : ''}IEPS ${p.ieps_rate}%` : ''}</span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-slate-600">{deptRows.find((d) => d.code === p.department)?.name ?? p.department ?? '—'}</td>
+                          <td className="px-4 py-3 text-slate-600">{p.category?.name ?? '—'}</td>
+                          <td className="px-4 py-3 text-right text-slate-600">{p.prices_shared ? formatCurrency(p.cost_price) : <span className="text-xs text-slate-400">Por sucursal</span>}</td>
+                          <td className="px-4 py-3 text-right font-semibold text-slate-800">{p.prices_shared ? formatCurrency(p.sale_price) : <span className="text-xs font-normal text-slate-400">Por sucursal</span>}</td>
+                          {p.is_package ? (
+                            <td colSpan={branches.length * 2} className="px-4 py-3 text-xs text-blue-600">
+                              {combos?.length ?? 0} producto(s) en combo
+                            </td>
+                          ) : branches.map((b) => {
+                            const s = stocks[b.id];
+                            if (!p.track_inventory) {
+                              return [
+                                <td key={`${b.id}-stock`} className="px-4 py-3 text-right font-semibold text-slate-500" title="Aut: este producto no aparece en inventario">Aut</td>,
+                                <td key={`${b.id}-location`} className="px-4 py-3 text-slate-400">—</td>,
+                              ];
+                            }
+                            const qty = Number(s?.quantity ?? 0);
+                            const min = Number(s?.min_stock ?? 0);
+                            const low = qty <= min && qty > 0;
+                            const out = qty <= 0;
+                            return [
+                              <td key={`${b.id}-stock`} className="px-4 py-3 text-right">
+                                <span className={out ? 'text-red-600 font-semibold' : low ? 'text-amber-600 font-semibold' : 'text-slate-700'}>
+                                  {qty}
+                                </span>
+                                {low && !out && <AlertTriangle size={12} className="inline ml-1 text-amber-500" />}
+                              </td>,
+                              <td key={`${b.id}-location`} className="px-4 py-3 text-slate-600">{s?.location_id ? locationNameById.get(s.location_id) ?? '—' : '—'}</td>,
+                            ];
+                          })}
+                          <td className="px-4 py-3 text-center">
+                            {p.active ? <Badge variant="success">Activo</Badge> : <Badge variant="default">Inactivo</Badge>}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="flex justify-end gap-1">
+                              <button onClick={() => toggleFavorite(p)} className={`rounded p-1.5 hover:bg-amber-50 ${p.favorite ? 'text-amber-500' : 'text-slate-300 hover:text-amber-400'}`} title="Favorito">
+                                <Star size={15} className={p.favorite ? 'fill-amber-400' : ''} />
+                              </button>
+                              <button onClick={() => openEdit(p)} className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-emerald-600">
+                                <Pencil size={15} />
+                              </button>
+                              <button onClick={() => remove(p)} className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600">
+                                <Trash2 size={15} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {filtered.length > 0 && (
+              <div className="device-mobile-only divide-y divide-slate-100">
+                {paginated.map((p) => {
+                  const stocks = stockMap.get(p.id) ?? {};
+                  const department = deptRows.find((d) => d.code === p.department)?.name ?? p.department ?? 'Sin departamento';
+                  const combos = comboMap.get(p.id);
+                  const isSelected = selectedProducts.has(p.id);
+                  return (
+                    <article key={p.id} className={`p-3 ${isSelected ? 'bg-emerald-50/40' : 'bg-white'}`}>
+                      <div className="flex items-start gap-2">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleProductSelection(p.id)}
+                          className="mt-1 h-4 w-4 flex-shrink-0 accent-emerald-600"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="break-words text-sm font-semibold leading-5 text-slate-800">{p.name}</div>
+                              <div className="mt-0.5 text-xs text-slate-500">{p.sku ?? 'Sin SKU'} · {p.unit}</div>
+                            </div>
+                            <Badge variant={p.active ? 'success' : 'default'}>{p.active ? 'Activo' : 'Inactivo'}</Badge>
+                          </div>
+                          <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+                            <div className="min-w-0"><span className="text-slate-400">Depto: </span><span className="break-words text-slate-700">{department}</span></div>
+                            <div className="min-w-0"><span className="text-slate-400">Categoría: </span><span className="break-words text-slate-700">{p.category?.name ?? '—'}</span></div>
+                            {p.prices_shared ? (
+                              <>
+                                <div><span className="text-slate-400">Costo: </span><span className="font-medium text-slate-700">{formatCurrency(p.cost_price)}</span></div>
+                                <div><span className="text-slate-400">Venta: </span><span className="font-semibold text-slate-800">{formatCurrency(p.sale_price)}</span></div>
+                              </>
+                            ) : (
+                              <div className="col-span-2 text-slate-500">Precio por sucursal</div>
+                            )}
+                          </div>
+                          <div className="mt-2 space-y-1.5">
+                            {p.is_package ? (
+                              <span className="inline-block rounded-md bg-blue-50 px-2 py-1 text-xs text-blue-700">{combos?.length ?? 0} en combo</span>
+                            ) : !p.track_inventory ? (
+                              <div className="rounded-md bg-slate-50 px-2 py-1.5 text-xs text-slate-500"><span className="font-semibold text-slate-600">Aut</span> · Este producto no aparece en inventario</div>
+                            ) : branches.map((b) => {
+                              const quantity = Number(stocks[b.id]?.quantity ?? 0);
+                              const locationId = stocks[b.id]?.location_id;
+                              return (
+                                <div key={b.id} className="flex items-center justify-between gap-2 rounded-md bg-slate-50 px-2 py-1.5 text-xs">
+                                  <span className="min-w-0 truncate font-semibold text-slate-700">{b.name.replace('BIENESTAR ', '')}</span>
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <span className="min-w-0 truncate text-slate-500">{(locationId && locationNameById.get(locationId)) || 'Sin ubicación'}</span>
+                                    <span className={`rounded px-1.5 py-0.5 font-semibold ${quantity <= 0 ? 'bg-red-50 text-red-600' : 'bg-white text-slate-700'}`}>{quantity}</span>
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div className="mt-2 flex justify-end gap-1 border-t border-slate-100 pt-2">
+                            <button onClick={() => toggleFavorite(p)} className={`rounded p-2 hover:bg-amber-50 ${p.favorite ? 'text-amber-500' : 'text-slate-300 hover:text-amber-400'}`} title="Favorito"><Star size={16} className={p.favorite ? 'fill-amber-400' : ''} /></button>
+                            <button onClick={() => openEdit(p)} className="rounded p-2 text-slate-400 hover:bg-slate-100 hover:text-emerald-600" title="Editar"><Pencil size={16} /></button>
+                            <button onClick={() => remove(p)} className="rounded p-2 text-slate-400 hover:bg-red-50 hover:text-red-600" title="Eliminar"><Trash2 size={16} /></button>
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+          {filtered.length > PAGE_SIZE && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm">
+              <span className="text-slate-600">
+                Mostrando {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, filtered.length)} de {filtered.length} productos
+              </span>
+              <div className="flex items-center gap-2">
+                <Button variant="secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Anterior</Button>
+                <span className="px-2 font-medium text-slate-700">Página {page} de {totalPages}</span>
+                <Button variant="secondary" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>Siguiente</Button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {tab === 'prices' && <PriceManagerPage />}
+      {tab === 'trash' && <DeletedProductsPage />}
+      {tab === 'import-export' && <ImportExportTab products={products} lookupProducts={allProducts} stockRows={stockRows} locations={locations} categories={categories} branches={branches} branchPriceRows={branchPriceRows} onReload={load} />}
 
       {isOwner && (
         <Modal open={resetStockOpen} onClose={() => { if (!bulkBusy) setResetStockOpen(false); }} title="Reiniciar stock en cero" size="md">
