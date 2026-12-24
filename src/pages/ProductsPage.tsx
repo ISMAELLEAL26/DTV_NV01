@@ -7,7 +7,7 @@ import Button from '@/components/Button';
 import Modal from '@/components/Modal';
 import { Field, Input, Select, Textarea } from '@/components/Field';
 import { PageHeader, SearchInput, Card, EmptyState, Spinner, Badge } from '@/components/ui';
-import { Package, Plus, Pencil, Trash2, Image as ImageIcon, AlertTriangle, Star, Boxes, Tags, Trash, FileSpreadsheet, Upload, Download, FolderTree, Layers, MapPin, CheckCircle2, XCircle, Loader2, Eye, ScanLine, Coins } from 'lucide-react';
+import { Package, Plus, Pencil, Trash2, Image as ImageIcon, AlertTriangle, Star, Boxes, Tags, Trash, FileSpreadsheet, Upload, Download, FolderTree, Layers, MapPin, CheckCircle2, XCircle, Loader2, Eye, ScanLine, Coins, History } from 'lucide-react';
 import { downloadXLSX, downloadXLSXTemplate, parseCSV, readSpreadsheet, readFileText } from '@/lib/excel';
 import { matchesQuery } from '@/lib/search';
 import PriceManagerPage from './PriceManagerPage';
@@ -22,7 +22,8 @@ import { locationHeader } from '@/lib/productMassUpdate';
 import BranchPricesEditor from '@/components/products/BranchPricesEditor';
 import { BRANCH_PRICE_FIELDS, branchPriceHeaders, buildBranchPriceRows, computeMarginPercent, draftFromPrices, draftToInput, effectivePrices, fetchAllBranchPrices, hasNegativePrice, upsertBranchPriceRows, type BranchPriceDraft, type BranchPriceField, type BranchPriceInput } from '@/lib/branchPrices';
 import StockSummaryPanel from '@/components/stock/StockSummaryPanel';
-import { logProductKardex } from '@/lib/supabaseKardex';
+import { logProductKardex, supabaseKardex } from '@/lib/supabaseKardex';
+import KardexHistoryTab from '@/components/products/KardexHistoryTab';
 
 const CATEGORY_LOGO_BUCKET = 'category-logos';
 const PRODUCT_PHOTO_BUCKET = 'product-photos';
@@ -30,7 +31,7 @@ const DRAFT_KEY = 'drisred_new_product_draft_v1';
 const PAGE_SIZE = 50;
 type SortOption = 'newest' | 'name_asc' | 'name_desc' | 'price_desc' | 'price_asc';
 
-type Tab = 'catalog' | 'prices' | 'trash' | 'import-export';
+type Tab = 'catalog' | 'prices' | 'kardex' | 'trash' | 'import-export';
 
 function normalizeImportHeader(value: string): string {
   const header = value
@@ -73,6 +74,7 @@ function normalizeImportHeader(value: string): string {
 const TABS: { key: Tab; label: string; icon: React.ReactNode }[] = [
   { key: 'catalog', label: 'Catálogo', icon: <Package size={16} /> },
   { key: 'prices', label: 'Precios', icon: <Tags size={16} /> },
+  { key: 'kardex', label: 'Kárdex', icon: <History size={16} /> },
   { key: 'trash', label: 'Papelera', icon: <Trash size={16} /> },
   { key: 'import-export', label: 'Importar / Exportar', icon: <FileSpreadsheet size={16} /> },
 ];
@@ -1520,6 +1522,12 @@ export default function ProductsPage() {
       )}
 
       {tab === 'prices' && <PriceManagerPage />}
+      {tab === 'kardex' && (
+        <KardexHistoryTab
+          products={allProducts}
+          kardexClient={supabaseKardex}
+        />
+      )}
       {tab === 'trash' && <DeletedProductsPage />}
       {tab === 'import-export' && <ImportExportTab products={products} lookupProducts={allProducts} stockRows={stockRows} locations={locations} categories={categories} branches={branches} branchPriceRows={branchPriceRows} onReload={load} />}
 
