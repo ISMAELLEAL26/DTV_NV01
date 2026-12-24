@@ -1,11 +1,16 @@
 import { createClient } from '@supabase/supabase-js';
 
-const kardexUrl = import.meta.env.VITE_KARDEX_SUPABASE_URL;
-const kardexAnonKey = import.meta.env.VITE_KARDEX_SUPABASE_ANON_KEY;
+const kardexUrl = import.meta.env.VITE_KARDEX_SUPABASE_URL?.trim();
+const kardexAnonKey = import.meta.env.VITE_KARDEX_SUPABASE_ANON_KEY?.trim();
 
 export const supabaseKardex =
   kardexUrl && kardexAnonKey
-    ? createClient(kardexUrl, kardexAnonKey)
+    ? createClient(kardexUrl, kardexAnonKey, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      })
     : null;
 
 export interface KardexLogInput {
