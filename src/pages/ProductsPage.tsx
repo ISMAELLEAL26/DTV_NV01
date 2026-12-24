@@ -22,6 +22,7 @@ import { locationHeader } from '@/lib/productMassUpdate';
 import BranchPricesEditor from '@/components/products/BranchPricesEditor';
 import { BRANCH_PRICE_FIELDS, branchPriceHeaders, buildBranchPriceRows, computeMarginPercent, draftFromPrices, draftToInput, effectivePrices, fetchAllBranchPrices, hasNegativePrice, upsertBranchPriceRows, type BranchPriceDraft, type BranchPriceField, type BranchPriceInput } from '@/lib/branchPrices';
 import StockSummaryPanel from '@/components/stock/StockSummaryPanel';
+import { logProductKardex } from '@/lib/supabaseKardex';
 
 const CATEGORY_LOGO_BUCKET = 'category-logos';
 const PRODUCT_PHOTO_BUCKET = 'product-photos';
@@ -498,6 +499,18 @@ export default function ProductsPage() {
       }
     }
     if (!editing) clearDraft();
+    if (productId) {
+      await logProductKardex({
+        product_id: productId,
+        product_name: payload.name,
+        action: editing ? 'EDICION' : 'CREACION',
+        field_name: 'producto',
+        old_value: editing ? editing.sale_price : null,
+        new_value: payload.sale_price,
+        user_id: user?.id,
+        user_name: profile?.full_name || user?.email || 'Sistema',
+      });
+    }
     setSaving(false);
     setOpen(false);
     load();
@@ -505,12 +518,32 @@ export default function ProductsPage() {
 
   const toggleFavorite = async (p: Product) => {
     await supabase.from('products').update({ favorite: !p.favorite }).eq('id', p.id);
+    await logProductKardex({
+      product_id: p.id,
+      product_name: p.name,
+      action: 'EDICION',
+      field_name: 'favorite',
+      old_value: p.favorite ? 'Sí' : 'No',
+      new_value: !p.favorite ? 'Sí' : 'No',
+      user_id: user?.id,
+      user_name: profile?.full_name || user?.email || 'Sistema',
+    });
     load();
   };
 
   const remove = async (p: Product) => {
     if (!confirm(`¿Eliminar el producto "${p.name}"? Irá a la papelera y podrá restaurarse.`)) return;
     await supabase.from('products').update({ deleted_at: new Date().toISOString(), deleted_by: user?.id ?? null, active: false }).eq('id', p.id);
+    await logProductKardex({
+      product_id: p.id,
+      product_name: p.name,
+      action: 'ELIMINACION',
+      field_name: 'deleted_at',
+      old_value: 'activo',
+      new_value: 'papelera',
+      user_id: user?.id,
+      user_name: profile?.full_name || user?.email || 'Sistema',
+    });
     load();
   };
 
