@@ -281,6 +281,3 @@ export default function KardexHistoryTab({
     </div>
   );
 }
-```[cite: 8]
-
-Después de darle **Commit changes...**, recuerda también actualizar **`src/pages/ProductsPage.tsx`** con el contenido de `ProductsPage_2.tsx` (la versión que ya incluye la pestaña **Kárdex** y el import de `KardexHistoryTab`)[cite: 9].
