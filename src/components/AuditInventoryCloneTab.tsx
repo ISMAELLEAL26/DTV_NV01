@@ -82,13 +82,17 @@ const COUNT_FILTERS: Array<{ id: CountFilter; label: string }> = [
 
 const byProductName = (a: Product, b: Product) => a.name.localeCompare(b.name, 'es');
 
+function toSafeArray<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value as T[]) : [];
+}
+
 function readTimerState(sessionId: string): number {
   if (!sessionId) return 0;
   try {
     const raw = window.localStorage.getItem(`${TIMER_PREFIX}${sessionId}`);
     if (!raw) return 0;
     const parsed = JSON.parse(raw) as { accumulatedSeconds?: number };
-    return typeof parsed.accumulatedSeconds === 'number' && parsed.accumulatedSeconds >= 0
+    return typeof parsed?.accumulatedSeconds === 'number' && parsed.accumulatedSeconds >= 0
       ? Math.floor(parsed.accumulatedSeconds)
       : 0;
   } catch {
@@ -152,11 +156,13 @@ export default function AuditInventoryCloneTab({
   branchId?: string;
   products?: Product[];
 }) {
-  const { branches, currentBranch, hasPermission } = useAuth();
-  const [products, setProducts] = useState<Product[]>(externalProducts ?? []);
+  const { branches: rawBranches, currentBranch, hasPermission } = useAuth();
+  const branches = useMemo(() => toSafeArray<{ id: string; name: string }>(rawBranches), [rawBranches]);
+
+  const [products, setProducts] = useState<Product[]>(() => toSafeArray<Product>(externalProducts));
   const [categories, setCategories] = useState<Category[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
-  const [stockLocationByProduct, setStockLocationByProduct] = useState>(new Map());
+  const [stockLocationByProduct, setStockLocationByProduct] = useState>(() => new Map());
   const [inventorySession, setInventorySession] = useState<InventorySession | null>(null);
   const [inventoryCounts, setInventoryCounts] = useState<InventoryCount[]>([]);
   const [loading, setLoading] = useState(!externalProducts?.length);
@@ -173,7 +179,7 @@ export default function AuditInventoryCloneTab({
   const [filterCat, setFilterCat] = useState('');
   const [scope, setScope] = useState<CountScope | null>(null);
   const [activeStage, setActiveStage] = useState<string | null>(null);
-  const [completedStages, setCompletedStages] = useState<string[]>([]);
+  const [completedStages] = useState<string[]>([]);
   const [categoryIndex, setCategoryIndex] = useState(0);
   const [categoryFinished, setCategoryFinished] = useState(false);
   const [counts, setCounts] = useState<Record<string, string>>({});
@@ -208,7 +214,7 @@ export default function AuditInventoryCloneTab({
   }, []);
 
   useEffect(() => {
-    if (externalProducts?.length) {
+    if (Array.isArray(externalProducts) && externalProducts.length > 0) {
       setProducts(externalProducts);
     }
   }, [externalProducts]);
@@ -218,11 +224,12 @@ export default function AuditInventoryCloneTab({
     (async () => {
       setLoading(true);
       try {
+        const hasExternalProducts = Array.isArray(externalProducts) && externalProducts.length > 0;
         const queries: Promise<unknown>[] = [
           supabase.from('categories').select('*').order('name'),
           supabase.from('locations').select('*').eq('active', true).order('name'),
         ];
-        if (!externalProducts?.length) {
+        if (!hasExternalProducts) {
           queries.unshift(
             supabase
               .from('products')
@@ -235,14 +242,14 @@ export default function AuditInventoryCloneTab({
         }
         const results = await Promise.all(queries);
         if (cancelled) return;
-        if (!externalProducts?.length) {
-          const prodRes = results[0] as { data?: Product[] };
-          setProducts(prodRes.data ?? []);
+        if (!hasExternalProducts) {
+          const prodRes = results[0] as { data?: unknown };
+          setProducts(toSafeArray<Product>(prodRes?.data));
         }
-        const catRes = results[externalProducts?.length ? 0 : 1] as { data?: Category[] };
-        const locRes = results[externalProducts?.length ? 1 : 2] as { data?: Location[] };
-        setCategories(catRes.data ?? []);
-        setLocations(locRes.data ?? []);
+        const catRes = results[hasExternalProducts ? 0 : 1] as { data?: unknown };
+        const locRes = results[hasExternalProducts ? 1 : 2] as { data?: unknown };
+        setCategories(toSafeArray<Category>(catRes?.data));
+        setLocations(toSafeArray<Location>(locRes?.data));
       } catch {
         if (!cancelled) setError('No se pudieron cargar los datos de inventario.');
       } finally {
@@ -264,9 +271,14 @@ export default function AuditInventoryCloneTab({
         .eq('branch_id', selectedBranchId)
         .not('location_id', 'is', null);
       if (!cancelled) {
-        setStockLocationByProduct(
-          new Map(((data ?? []) as { product_id: string; location_id: string }[]).map((r) => [r.product_id, r.location_id]))
-        );
+        const rows = toSafeArray<{ product_id: string; location_id: string }>(data);
+        const nextMap = new Map<string, string>();
+        for (const r of rows) {
+          if (r?.product_id && r?.location_id) {
+            nextMap.set(r.product_id, r.location_id);
+          }
+        }
+        setStockLocationByProduct(nextMap);
       }
     })();
     return () => {
@@ -293,7 +305,8 @@ export default function AuditInventoryCloneTab({
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
-  const hydrateSessionState = useCallback((session: InventorySession, rows: InventoryCount[]) => {
+  const hydrateSessionState = useCallback((session: InventorySession, rawRows: unknown) => {
+    const rows = toSafeArray<InventoryCount>(rawRows);
     setInventorySession(session);
     setInventoryCounts(rows);
     const dbCounts = Object.fromEntries(
@@ -304,9 +317,11 @@ export default function AuditInventoryCloneTab({
     try {
       const rawDraft = window.localStorage.getItem(`audit_inv_draft_${session.id}`);
       if (rawDraft) {
-        const parsed = JSON.parse(rawDraft) as { counts?: Record<string, string>; scanOrder?: string[] };
-        if (parsed.counts) mergedCounts = { ...dbCounts, ...parsed.counts };
-        if (Array.isArray(parsed.scanOrder)) restoredOrder = parsed.scanOrder;
+        const parsed = JSON.parse(rawDraft) as { counts?: unknown; scanOrder?: unknown };
+        if (parsed?.counts && typeof parsed.counts === 'object' && !Array.isArray(parsed.counts)) {
+          mergedCounts = { ...dbCounts, ...(parsed.counts as Record<string, string>) };
+        }
+        restoredOrder = toSafeArray<string>(parsed?.scanOrder);
       }
     } catch {
       // ignore
@@ -366,7 +381,6 @@ export default function AuditInventoryCloneTab({
     setFilterCat('');
     setScope(null);
     setActiveStage(null);
-    setCompletedStages([]);
     setCategoryIndex(0);
     setCategoryFinished(false);
     setScannedProduct(null);
@@ -403,7 +417,7 @@ export default function AuditInventoryCloneTab({
       setMode(pendingMode);
       setStartConfirmOpen(false);
       setHeaderCollapsed(true);
-      hydrateSessionState(pendingSessionForResume, (rows as InventoryCount[]) ?? []);
+      hydrateSessionState(pendingSessionForResume, rows ?? []);
     } finally {
       setStarting(false);
     }
@@ -430,12 +444,13 @@ export default function AuditInventoryCloneTab({
     }
   };
 
+  const safeProducts = useMemo(() => toSafeArray<Product>(products), [products]);
   const countMap = useMemo(() => new Map(inventoryCounts.map((r) => [r.product_id, r])), [inventoryCounts]);
-  const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const productById = useMemo(() => new Map(safeProducts.map((p) => [p.id, p])), [safeProducts]);
 
   const categoryProducts = useMemo(
-    () => (mode === 'category' && filterCat ? products.filter((p) => p.category_id === filterCat).sort(byProductName) : []),
-    [products, mode, filterCat]
+    () => (mode === 'category' && filterCat ? safeProducts.filter((p) => p.category_id === filterCat).sort(byProductName) : []),
+    [safeProducts, mode, filterCat]
   );
 
   const stageDefinitions = useMemo(() => {
@@ -474,12 +489,12 @@ export default function AuditInventoryCloneTab({
   const filtered = useMemo(() => {
     if (mode === 'scan') return scannedProduct ? [scannedProduct] : scannedListProducts;
     if (mode === 'category') {
-      const inCat = products.filter((p) => p.category_id === filterCat);
+      const inCat = safeProducts.filter((p) => p.category_id === filterCat);
       if (scope !== 'location') return inCat.sort(byProductName);
       return inCat.filter((p) => (stockLocationByProduct.get(p.id) ?? UNASSIGNED_STAGE) === activeStage).sort(byProductName);
     }
     return [];
-  }, [mode, scannedProduct, scannedListProducts, products, filterCat, scope, activeStage, stockLocationByProduct]);
+  }, [mode, scannedProduct, scannedListProducts, safeProducts, filterCat, scope, activeStage, stockLocationByProduct]);
 
   const currentCategoryProduct =
     mode === 'category' && !categoryFinished && filtered.length > 0
@@ -557,7 +572,7 @@ export default function AuditInventoryCloneTab({
   const handleScan = (codeArg?: string) => {
     const code = (codeArg ?? scanInput).trim().toLowerCase();
     if (!code) return;
-    const found = products.find(
+    const found = safeProducts.find(
       (p) =>
         (p.barcode ?? '').toLowerCase() === code ||
         (p.barcode_2 ?? '').toLowerCase() === code ||
@@ -670,9 +685,10 @@ export default function AuditInventoryCloneTab({
         body: { action: 'get', sessionId: inventorySession.id },
       });
       const freshRes = fresh as FunctionResponse | null;
-      if (freshRes?.counts) {
-        setInventoryCounts(freshRes.counts);
-        setCounts(Object.fromEntries(freshRes.counts.filter((r) => r.physical != null).map((r) => [r.product_id, String(r.physical)])));
+      const freshCounts = toSafeArray<InventoryCount>(freshRes?.counts);
+      if (freshCounts.length > 0) {
+        setInventoryCounts(freshCounts);
+        setCounts(Object.fromEntries(freshCounts.filter((r) => r.physical != null).map((r) => [r.product_id, String(r.physical)])));
       }
       setCategoryFinished(true);
       showToast('Selección contada con existencia del sistema');
@@ -1000,7 +1016,7 @@ export default function AuditInventoryCloneTab({
       {mode === 'category' && !filterCat ? (
         <CategoryInventoryGrid
           categories={categories}
-          products={products}
+          products={safeProducts}
           isCounted={isCounted}
           onSelect={(categoryId) => { setFilterCat(categoryId); setSearch(''); setScope(null); setActiveStage(null); setCategoryIndex(0); setCategoryFinished(false); }}
         />
