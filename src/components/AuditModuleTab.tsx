@@ -4,6 +4,7 @@ import { Card, Badge, EmptyState, SearchInput } from '@/components/ui';
 import Button from '@/components/Button';
 import BarcodeScanner from '@/components/BarcodeScanner';
 import { matchesQuery } from '@/lib/search';
+import { formatCurrency } from '@/lib/format';
 import {
   ClipboardCheck,
   ScanLine,
@@ -12,6 +13,10 @@ import {
   Layers,
   Save,
   RotateCcw,
+  FolderPlus,
+  CheckSquare,
+  Printer,
+  History,
 } from 'lucide-react';
 
 export interface AuditScanPayload {
@@ -31,9 +36,50 @@ interface AuditEntry {
   adjustedQty: number;
   scanCount: number;
   lastZone?: string;
+  batchClosed?: boolean;
 }
 
-type ViewFilter = 'ALL' | 'PENDING_SCAN' | 'DIFF' | 'MATCHED';
+interface AuditBatchRecord {
+  id: string;
+  zoneLabel: string;
+  closedAt: string;
+  itemsCount: number;
+  totalDelta: number;
+  lossAmount: number;
+  surplusAmount: number;
+}
+
+type ViewFilter =
+  | 'ALL'
+  | 'PENDING_SCAN'
+  | 'WITH_STOCK'
+  | 'ZERO_STOCK'
+  | 'DIFF'
+  | 'MATCHED';
+
+type GroupBy = 'NONE' | 'DEPARTMENT' | 'CATEGORY';
+
+function getCostPrice(p: Product): number {
+  const row = p as Product & { cost_price?: number; cost?: number };
+  const val = Number(row.cost_price ?? row.cost ?? 0);
+  return Number.isFinite(val) ? val : 0;
+}
+
+function getSalePrice(p: Product): number {
+  const row = p as Product & { sale_price?: number; price?: number };
+  const val = Number(row.sale_price ?? row.price ?? 0);
+  return Number.isFinite(val) ? val : 0;
+}
+
+function getDepartmentLabel(p: Product): string {
+  const row = p as Product & { department?: string | null };
+  return (row.department && row.department.trim()) || 'Sin departamento';
+}
+
+function getCategoryLabel(p: Product): string {
+  const row = p as Product & { category?: { name?: string | null } | null };
+  return (row.category?.name && row.category.name.trim()) || 'Sin categoría';
+}
 
 export default function AuditModuleTab({
   products,
@@ -46,15 +92,21 @@ export default function AuditModuleTab({
   onCommitScanAndAdjust: (payload: AuditScanPayload) => Promise<{ requiresAuth?: boolean } | void>;
   onRequestAuthToken?: (reason: string) => void;
 }) {
-  const storageKey = `drisred_audit_${branchCode}`;
-  const [zoneLabel, setZoneLabel] = useState('Mueble 1');
+  const storageKey = `drisred_audit_v2_${branchCode}`;
+  const batchesKey = `drisred_audit_batches_${branchCode}`;
+
+  const [zoneLabel, setZoneLabel] = useState('Lote / Mueble 1');
   const [scanInput, setScanInput] = useState('');
   const [qtyStep, setQtyStep] = useState<number>(1);
-  const [viewFilter, setViewFilter] = useState<ViewFilter>('PENDING_SCAN');
+  const [viewFilter, setViewFilter] = useState<ViewFilter>('ALL');
+  const [groupBy, setGroupBy] = useState<GroupBy>('DEPARTMENT');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [closingBatch, setClosingBatch] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [snapshotMap, setSnapshotMap] = useState<Record<string, AuditEntry>>({});
+  const [batches, setBatches] = useState<AuditBatchRecord[]>([]);
+  const [auditClosedAt, setAuditClosedAt] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -68,21 +120,29 @@ export default function AuditModuleTab({
         countedQty: 0,
         adjustedQty: 0,
         scanCount: 0,
+        batchClosed: false,
       };
     }
     setSnapshotMap(next);
+    setBatches([]);
+    setAuditClosedAt(null);
     try {
       localStorage.setItem(storageKey, JSON.stringify(next));
+      localStorage.removeItem(batchesKey);
     } catch {
-      // Ignorar errores de cuota del navegador
+      // ignore storage quota errors
     }
-    setStatusMessage(`Foto de stock cargada (${products.length} productos) para ${branchCode}.`);
-  }, [products, branchCode, storageKey]);
+    setStatusMessage(`Nueva auditoría iniciada (${products.length} productos) · ${branchCode}.`);
+  }, [products, branchCode, storageKey, batchesKey]);
 
   useEffect(() => {
     if (products.length === 0) return;
     try {
       const saved = localStorage.getItem(storageKey);
+      const savedBatches = localStorage.getItem(batchesKey);
+      if (savedBatches) {
+        setBatches(JSON.parse(savedBatches) as AuditBatchRecord[]);
+      }
       if (saved) {
         const parsed = JSON.parse(saved) as Record<string, AuditEntry>;
         if (parsed && Object.keys(parsed).length > 0) {
@@ -91,32 +151,42 @@ export default function AuditModuleTab({
         }
       }
     } catch {
-      // Si el JSON está corrupto, inicializar desde cero
+      // fallback to fresh snapshot
     }
     initSnapshot();
-  }, [products, storageKey, initSnapshot]);
+  }, [products, storageKey, batchesKey, initSnapshot]);
 
   useEffect(() => {
     if (Object.keys(snapshotMap).length === 0) return;
     try {
       localStorage.setItem(storageKey, JSON.stringify(snapshotMap));
     } catch {
-      // Ignorar errores de cuota
+      // ignore
     }
   }, [snapshotMap, storageKey]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(batchesKey, JSON.stringify(batches));
+    } catch {
+      // ignore
+    }
+  }, [batches, batchesKey]);
 
   const findProductByCode = useCallback(
     (code: string): Product | undefined => {
       const clean = code.trim().toLowerCase();
       if (!clean) return undefined;
       const normalized = clean.startsWith('dtvqr:') ? clean.split(':')[1] ?? clean : clean;
-      return products.find(
-        (p) =>
-          p.barcode?.toLowerCase() === clean ||
-          p.barcode?.toLowerCase() === normalized ||
-          p.barcode_2?.toLowerCase() === clean ||
-          p.sku?.toLowerCase() === clean ||
-          p.name.toLowerCase() === clean
+      return (
+        products.find(
+          (p) =>
+            p.barcode?.toLowerCase() === clean ||
+            p.barcode?.toLowerCase() === normalized ||
+            p.barcode_2?.toLowerCase() === clean ||
+            p.sku?.toLowerCase() === clean
+        ) ??
+        products.find((p) => p.name.toLowerCase().includes(clean))
       );
     },
     [products]
@@ -136,77 +206,297 @@ export default function AuditModuleTab({
         countedQty: 0,
         adjustedQty: 0,
         scanCount: 0,
+        batchClosed: false,
       };
 
       const delta = Number.isFinite(qtyStep) && qtyStep > 0 ? qtyStep : 1;
       const nextCounted = current.countedQty + delta;
+      const activeZone = zoneLabel.trim() || 'General';
 
       setSavingId(match.id);
       setStatusMessage(null);
 
       try {
-        const res = await onCommitScanAndAdjust({
-          branchCode,
-          zoneLabel: zoneLabel.trim() || 'General',
-          product: match,
-          qtyDelta: delta,
-          newCountedQty: nextCounted,
-          expectedQty: current.expectedQty,
-          source,
-        });
-
         setSnapshotMap((prev) => ({
           ...prev,
           [match.id]: {
             ...current,
             countedQty: nextCounted,
-            adjustedQty: nextCounted,
             scanCount: current.scanCount + 1,
-            lastZone: zoneLabel.trim() || 'General',
+            lastZone: activeZone,
+            batchClosed: false,
           },
         }));
-
-        if (res?.requiresAuth) {
-          onRequestAuthToken?.(`Diferencia detectada en ${match.name} (${zoneLabel})`);
-          setStatusMessage(`Escaneado ${match.name} (+${delta}). Requiere token de autorización.`);
-        } else {
-          setStatusMessage(`Guardado y ajustado: ${match.name} (+${delta} en ${zoneLabel}).`);
-        }
+        setStatusMessage(
+          `Agregado al lote "${activeZone}": ${match.name} (+${delta}). Cierra el lote para ajustar existencia.`
+        );
       } finally {
         setSavingId(null);
         setScanInput('');
         inputRef.current?.focus();
       }
     },
-    [branchCode, findProductByCode, onCommitScanAndAdjust, onRequestAuthToken, qtyStep, snapshotMap, zoneLabel]
+    [findProductByCode, qtyStep, snapshotMap, zoneLabel]
   );
+
+  const closeCurrentBatch = useCallback(async () => {
+    const activeZone = zoneLabel.trim() || 'General';
+    const pendingInBatch = Object.values(snapshotMap).filter(
+      (e) => e.scanCount > 0 && !e.batchClosed && e.lastZone === activeZone
+    );
+
+    if (pendingInBatch.length === 0) {
+      setStatusMessage(`No hay escaneos abiertos en "${activeZone}" para cerrar.`);
+      return;
+    }
+
+    setClosingBatch(true);
+    let lossAmount = 0;
+    let surplusAmount = 0;
+    let totalDelta = 0;
+
+    try {
+      for (const item of pendingInBatch) {
+        const delta = item.countedQty - item.adjustedQty;
+        const cost = getCostPrice(item.product);
+        const diffVsExpected = item.countedQty - item.expectedQty;
+        if (diffVsExpected < 0) lossAmount += Math.abs(diffVsExpected) * cost;
+        if (diffVsExpected > 0) surplusAmount += diffVsExpected * cost;
+        totalDelta += delta;
+
+        if (delta !== 0) {
+          const res = await onCommitScanAndAdjust({
+            branchCode,
+            zoneLabel: activeZone,
+            product: item.product,
+            qtyDelta: delta,
+            newCountedQty: item.countedQty,
+            expectedQty: item.expectedQty,
+            source: 'MANUAL',
+          });
+          if (res?.requiresAuth) {
+            onRequestAuthToken?.(`Ajuste en lote ${activeZone}: ${item.product.name}`);
+          }
+        }
+      }
+
+      setSnapshotMap((prev) => {
+        const next = { ...prev };
+        for (const item of pendingInBatch) {
+          const cur = next[item.id];
+          if (cur) {
+            next[item.id] = {
+              ...cur,
+              adjustedQty: cur.countedQty,
+              batchClosed: true,
+            };
+          }
+        }
+        return next;
+      });
+
+      const record: AuditBatchRecord = {
+        id: `${Date.now()}`,
+        zoneLabel: activeZone,
+        closedAt: new Date().toLocaleString('es-MX'),
+        itemsCount: pendingInBatch.length,
+        totalDelta,
+        lossAmount,
+        surplusAmount,
+      };
+      setBatches((prev) => [record, ...prev]);
+      setStatusMessage(
+        `Lote "${activeZone}" cerrado y ajustado (${pendingInBatch.length} productos). Ya puedes iniciar otro lote.`
+      );
+    } finally {
+      setClosingBatch(false);
+    }
+  }, [branchCode, onCommitScanAndAdjust, onRequestAuthToken, snapshotMap, zoneLabel]);
+
+  const startNextBatch = useCallback(() => {
+    const nextNum = batches.length + 2;
+    setZoneLabel(`Lote / Mueble ${nextNum}`);
+    setScanInput('');
+    inputRef.current?.focus();
+    setStatusMessage(`Listo para escanear Lote / Mueble ${nextNum}.`);
+  }, [batches.length]);
+
+  const closeFullAudit = useCallback(async () => {
+    const hasOpen = Object.values(snapshotMap).some((e) => e.scanCount > 0 && !e.batchClosed);
+    if (hasOpen) {
+      await closeCurrentBatch();
+    }
+    setAuditClosedAt(new Date().toLocaleString('es-MX'));
+    setStatusMessage('Auditoría cerrada. El resumen general y el reporte PDF están listos.');
+  }, [closeCurrentBatch, snapshotMap]);
 
   const entries = useMemo(() => Object.values(snapshotMap), [snapshotMap]);
 
-  const stats = useMemo(() => {
-    let pendingScan = 0;
-    let scanned = 0;
+  const dashboard = useMemo(() => {
+    let pendingCount = 0;
+    let withStock = 0;
+    let zeroStock = 0;
     let diffs = 0;
+    let matched = 0;
+    let lossTotal = 0;
+    let surplusTotal = 0;
+    let stockCostTotal = 0;
+    let stockSaleTotal = 0;
+
+    const byGroup: Record<
+      string,
+      { label: string; items: number; loss: number; surplus: number; costValue: number; saleValue: number }
+    > = {};
+
     for (const e of entries) {
-      if (e.scanCount === 0 && e.expectedQty > 0) pendingScan++;
-      if (e.scanCount > 0) scanned++;
-      if (e.countedQty !== e.expectedQty) diffs++;
+      const cost = getCostPrice(e.product);
+      const sale = getSalePrice(e.product);
+      const qtyForValue = e.scanCount > 0 ? e.countedQty : e.expectedQty;
+
+      stockCostTotal += qtyForValue * cost;
+      stockSaleTotal += qtyForValue * sale;
+
+      if (e.expectedQty > 0) withStock++;
+      if (e.expectedQty === 0) zeroStock++;
+      if (e.scanCount === 0) pendingCount++;
+
+      const diff = e.countedQty - e.expectedQty;
+      const groupKey = groupBy === 'CATEGORY' ? getCategoryLabel(e.product) : getDepartmentLabel(e.product);
+      if (!byGroup[groupKey]) {
+        byGroup[groupKey] = { label: groupKey, items: 0, loss: 0, surplus: 0, costValue: 0, saleValue: 0 };
+      }
+      byGroup[groupKey].items += 1;
+      byGroup[groupKey].costValue += qtyForValue * cost;
+      byGroup[groupKey].saleValue += qtyForValue * sale;
+
+      if (e.scanCount > 0) {
+        if (diff === 0) {
+          matched++;
+        } else {
+          diffs++;
+          if (diff < 0) {
+            const loss = Math.abs(diff) * cost;
+            lossTotal += loss;
+            byGroup[groupKey].loss += loss;
+          } else {
+            const surplus = diff * cost;
+            surplusTotal += surplus;
+            byGroup[groupKey].surplus += surplus;
+          }
+        }
+      }
     }
-    return { pendingScan, scanned, diffs, total: entries.length };
-  }, [entries]);
+
+    const groups = Object.values(byGroup).sort((a, b) => b.loss + b.surplus - (a.loss + a.surplus));
+
+    return {
+      total: entries.length,
+      pendingCount,
+      withStock,
+      zeroStock,
+      diffs,
+      matched,
+      lossTotal,
+      surplusTotal,
+      stockCostTotal,
+      stockSaleTotal,
+      estimatedProfit: Math.max(0, stockSaleTotal - stockCostTotal),
+      groups,
+    };
+  }, [entries, groupBy]);
 
   const filteredEntries = useMemo(() => {
     const q = scanInput.trim().toLowerCase();
     return entries
       .filter((e) => {
-        if (viewFilter === 'PENDING_SCAN' && !(e.scanCount === 0 && e.expectedQty > 0)) return false;
-        if (viewFilter === 'DIFF' && e.countedQty === e.expectedQty) return false;
-        if (viewFilter === 'MATCHED' && e.countedQty !== e.expectedQty) return false;
+        const diff = e.countedQty - e.expectedQty;
+        if (viewFilter === 'PENDING_SCAN' && e.scanCount > 0) return false;
+        if (viewFilter === 'WITH_STOCK' && e.expectedQty <= 0) return false;
+        if (viewFilter === 'ZERO_STOCK' && e.expectedQty !== 0) return false;
+        if (viewFilter === 'DIFF' && !(e.scanCount > 0 && diff !== 0)) return false;
+        if (viewFilter === 'MATCHED' && !(e.scanCount > 0 && diff === 0)) return false;
         if (!q) return true;
-        return matchesQuery(q, e.product.name, e.product.sku, e.product.barcode, e.product.barcode_2);
+        return matchesQuery(
+          q,
+          e.product.name,
+          e.product.sku,
+          e.product.barcode,
+          e.product.barcode_2,
+          getDepartmentLabel(e.product),
+          getCategoryLabel(e.product)
+        );
       })
-      .slice(0, 120);
+      .slice(0, 150);
   }, [entries, scanInput, viewFilter]);
+
+  const printPdfReport = useCallback(() => {
+    const rowsHtml = entries
+      .filter((e) => e.scanCount > 0 || e.countedQty !== e.expectedQty)
+      .slice(0, 400)
+      .map((e) => {
+        const diff = e.countedQty - e.expectedQty;
+        const cost = getCostPrice(e.product);
+        const amount = diff * cost;
+        return `<tr>
+          <td>${e.product.name}</td>
+          <td>${getDepartmentLabel(e.product)}</td>
+          <td>${e.lastZone ?? '—'}</td>
+          <td style="text-align:right">${e.expectedQty}</td>
+          <td style="text-align:right">${e.countedQty}</td>
+          <td style="text-align:right">${diff > 0 ? `+${diff}` : diff}</td>
+          <td style="text-align:right">${formatCurrency(amount)}</td>
+        </tr>`;
+      })
+      .join('');
+
+    const groupRows = dashboard.groups
+      .slice(0, 30)
+      .map(
+        (g) => `<tr>
+          <td>${g.label}</td>
+          <td style="text-align:right">${g.items}</td>
+          <td style="text-align:right">${formatCurrency(g.loss)}</td>
+          <td style="text-align:right">${formatCurrency(g.surplus)}</td>
+          <td style="text-align:right">${formatCurrency(g.costValue)}</td>
+          <td style="text-align:right">${formatCurrency(g.saleValue)}</td>
+        </tr>`
+      )
+      .join('');
+
+    const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Reporte General de Auditoría</title>
+      <style>
+        body { font-family: Arial, sans-serif; color: #0f172a; margin: 24px; }
+        h1 { margin: 0 0 6px; font-size: 20px; }
+        .meta { color: #475569; font-size: 12px; margin-bottom: 16px; }
+        .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px; }
+        .box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; }
+        .box .k { font-size: 11px; color: #64748b; }
+        .box .v { font-size: 16px; font-weight: 700; margin-top: 2px; }
+        table { width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 18px; }
+        th, td { border-bottom: 1px solid #e2e8f0; padding: 6px; text-align: left; }
+        th { background: #f8fafc; }
+      </style></head><body>
+      <h1>Reporte General de Auditoría · ${branchCode}</h1>
+      <div class="meta">Generado: ${new Date().toLocaleString('es-MX')} · Lotes cerrados: ${batches.length}${auditClosedAt ? ` · Cerrada: ${auditClosedAt}` : ''}</div>
+      <div class="grid">
+        <div class="box"><div class="k">Pérdida (faltante)</div><div class="v">${formatCurrency(dashboard.lossTotal)}</div></div>
+        <div class="box"><div class="k">Sobrante (de más)</div><div class="v">${formatCurrency(dashboard.surplusTotal)}</div></div>
+        <div class="box"><div class="k">Inventario sin ganancia (costo)</div><div class="v">${formatCurrency(dashboard.stockCostTotal)}</div></div>
+        <div class="box"><div class="k">Inventario con ganancia (venta)</div><div class="v">${formatCurrency(dashboard.stockSaleTotal)}</div></div>
+      </div>
+      <h3>Resumen por ${groupBy === 'CATEGORY' ? 'Categoría' : 'Departamento'}</h3>
+      <table><thead><tr><th>Grupo</th><th style="text-align:right">Prod.</th><th style="text-align:right">Pérdida</th><th style="text-align:right">Sobrante</th><th style="text-align:right">Costo</th><th style="text-align:right">Venta</th></tr></thead><tbody>${groupRows}</tbody></table>
+      <h3>Detalle de conteos</h3>
+      <table><thead><tr><th>Producto</th><th>Depto.</th><th>Lote</th><th style="text-align:right">Esperado</th><th style="text-align:right">Contado</th><th style="text-align:right">Dif.</th><th style="text-align:right">Monto</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+      <script>setTimeout(() => window.print(), 250);</script>
+    </body></html>`;
+
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const win = window.open(url, '_blank', 'noopener,noreferrer');
+    if (win) win.focus();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }, [auditClosedAt, batches.length, branchCode, dashboard, entries, groupBy]);
 
   return (
     <div className="space-y-4">
@@ -214,19 +504,32 @@ export default function AuditModuleTab({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-800">
             <ClipboardCheck size={18} className="text-emerald-700" />
-            Auditoría de mercancía · {branchCode}
+            Dashboard de Auditoría · {branchCode}
+            {auditClosedAt && <Badge variant="success">Cerrada {auditClosedAt}</Badge>}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-1.5 text-xs text-slate-600">
-              <Layers size={14} /> Mueble/Zona:
+              <Layers size={14} /> Lote/Mueble:
               <input
                 value={zoneLabel}
                 onChange={(e) => setZoneLabel(e.target.value)}
                 className="rounded border border-slate-300 px-2 py-1 text-xs"
               />
             </label>
+            <Button variant="secondary" onClick={startNextBatch}>
+              <FolderPlus size={14} /> Escanear otro lote
+            </Button>
+            <Button onClick={() => void closeCurrentBatch()} disabled={closingBatch}>
+              <CheckSquare size={14} /> {closingBatch ? 'Ajustando lote...' : 'Cerrar y ajustar lote'}
+            </Button>
+            <Button variant="secondary" onClick={printPdfReport}>
+              <Printer size={14} /> Reporte PDF
+            </Button>
+            <Button variant="secondary" onClick={() => void closeFullAudit()}>
+              Cerrar auditoría
+            </Button>
             <Button variant="secondary" onClick={initSnapshot}>
-              <RotateCcw size={14} /> Reiniciar foto de stock
+              <RotateCcw size={14} /> Reiniciar sesión
             </Button>
           </div>
         </div>
@@ -242,7 +545,7 @@ export default function AuditModuleTab({
             ref={inputRef}
             value={scanInput}
             onChange={setScanInput}
-            placeholder="Escanea pistola/código o busca producto y presiona Enter..."
+            placeholder="Buscar como en ventas (nombre, SKU, código) o escanear pistola y Enter..."
             className="flex-1"
           />
           <input
@@ -252,10 +555,10 @@ export default function AuditModuleTab({
             value={qtyStep}
             onChange={(e) => setQtyStep(Number(e.target.value) || 1)}
             className="w-24 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            title="Cantidad por escaneo (o peso DTVQR)"
+            title="Cantidad por escaneo"
           />
           <Button type="submit" disabled={savingId !== null}>
-            <Save size={16} /> Guardar y ajustar
+            <Save size={16} /> Agregar al lote
           </Button>
           <Button type="button" variant="secondary" onClick={() => setScannerOpen(true)}>
             <ScanLine size={16} /> Cámara
@@ -268,55 +571,155 @@ export default function AuditModuleTab({
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
           <button
             type="button"
             onClick={() => setViewFilter('PENDING_SCAN')}
-            className={`rounded-lg border p-2.5 text-left ${
-              viewFilter === 'PENDING_SCAN' ? 'border-amber-500 bg-amber-50' : 'border-slate-200 bg-white'
-            }`}
+            className={`rounded-lg border p-2.5 text-left ${viewFilter === 'PENDING_SCAN' ? 'border-amber-500 bg-amber-50' : 'border-slate-200 bg-white'}`}
           >
-            <div className="text-xs text-slate-500">Faltan por escanear</div>
-            <div className="text-lg font-bold text-amber-700">{stats.pendingScan}</div>
+            <div className="text-[11px] text-slate-500">Pendientes</div>
+            <div className="text-lg font-bold text-amber-700">{dashboard.pendingCount}</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewFilter('WITH_STOCK')}
+            className={`rounded-lg border p-2.5 text-left ${viewFilter === 'WITH_STOCK' ? 'border-blue-500 bg-blue-50' : 'border-slate-200 bg-white'}`}
+          >
+            <div className="text-[11px] text-slate-500">Con existencia</div>
+            <div className="text-lg font-bold text-blue-700">{dashboard.withStock}</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewFilter('ZERO_STOCK')}
+            className={`rounded-lg border p-2.5 text-left ${viewFilter === 'ZERO_STOCK' ? 'border-slate-500 bg-slate-100' : 'border-slate-200 bg-white'}`}
+          >
+            <div className="text-[11px] text-slate-500">En cero</div>
+            <div className="text-lg font-bold text-slate-700">{dashboard.zeroStock}</div>
           </button>
           <button
             type="button"
             onClick={() => setViewFilter('DIFF')}
-            className={`rounded-lg border p-2.5 text-left ${
-              viewFilter === 'DIFF' ? 'border-rose-500 bg-rose-50' : 'border-slate-200 bg-white'
-            }`}
+            className={`rounded-lg border p-2.5 text-left ${viewFilter === 'DIFF' ? 'border-rose-500 bg-rose-50' : 'border-slate-200 bg-white'}`}
           >
-            <div className="text-xs text-slate-500">Con diferencia</div>
-            <div className="text-lg font-bold text-rose-700">{stats.diffs}</div>
+            <div className="text-[11px] text-slate-500">Con diferencia</div>
+            <div className="text-lg font-bold text-rose-700">{dashboard.diffs}</div>
           </button>
           <button
             type="button"
             onClick={() => setViewFilter('MATCHED')}
-            className={`rounded-lg border p-2.5 text-left ${
-              viewFilter === 'MATCHED' ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200 bg-white'
-            }`}
+            className={`rounded-lg border p-2.5 text-left ${viewFilter === 'MATCHED' ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200 bg-white'}`}
           >
-            <div className="text-xs text-slate-500">Cuadrados</div>
-            <div className="text-lg font-bold text-emerald-700">{stats.scanned}</div>
+            <div className="text-[11px] text-slate-500">Cuadrados</div>
+            <div className="text-lg font-bold text-emerald-700">{dashboard.matched}</div>
           </button>
           <button
             type="button"
             onClick={() => setViewFilter('ALL')}
-            className={`rounded-lg border p-2.5 text-left ${
-              viewFilter === 'ALL' ? 'border-slate-700 bg-slate-100' : 'border-slate-200 bg-white'
-            }`}
+            className={`rounded-lg border p-2.5 text-left ${viewFilter === 'ALL' ? 'border-slate-800 bg-slate-100' : 'border-slate-200 bg-white'}`}
           >
-            <div className="text-xs text-slate-500">Total catálogo</div>
-            <div className="text-lg font-bold text-slate-800">{stats.total}</div>
+            <div className="text-[11px] text-slate-500">Total catálogo</div>
+            <div className="text-lg font-bold text-slate-900">{dashboard.total}</div>
           </button>
         </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+          <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-3">
+            <div className="text-xs text-rose-700">Pérdida (faltante)</div>
+            <div className="text-base font-bold text-rose-800">{formatCurrency(dashboard.lossTotal)}</div>
+          </div>
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
+            <div className="text-xs text-emerald-700">Sobrante (de más)</div>
+            <div className="text-base font-bold text-emerald-800">{formatCurrency(dashboard.surplusTotal)}</div>
+          </div>
+          <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3">
+            <div className="text-xs text-blue-700">Inventario sin ganancia (costo)</div>
+            <div className="text-base font-bold text-blue-900">{formatCurrency(dashboard.stockCostTotal)}</div>
+          </div>
+          <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
+            <div className="text-xs text-amber-700">Inventario con ganancia (venta)</div>
+            <div className="text-base font-bold text-amber-900">{formatCurrency(dashboard.stockSaleTotal)}</div>
+          </div>
+        </div>
       </Card>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Card className="p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <div className="text-sm font-bold text-slate-800">Totales por grupo</div>
+            <div className="flex gap-1">
+              <button
+                type="button"
+                onClick={() => setGroupBy('DEPARTMENT')}
+                className={`rounded px-2 py-1 text-xs font-semibold ${groupBy === 'DEPARTMENT' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}
+              >
+                Departamento
+              </button>
+              <button
+                type="button"
+                onClick={() => setGroupBy('CATEGORY')}
+                className={`rounded px-2 py-1 text-xs font-semibold ${groupBy === 'CATEGORY' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}
+              >
+                Categoría
+              </button>
+            </div>
+          </div>
+          <div className="max-h-56 overflow-y-auto">
+            <table className="w-full text-xs">
+              <thead className="text-left text-slate-500 border-b">
+                <tr>
+                  <th className="py-1.5">Grupo</th>
+                  <th className="py-1.5 text-right">Pérdida</th>
+                  <th className="py-1.5 text-right">Sobrante</th>
+                  <th className="py-1.5 text-right">Costo</th>
+                  <th className="py-1.5 text-right">Venta</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {dashboard.groups.slice(0, 15).map((g) => (
+                  <tr key={g.label}>
+                    <td className="py-1.5 font-medium text-slate-700">{g.label}</td>
+                    <td className="py-1.5 text-right text-rose-700">{formatCurrency(g.loss)}</td>
+                    <td className="py-1.5 text-right text-emerald-700">{formatCurrency(g.surplus)}</td>
+                    <td className="py-1.5 text-right text-slate-600">{formatCurrency(g.costValue)}</td>
+                    <td className="py-1.5 text-right text-slate-800">{formatCurrency(g.saleValue)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+
+        <Card className="p-4">
+          <div className="mb-2 flex items-center gap-2 text-sm font-bold text-slate-800">
+            <History size={16} className="text-blue-600" />
+            Historial de lotes cerrados ({batches.length})
+          </div>
+          {batches.length === 0 ? (
+            <p className="text-xs text-slate-500">Aún no has cerrado ningún lote en esta auditoría.</p>
+          ) : (
+            <div className="max-h-56 space-y-2 overflow-y-auto">
+              {batches.map((b) => (
+                <div key={b.id} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs">
+                  <div>
+                    <div className="font-bold text-slate-800">{b.zoneLabel}</div>
+                    <div className="text-slate-500">{b.closedAt} · {b.itemsCount} productos</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-rose-700">Pérdida: {formatCurrency(b.lossAmount)}</div>
+                    <div className="text-emerald-700">Sobrante: {formatCurrency(b.surplusAmount)}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
 
       <Card className="overflow-hidden">
         {filteredEntries.length === 0 ? (
           <EmptyState
             title="Sin productos en este filtro"
-            description="Cambia el filtro o escanea un código para registrar conteos."
+            description="Cambia el filtro o busca/escanea un producto."
             icon={<CheckCircle2 size={44} />}
           />
         ) : (
@@ -325,22 +728,26 @@ export default function AuditModuleTab({
               <thead className="bg-slate-50 text-left text-xs font-semibold uppercase text-slate-500">
                 <tr>
                   <th className="px-4 py-3">Producto</th>
-                  <th className="px-4 py-3">Stock esperado</th>
+                  <th className="px-4 py-3">Depto. / Categoría</th>
+                  <th className="px-4 py-3">Esperado</th>
                   <th className="px-4 py-3">Contado</th>
                   <th className="px-4 py-3">Diferencia</th>
-                  <th className="px-4 py-3">Mueble</th>
+                  <th className="px-4 py-3">Lote</th>
                   <th className="px-4 py-3">Estado</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredEntries.map((e) => {
                   const diff = e.countedQty - e.expectedQty;
-                  const isPending = e.scanCount === 0 && e.expectedQty > 0;
+                  const isPending = e.scanCount === 0;
                   return (
                     <tr key={e.product.id} className="hover:bg-slate-50/60">
                       <td className="px-4 py-3">
                         <div className="font-medium text-slate-800">{e.product.name}</div>
                         <div className="text-xs text-slate-400">{e.product.barcode ?? e.product.sku ?? 'Sin código'}</div>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-600">
+                        {getDepartmentLabel(e.product)} · {getCategoryLabel(e.product)}
                       </td>
                       <td className="px-4 py-3 text-slate-600">{e.expectedQty}</td>
                       <td className="px-4 py-3 font-semibold text-slate-800">{e.countedQty}</td>
@@ -355,10 +762,12 @@ export default function AuditModuleTab({
                           <Badge variant="warning">
                             <AlertTriangle size={12} className="mr-1 inline" /> Pendiente
                           </Badge>
+                        ) : e.batchClosed ? (
+                          <Badge variant="success">Ajustado</Badge>
                         ) : diff === 0 ? (
                           <Badge variant="success">Cuadrado</Badge>
                         ) : (
-                          <Badge variant="danger">Ajustar</Badge>
+                          <Badge variant="danger">Por ajustar</Badge>
                         )}
                       </td>
                     </tr>
