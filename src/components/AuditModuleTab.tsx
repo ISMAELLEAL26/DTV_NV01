@@ -6,7 +6,8 @@ import BarcodeScanner from '@/components/BarcodeScanner';
 import { formatCurrency } from '@/lib/format';
 import {
   fetchAuditBranches,
-  fetchLiveBranchStock,
+  startLiveAuditSession,
+  closeLiveAuditSessions,
   getExpectedStock,
   type AuditBranchOption,
 } from '@/lib/liveAuditStock';
@@ -162,6 +163,7 @@ export default function AuditModuleTab({
   const [liveStockModalOpen, setLiveStockModalOpen] = useState(false);
   const [loadingLiveStock, setLoadingLiveStock] = useState(false);
   const [liveStockMap, setLiveStockMap] = useState<Record<string, number>>({});
+  const [auditSessionId, setAuditSessionId] = useState<string | null>(null);
 
   const effectiveBranchKey = activeBranchId || branchCode;
   const storageKey = `drisred_audit_live_v1_${effectiveBranchKey}`;
@@ -234,13 +236,21 @@ export default function AuditModuleTab({
       setError(null);
       try {
         let liveMap: Record<string, number> = {};
+        let sessionId: string | null = null;
         let usedFallback = false;
 
         if (targetBranchId) {
           try {
-            liveMap = await fetchLiveBranchStock(targetBranchId);
-          } catch {
+            const sessionData = await startLiveAuditSession(targetBranchId);
+            liveMap = sessionData.stockMap;
+            sessionId = sessionData.sessionId;
+          } catch (err) {
             usedFallback = true;
+            setError(
+              err instanceof Error
+                ? err.message
+                : 'No se pudo consultar la sesión en vivo; se usará el respaldo.'
+            );
           }
         } else {
           usedFallback = true;
@@ -261,6 +271,7 @@ export default function AuditModuleTab({
           };
         }
 
+        setAuditSessionId(sessionId);
         setActiveBranchId(targetBranchId);
         setLiveStockMap(liveMap);
         setSnapshotMap(next);
@@ -280,8 +291,8 @@ export default function AuditModuleTab({
 
         showToast(
           usedFallback
-            ? `Conteo iniciado en ${targetBranch?.name ?? branchCode} con existencias del catálogo.`
-            : `Nuevo conteo en vivo: ${targetBranch?.name ?? targetBranchId} (${products.length} productos).`
+            ? `Conteo iniciado en ${targetBranch?.name ?? branchCode} con respaldo.`
+            : `Nuevo conteo en vivo: ${targetBranch?.name ?? targetBranchId} (${Object.keys(liveMap).length} existencias).`
         );
       } finally {
         setLoadingLiveStock(false);
@@ -367,6 +378,15 @@ export default function AuditModuleTab({
       window.setTimeout(() => scanRef.current?.focus(), 60);
     }
   }, []);
+
+  const getTheoretical = useCallback(
+    (id: string) => {
+      const live = liveStockMap[id];
+      if (typeof live === 'number' && Number.isFinite(live)) return live;
+      return snapshotMap[id]?.expectedQty ?? 0;
+    },
+    [liveStockMap, snapshotMap]
+  );
 
   const handleScan = useCallback(
     (codeArg?: string) => {
@@ -508,7 +528,7 @@ export default function AuditModuleTab({
       for (const item of openEntries) {
         const delta = item.countedQty - item.adjustedQty;
         const cost = getCostPrice(item.product);
-        const diffVsExpected = item.countedQty - item.expectedQty;
+        const diffVsExpected = item.countedQty - getTheoretical(item.product.id);
         if (diffVsExpected < 0) lossAmount += Math.abs(diffVsExpected) * cost;
         if (diffVsExpected > 0) surplusAmount += diffVsExpected * cost;
         totalDelta += delta;
@@ -521,7 +541,7 @@ export default function AuditModuleTab({
             product: item.product,
             qtyDelta: delta,
             newCountedQty: item.countedQty,
-            expectedQty: item.expectedQty,
+            expectedQty: getTheoretical(item.product.id),
             source: scanInputMethod === 'camera' ? 'CAMERA' : 'MANUAL',
           });
           if (res?.requiresAuth) {
@@ -554,8 +574,11 @@ export default function AuditModuleTab({
       ]);
 
       if (activeBranchId) {
-        const refreshed = await fetchLiveBranchStock(activeBranchId).catch(() => null);
-        if (refreshed) setLiveStockMap(refreshed);
+        const refreshed = await startLiveAuditSession(activeBranchId).catch(() => null);
+        if (refreshed) {
+          setLiveStockMap(refreshed.stockMap);
+          setAuditSessionId(refreshed.sessionId);
+        }
       }
 
       setScanSessionActive(false);
@@ -568,12 +591,23 @@ export default function AuditModuleTab({
     activeBranchId,
     activeBranchName,
     branchCode,
+    getTheoretical,
     onCommitScanAndAdjust,
     onRequestAuthToken,
     scanInputMethod,
     showToast,
     snapshotMap,
   ]);
+
+  const releaseAuditSession = useCallback(async () => {
+    try {
+      await closeLiveAuditSessions();
+      setAuditSessionId(null);
+      showToast('Sesión de inventario liberada.');
+    } catch {
+      setError('No se pudo liberar la sesión abierta.');
+    }
+  }, [showToast]);
 
   const entries = useMemo(() => Object.values(snapshotMap), [snapshotMap]);
   const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
@@ -599,11 +633,6 @@ export default function AuditModuleTab({
     return out;
   }, [entries, productById, scanOrder, snapshotMap]);
 
-  const getTheoretical = (id: string) => {
-    const live = liveStockMap[id];
-    if (typeof live === 'number' && Number.isFinite(live)) return live;
-    return snapshotMap[id]?.expectedQty ?? 0;
-  };
   const isCounted = (id: string) => (snapshotMap[id]?.scanCount ?? 0) > 0;
   const getPhysical = (id: string) =>
     counts[id] != null && counts[id].trim() !== ''
@@ -613,11 +642,11 @@ export default function AuditModuleTab({
 
   const matchedCount = useMemo(
     () => scannedListProducts.filter((p) => getDifference(p.id) === 0).length,
-    [scannedListProducts, liveStockMap, snapshotMap, counts]
+    [scannedListProducts, getDifference]
   );
   const mismatchCount = useMemo(
     () => scannedListProducts.filter((p) => getDifference(p.id) !== 0).length,
-    [scannedListProducts, liveStockMap, snapshotMap, counts]
+    [scannedListProducts, getDifference]
   );
   const pendingCatalogCount = useMemo(
     () => entries.filter((e) => e.scanCount === 0).length,
@@ -633,7 +662,7 @@ export default function AuditModuleTab({
       if (countFilter === 'negative') return diff < 0;
       return diff === 0;
     });
-  }, [scannedListProducts, countFilter, liveStockMap, snapshotMap, counts]);
+  }, [scannedListProducts, countFilter, getDifference]);
 
   const dashboard = useMemo(() => {
     let lossTotal = 0;
@@ -708,7 +737,7 @@ export default function AuditModuleTab({
       departmentRows: buildMap(getDepartmentLabel),
       categoryRows: buildMap(getCategoryLabel),
     };
-  }, [entries, liveStockMap]);
+  }, [entries, getTheoretical]);
 
   const activeProgressRows =
     groupBy === 'CATEGORY' ? dashboard.categoryRows : dashboard.departmentRows;
@@ -813,6 +842,11 @@ export default function AuditModuleTab({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/90 px-3 py-2">
           <div className="text-xs sm:text-sm font-bold text-blue-900">
             Modo Escaneo · {activeBranchName}
+            {auditSessionId && (
+              <span className="ml-2 font-mono text-[11px] font-normal text-blue-700">
+                #{auditSessionId.slice(0, 8)}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1.5">
             <Button
@@ -1176,6 +1210,12 @@ export default function AuditModuleTab({
             </Button>
             <Button
               variant="secondary"
+              onClick={() => void releaseAuditSession()}
+            >
+              Liberar sesión
+            </Button>
+            <Button
+              variant="secondary"
               onClick={() => void startLiveStockAudit(activeBranchId || branchId || '')}
             >
               <RotateCcw size={14} /> Reiniciar sesión
@@ -1340,3 +1380,11 @@ export default function AuditModuleTab({
     </div>
   );
 }
+```[cite: 5, 8]
+
+### Cambios aplicados
+* Se reemplazó `fetchLiveBranchStock` por `startLiveAuditSession` y `closeLiveAuditSessions` para conservar el `sessionId` abierto de `authorize-inventory` y permitir liberar sesiones colgadas con el botón **Liberar sesión**[cite: 5, 8].
+* Se centralizó `getTheoretical` usando primero `liveStockMap[id]` (del conteo en vivo) y luego `snapshotMap[id]?.expectedQty`, tanto al escanear como al cerrar y calcular el tablero[cite: 5, 8].
+* Se muestra el prefijo de la sesión activa (`#...`) en la barra superior de **Modo Escaneo** para confirmar que sí está ligada a la sucursal[cite: 5, 8].
+
+¿Al probar en **drisred.com** con **Nuevo conteo de existencias en vivo** ya te toma la `Teórica` correcta o te aparece algún mensaje en el banner rojo?
