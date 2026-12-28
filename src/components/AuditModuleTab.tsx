@@ -10,15 +10,15 @@ import {
   ScanLine,
   AlertTriangle,
   CheckCircle2,
-  Layers,
   Save,
   RotateCcw,
-  FolderPlus,
   CheckSquare,
   Printer,
   History,
   ListFilter,
   X,
+  PlusCircle,
+  Camera,
 } from 'lucide-react';
 
 export interface AuditScanPayload {
@@ -44,6 +44,7 @@ interface AuditEntry {
 interface AuditBatchRecord {
   id: string;
   zoneLabel: string;
+  furnitureCode?: string;
   closedAt: string;
   itemsCount: number;
   totalDelta: number;
@@ -110,8 +111,14 @@ export default function AuditModuleTab({
 }) {
   const storageKey = `drisred_audit_v2_${branchCode}`;
   const batchesKey = `drisred_audit_batches_${branchCode}`;
+  const furnitureMapKey = `drisred_audit_furniture_map_${branchCode}`;
 
-  const [zoneLabel, setZoneLabel] = useState('Lote / Mueble 1');
+  const [countName, setCountName] = useState('');
+  const [activeFurnitureCode, setActiveFurnitureCode] = useState<string | undefined>(undefined);
+  const [countWindowOpen, setCountWindowOpen] = useState(false);
+  const [setupModalOpen, setSetupModalOpen] = useState(false);
+  const [scanTarget, setScanTarget] = useState<'PRODUCT' | 'FURNITURE'>('PRODUCT');
+
   const [scanInput, setScanInput] = useState('');
   const [qtyStep, setQtyStep] = useState<number>(1);
   const [viewFilter, setViewFilter] = useState<ViewFilter>('ALL');
@@ -123,13 +130,14 @@ export default function AuditModuleTab({
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
-  const [closingBatch, setClosingBatch] = useState(false);
+  const [closingCount, setClosingCount] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [snapshotMap, setSnapshotMap] = useState<Record<string, AuditEntry>>({});
   const [batches, setBatches] = useState<AuditBatchRecord[]>([]);
+  const [furnitureMap, setFurnitureMap] = useState<Record<string, string>>({});
   const [auditClosedAt, setAuditClosedAt] = useState<string | null>(null);
 
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const manualInputRef = useRef<HTMLInputElement | null>(null);
   const tableCardRef = useRef<HTMLDivElement | null>(null);
 
   const initSnapshot = useCallback(() => {
@@ -163,8 +171,12 @@ export default function AuditModuleTab({
     try {
       const saved = localStorage.getItem(storageKey);
       const savedBatches = localStorage.getItem(batchesKey);
+      const savedFurniture = localStorage.getItem(furnitureMapKey);
       if (savedBatches) {
         setBatches(JSON.parse(savedBatches) as AuditBatchRecord[]);
+      }
+      if (savedFurniture) {
+        setFurnitureMap(JSON.parse(savedFurniture) as Record<string, string>);
       }
       if (saved) {
         const parsed = JSON.parse(saved) as Record<string, AuditEntry>;
@@ -177,7 +189,7 @@ export default function AuditModuleTab({
       // fallback to fresh snapshot
     }
     initSnapshot();
-  }, [products, storageKey, batchesKey, initSnapshot]);
+  }, [products, storageKey, batchesKey, furnitureMapKey, initSnapshot]);
 
   useEffect(() => {
     if (Object.keys(snapshotMap).length === 0) return;
@@ -195,6 +207,14 @@ export default function AuditModuleTab({
       // ignore
     }
   }, [batches, batchesKey]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(furnitureMapKey, JSON.stringify(furnitureMap));
+    } catch {
+      // ignore
+    }
+  }, [furnitureMap, furnitureMapKey]);
 
   const findProductByCode = useCallback(
     (code: string): Product | undefined => {
@@ -215,8 +235,9 @@ export default function AuditModuleTab({
     [products]
   );
 
-  const applyScan = useCallback(
-    async (rawCode: string, source: 'MANUAL' | 'CAMERA' | 'DTVQR') => {
+  // Misma mecánica de escaneo manual: suma directo al conteo activo del mueble/conteo
+  const applyManualScan = useCallback(
+    (rawCode: string, source: 'MANUAL' | 'CAMERA' | 'DTVQR') => {
       const match = findProductByCode(rawCode);
       if (!match) {
         setStatusMessage(`No se encontró producto para "${rawCode.trim()}".`);
@@ -234,11 +255,9 @@ export default function AuditModuleTab({
 
       const delta = Number.isFinite(qtyStep) && qtyStep > 0 ? qtyStep : 1;
       const nextCounted = current.countedQty + delta;
-      const activeZone = zoneLabel.trim() || 'General';
+      const activeName = countName.trim() || 'Conteo general';
 
       setSavingId(match.id);
-      setStatusMessage(null);
-
       try {
         setSnapshotMap((prev) => ({
           ...prev,
@@ -246,40 +265,70 @@ export default function AuditModuleTab({
             ...current,
             countedQty: nextCounted,
             scanCount: current.scanCount + 1,
-            lastZone: activeZone,
+            lastZone: activeName,
             batchClosed: false,
           },
         }));
         setStatusMessage(
-          `Agregado al lote "${activeZone}": ${match.name} (+${delta}). Cierra el lote para ajustar existencia.`
+          `Contado (${source}): ${match.name} · Total: ${nextCounted} en "${activeName}".`
         );
       } finally {
         setSavingId(null);
         setScanInput('');
-        inputRef.current?.focus();
+        manualInputRef.current?.focus();
       }
     },
-    [findProductByCode, qtyStep, snapshotMap, zoneLabel]
+    [countName, findProductByCode, qtyStep, snapshotMap]
   );
 
-  const closeCurrentBatch = useCallback(async () => {
-    const activeZone = zoneLabel.trim() || 'General';
-    const pendingInBatch = Object.values(snapshotMap).filter(
-      (e) => e.scanCount > 0 && !e.batchClosed && e.lastZone === activeZone
+  const handleFurnitureCodeDetected = useCallback(
+    (code: string) => {
+      const clean = code.trim();
+      if (!clean) return;
+      const mappedName = furnitureMap[clean] ?? clean;
+      setActiveFurnitureCode(clean);
+      setCountName(mappedName);
+      setStatusMessage(
+        furnitureMap[clean]
+          ? `Código de mueble reconocido: ${clean} → "${mappedName}".`
+          : `Código de mueble capturado: ${clean}. Puedes confirmar o editar su nombre.`
+      );
+    },
+    [furnitureMap]
+  );
+
+  const startNewCountWindow = useCallback(() => {
+    const finalName = countName.trim() || `Mueble ${batches.length + 1}`;
+    setCountName(finalName);
+    if (activeFurnitureCode) {
+      setFurnitureMap((prev) => ({ ...prev, [activeFurnitureCode]: finalName }));
+    }
+    setSetupModalOpen(false);
+    setCountWindowOpen(true);
+    setScanInput('');
+    setStatusMessage(`Conteo "${finalName}" abierto en ventana independiente.`);
+    window.setTimeout(() => manualInputRef.current?.focus(), 80);
+  }, [activeFurnitureCode, batches.length, countName]);
+
+  const closeAndAdjustCount = useCallback(async () => {
+    const activeName = countName.trim() || 'Conteo general';
+    const openItems = Object.values(snapshotMap).filter(
+      (e) => e.scanCount > 0 && !e.batchClosed && (e.lastZone ?? activeName) === activeName
     );
 
-    if (pendingInBatch.length === 0) {
-      setStatusMessage(`No hay escaneos abiertos en "${activeZone}" para cerrar.`);
+    if (openItems.length === 0) {
+      setCountWindowOpen(false);
+      setStatusMessage(`No había productos abiertos por ajustar en "${activeName}".`);
       return;
     }
 
-    setClosingBatch(true);
+    setClosingCount(true);
     let lossAmount = 0;
     let surplusAmount = 0;
     let totalDelta = 0;
 
     try {
-      for (const item of pendingInBatch) {
+      for (const item of openItems) {
         const delta = item.countedQty - item.adjustedQty;
         const cost = getCostPrice(item.product);
         const diffVsExpected = item.countedQty - item.expectedQty;
@@ -290,7 +339,7 @@ export default function AuditModuleTab({
         if (delta !== 0) {
           const res = await onCommitScanAndAdjust({
             branchCode,
-            zoneLabel: activeZone,
+            zoneLabel: activeName,
             product: item.product,
             qtyDelta: delta,
             newCountedQty: item.countedQty,
@@ -298,14 +347,14 @@ export default function AuditModuleTab({
             source: 'MANUAL',
           });
           if (res?.requiresAuth) {
-            onRequestAuthToken?.(`Ajuste en lote ${activeZone}: ${item.product.name}`);
+            onRequestAuthToken?.(`Ajuste en conteo ${activeName}: ${item.product.name}`);
           }
         }
       }
 
       setSnapshotMap((prev) => {
         const next = { ...prev };
-        for (const item of pendingInBatch) {
+        for (const item of openItems) {
           const cur = next[item.id];
           if (cur) {
             next[item.id] = {
@@ -320,40 +369,48 @@ export default function AuditModuleTab({
 
       const record: AuditBatchRecord = {
         id: `${Date.now()}`,
-        zoneLabel: activeZone,
+        zoneLabel: activeName,
+        furnitureCode: activeFurnitureCode,
         closedAt: new Date().toLocaleString('es-MX'),
-        itemsCount: pendingInBatch.length,
+        itemsCount: openItems.length,
         totalDelta,
         lossAmount,
         surplusAmount,
       };
       setBatches((prev) => [record, ...prev]);
+      setCountWindowOpen(false);
+      setCountName('');
+      setActiveFurnitureCode(undefined);
       setStatusMessage(
-        `Lote "${activeZone}" cerrado y ajustado (${pendingInBatch.length} productos). Ya puedes iniciar otro lote.`
+        `Conteo "${activeName}" cerrado y ajustado (${openItems.length} productos).`
       );
     } finally {
-      setClosingBatch(false);
+      setClosingCount(false);
     }
-  }, [branchCode, onCommitScanAndAdjust, onRequestAuthToken, snapshotMap, zoneLabel]);
-
-  const startNextBatch = useCallback(() => {
-    const nextNum = batches.length + 2;
-    setZoneLabel(`Lote / Mueble ${nextNum}`);
-    setScanInput('');
-    inputRef.current?.focus();
-    setStatusMessage(`Listo para escanear Lote / Mueble ${nextNum}.`);
-  }, [batches.length]);
+  }, [
+    activeFurnitureCode,
+    branchCode,
+    countName,
+    onCommitScanAndAdjust,
+    onRequestAuthToken,
+    snapshotMap,
+  ]);
 
   const closeFullAudit = useCallback(async () => {
     const hasOpen = Object.values(snapshotMap).some((e) => e.scanCount > 0 && !e.batchClosed);
     if (hasOpen) {
-      await closeCurrentBatch();
+      await closeAndAdjustCount();
     }
     setAuditClosedAt(new Date().toLocaleString('es-MX'));
     setStatusMessage('Auditoría cerrada. El resumen general y el reporte PDF están listos.');
-  }, [closeCurrentBatch, snapshotMap]);
+  }, [closeAndAdjustCount, snapshotMap]);
 
   const entries = useMemo(() => Object.values(snapshotMap), [snapshotMap]);
+
+  const activeCountEntries = useMemo(() => {
+    const activeName = countName.trim() || 'Conteo general';
+    return entries.filter((e) => e.scanCount > 0 && (e.lastZone ?? activeName) === activeName);
+  }, [countName, entries]);
 
   const dashboard = useMemo(() => {
     let pendingCount = 0;
@@ -434,9 +491,6 @@ export default function AuditModuleTab({
       }
     }
 
-    const departmentRows = buildMap(getDepartmentLabel);
-    const categoryRows = buildMap(getCategoryLabel);
-
     return {
       total: entries.length,
       pendingCount,
@@ -448,8 +502,8 @@ export default function AuditModuleTab({
       surplusTotal,
       stockCostTotal,
       stockSaleTotal,
-      departmentRows,
-      categoryRows,
+      departmentRows: buildMap(getDepartmentLabel),
+      categoryRows: buildMap(getCategoryLabel),
     };
   }, [entries]);
 
@@ -461,7 +515,9 @@ export default function AuditModuleTab({
     setActiveGroupFilter({ type, label });
     setViewFilter('PENDING_SCAN');
     setShowGroupModal(false);
-    setStatusMessage(`Mostrando pendientes de ${type === 'CATEGORY' ? 'categoría' : 'departamento'}: "${label}".`);
+    setStatusMessage(
+      `Mostrando pendientes de ${type === 'CATEGORY' ? 'categoría' : 'departamento'}: "${label}".`
+    );
     window.setTimeout(() => {
       tableCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 80);
@@ -547,7 +603,7 @@ export default function AuditModuleTab({
         th { background: #f8fafc; }
       </style></head><body>
       <h1>Reporte General de Auditoría · ${branchCode}</h1>
-      <div class="meta">Generado: ${new Date().toLocaleString('es-MX')} · Lotes cerrados: ${batches.length}${auditClosedAt ? ` · Cerrada: ${auditClosedAt}` : ''}</div>
+      <div class="meta">Generado: ${new Date().toLocaleString('es-MX')} · Conteos cerrados: ${batches.length}${auditClosedAt ? ` · Cerrada: ${auditClosedAt}` : ''}</div>
       <div class="grid">
         <div class="box"><div class="k">Pérdida (faltante)</div><div class="v">${formatCurrency(dashboard.lossTotal)}</div></div>
         <div class="box"><div class="k">Sobrante (de más)</div><div class="v">${formatCurrency(dashboard.surplusTotal)}</div></div>
@@ -557,7 +613,7 @@ export default function AuditModuleTab({
       <h3>Avance y totales por ${groupBy === 'CATEGORY' ? 'Categoría' : 'Departamento'}</h3>
       <table><thead><tr><th>Grupo</th><th style="text-align:right">Avance</th><th style="text-align:right">Faltan</th><th style="text-align:right">Pérdida</th><th style="text-align:right">Sobrante</th><th style="text-align:right">Costo</th><th style="text-align:right">Venta</th></tr></thead><tbody>${groupRows}</tbody></table>
       <h3>Detalle de conteos</h3>
-      <table><thead><tr><th>Producto</th><th>Depto.</th><th>Lote</th><th style="text-align:right">Esperado</th><th style="text-align:right">Contado</th><th style="text-align:right">Dif.</th><th style="text-align:right">Monto</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+      <table><thead><tr><th>Producto</th><th>Depto.</th><th>Conteo</th><th style="text-align:right">Esperado</th><th style="text-align:right">Contado</th><th style="text-align:right">Dif.</th><th style="text-align:right">Monto</th></tr></thead><tbody>${rowsHtml}</tbody></table>
       <script>setTimeout(() => window.print(), 250);</script>
     </body></html>`;
 
@@ -578,19 +634,14 @@ export default function AuditModuleTab({
             {auditClosedAt && <Badge variant="success">Cerrada {auditClosedAt}</Badge>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-1.5 text-xs text-slate-600">
-              <Layers size={14} /> Lote/Mueble:
-              <input
-                value={zoneLabel}
-                onChange={(e) => setZoneLabel(e.target.value)}
-                className="rounded border border-slate-300 px-2 py-1 text-xs"
-              />
-            </label>
-            <Button variant="secondary" onClick={startNextBatch}>
-              <FolderPlus size={14} /> Escanear otro lote
-            </Button>
-            <Button onClick={() => void closeCurrentBatch()} disabled={closingBatch}>
-              <CheckSquare size={14} /> {closingBatch ? 'Ajustando lote...' : 'Cerrar y ajustar lote'}
+            <Button
+              onClick={() => {
+                setCountName('');
+                setActiveFurnitureCode(undefined);
+                setSetupModalOpen(true);
+              }}
+            >
+              <PlusCircle size={15} /> Iniciar nuevo conteo
             </Button>
             <Button variant="secondary" onClick={() => setShowGroupModal((prev) => !prev)}>
               <ListFilter size={14} /> Pendientes por depto/cat
@@ -607,42 +658,13 @@ export default function AuditModuleTab({
           </div>
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (scanInput.trim()) void applyScan(scanInput, 'MANUAL');
-          }}
-          className="flex flex-col gap-2 sm:flex-row"
-        >
-          <SearchInput
-            ref={inputRef}
-            value={scanInput}
-            onChange={setScanInput}
-            placeholder="Buscar como en ventas (nombre, SKU, código) o escanear pistola y Enter..."
-            className="flex-1"
-          />
-          <input
-            type="number"
-            min={0.001}
-            step="any"
-            value={qtyStep}
-            onChange={(e) => setQtyStep(Number(e.target.value) || 1)}
-            className="w-24 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            title="Cantidad por escaneo"
-          />
-          <Button type="submit" disabled={savingId !== null}>
-            <Save size={16} /> Agregar al lote
-          </Button>
-          <Button type="button" variant="secondary" onClick={() => setScannerOpen(true)}>
-            <ScanLine size={16} /> Cámara
-          </Button>
-        </form>
-
         {activeGroupFilter && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
             <span>
-              Filtro activo: <strong>{activeGroupFilter.type === 'CATEGORY' ? 'Categoría' : 'Departamento'}</strong> ·{' '}
-              <strong>{activeGroupFilter.label}</strong> ({viewFilter === 'PENDING_SCAN' ? 'Solo pendientes' : viewFilter})
+              Filtro activo:{' '}
+              <strong>{activeGroupFilter.type === 'CATEGORY' ? 'Categoría' : 'Departamento'}</strong> ·{' '}
+              <strong>{activeGroupFilter.label}</strong> (
+              {viewFilter === 'PENDING_SCAN' ? 'Solo pendientes' : viewFilter})
             </span>
             <button
               type="button"
@@ -780,9 +802,7 @@ export default function AuditModuleTab({
                   <div className="flex items-center gap-2">
                     <span
                       className={`rounded-full px-2 py-0.5 font-bold ${
-                        g.done
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-rose-600 text-white'
+                        g.done ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
                       }`}
                     >
                       {g.pct}%
@@ -824,17 +844,25 @@ export default function AuditModuleTab({
         <Card className="p-4">
           <div className="mb-2 flex items-center gap-2 text-sm font-bold text-slate-800">
             <History size={16} className="text-blue-600" />
-            Historial de lotes cerrados ({batches.length})
+            Historial de conteos cerrados ({batches.length})
           </div>
           {batches.length === 0 ? (
-            <p className="text-xs text-slate-500">Aún no has cerrado ningún lote en esta auditoría.</p>
+            <p className="text-xs text-slate-500">Aún no has cerrado ningún conteo en esta auditoría.</p>
           ) : (
             <div className="max-h-72 space-y-2 overflow-y-auto">
               {batches.map((b) => (
-                <div key={b.id} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs">
+                <div
+                  key={b.id}
+                  className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                >
                   <div>
-                    <div className="font-bold text-slate-800">{b.zoneLabel}</div>
-                    <div className="text-slate-500">{b.closedAt} · {b.itemsCount} productos</div>
+                    <div className="font-bold text-slate-800">
+                      {b.zoneLabel}
+                      {b.furnitureCode ? ` · #${b.furnitureCode}` : ''}
+                    </div>
+                    <div className="text-slate-500">
+                      {b.closedAt} · {b.itemsCount} productos
+                    </div>
                   </div>
                   <div className="text-right">
                     <div className="text-rose-700">Pérdida: {formatCurrency(b.lossAmount)}</div>
@@ -852,7 +880,7 @@ export default function AuditModuleTab({
           {filteredEntries.length === 0 ? (
             <EmptyState
               title="Sin productos en este filtro"
-              description="Cambia el filtro o busca/escanea un producto."
+              description="Cambia el filtro o inicia un nuevo conteo."
               icon={<CheckCircle2 size={44} />}
             />
           ) : (
@@ -865,7 +893,7 @@ export default function AuditModuleTab({
                     <th className="px-4 py-3">Esperado</th>
                     <th className="px-4 py-3">Contado</th>
                     <th className="px-4 py-3">Diferencia</th>
-                    <th className="px-4 py-3">Lote</th>
+                    <th className="px-4 py-3">Conteo</th>
                     <th className="px-4 py-3">Estado</th>
                   </tr>
                 </thead>
@@ -877,7 +905,9 @@ export default function AuditModuleTab({
                       <tr key={e.product.id} className="hover:bg-slate-50/60">
                         <td className="px-4 py-3">
                           <div className="font-medium text-slate-800">{e.product.name}</div>
-                          <div className="text-xs text-slate-400">{e.product.barcode ?? e.product.sku ?? 'Sin código'}</div>
+                          <div className="text-xs text-slate-400">
+                            {e.product.barcode ?? e.product.sku ?? 'Sin código'}
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-xs text-slate-600">
                           {getDepartmentLabel(e.product)} · {getCategoryLabel(e.product)}
@@ -913,14 +943,195 @@ export default function AuditModuleTab({
         </Card>
       </div>
 
+      {/* Modal 1: Nombrar conteo o escanear código del mueble */}
+      {setupModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="text-base font-bold text-slate-900">Iniciar nuevo conteo</div>
+              <button
+                type="button"
+                onClick={() => setSetupModalOpen(false)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                Nombre del mueble o conteo (ej. Mueble 1)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  value={countName}
+                  onChange={(e) => setCountName(e.target.value)}
+                  placeholder="Escribe el nombre o escanea el código del mueble..."
+                  className="flex-1 rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
+                  autoFocus
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => {
+                    setScanTarget('FURNITURE');
+                    setScannerOpen(true);
+                  }}
+                  title="Escanear código de mueble"
+                >
+                  <Camera size={18} />
+                </Button>
+              </div>
+              {activeFurnitureCode && (
+                <div className="text-xs text-emerald-700">
+                  Código vinculado: <strong>{activeFurnitureCode}</strong> (se guardará para futuros conteos).
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="secondary" onClick={() => setSetupModalOpen(false)}>
+                Cancelar
+              </Button>
+              <Button type="button" onClick={startNewCountWindow}>
+                Abrir ventana de conteo
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Ventana independiente de conteo (misma lógica de escaneo manual, optimizada para celular) */}
+      {countWindowOpen && (
+        <div className="fixed inset-0 z-50 flex flex-col bg-slate-950/75 sm:p-4">
+          <div className="flex h-full w-full flex-col bg-white sm:mx-auto sm:max-w-3xl sm:rounded-2xl sm:shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between gap-2 border-b bg-slate-900 px-4 py-3 text-white">
+              <div>
+                <div className="text-sm font-bold">
+                  Conteo activo: {countName || 'Mueble 1'}
+                </div>
+                <div className="text-[11px] text-slate-300">
+                  Escaneo manual · {activeCountEntries.length} productos en este conteo
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  onClick={() => void closeAndAdjustCount()}
+                  disabled={closingCount}
+                >
+                  <CheckSquare size={15} />
+                  {closingCount ? 'Ajustando...' : 'Cerrar y ajustar'}
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setCountWindowOpen(false)}
+                  className="rounded-lg bg-slate-800 p-2 text-slate-200 hover:bg-slate-700"
+                  title="Minimizar ventana"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div className="border-b bg-slate-50 p-3 space-y-2">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (scanInput.trim()) applyManualScan(scanInput, 'MANUAL');
+                }}
+                className="flex flex-col gap-2 sm:flex-row"
+              >
+                <SearchInput
+                  ref={manualInputRef}
+                  value={scanInput}
+                  onChange={setScanInput}
+                  placeholder="Escaneo manual: código de barras, SKU o nombre..."
+                  className="flex-1"
+                />
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    min={0.001}
+                    step="any"
+                    value={qtyStep}
+                    onChange={(e) => setQtyStep(Number(e.target.value) || 1)}
+                    className="w-24 rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                    title="Cantidad a sumar"
+                  />
+                  <Button type="submit" disabled={savingId !== null}>
+                    <Save size={16} /> Sumar
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => {
+                      setScanTarget('PRODUCT');
+                      setScannerOpen(true);
+                    }}
+                  >
+                    <ScanLine size={16} /> Cámara
+                  </Button>
+                </div>
+              </form>
+              {statusMessage && (
+                <div className="rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800">
+                  {statusMessage}
+                </div>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+              {activeCountEntries.length === 0 ? (
+                <div className="p-8 text-center text-sm text-slate-500">
+                  Empieza a escanear o escribir en el campo de escaneo manual.
+                </div>
+              ) : (
+                activeCountEntries.map((item) => (
+                  <div
+                    key={item.product.id}
+                    className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold text-slate-900">
+                        {item.product.name}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        Esperado: {item.expectedQty} · Escaneos: {item.scanCount}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-base font-bold text-emerald-700">
+                        {item.countedQty}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {item.batchClosed ? 'Ajustado' : 'Pendiente de cerrar'}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <BarcodeScanner
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
         onDetect={(code) => {
           setScannerOpen(false);
-          void applyScan(code, 'CAMERA');
+          if (scanTarget === 'FURNITURE') {
+            handleFurnitureCodeDetected(code);
+          } else {
+            applyManualScan(code, 'CAMERA');
+          }
         }}
-        title="Escanear para Auditoría"
+        title={
+          scanTarget === 'FURNITURE'
+            ? 'Escanear código de mueble'
+            : 'Escanear producto (conteo manual)'
+        }
       />
     </div>
   );
