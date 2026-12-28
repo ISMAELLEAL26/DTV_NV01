@@ -1380,11 +1380,3 @@ export default function AuditModuleTab({
     </div>
   );
 }
-```[cite: 5, 8]
-
-### Cambios aplicados
-* Se reemplazó `fetchLiveBranchStock` por `startLiveAuditSession` y `closeLiveAuditSessions` para conservar el `sessionId` abierto de `authorize-inventory` y permitir liberar sesiones colgadas con el botón **Liberar sesión**[cite: 5, 8].
-* Se centralizó `getTheoretical` usando primero `liveStockMap[id]` (del conteo en vivo) y luego `snapshotMap[id]?.expectedQty`, tanto al escanear como al cerrar y calcular el tablero[cite: 5, 8].
-* Se muestra el prefijo de la sesión activa (`#...`) en la barra superior de **Modo Escaneo** para confirmar que sí está ligada a la sucursal[cite: 5, 8].
-
-¿Al probar en **drisred.com** con **Nuevo conteo de existencias en vivo** ya te toma la `Teórica` correcta o te aparece algún mensaje en el banner rojo?
