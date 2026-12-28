@@ -5,6 +5,12 @@ import Button from '@/components/Button';
 import BarcodeScanner from '@/components/BarcodeScanner';
 import { formatCurrency } from '@/lib/format';
 import {
+  fetchAuditBranches,
+  fetchLiveBranchStock,
+  getExpectedStock,
+  type AuditBranchOption,
+} from '@/lib/liveAuditStock';
+import {
   ClipboardCheck,
   ScanLine,
   AlertTriangle,
@@ -21,10 +27,12 @@ import {
   ArrowDown,
   XCircle,
   Package,
+  RefreshCw,
 } from 'lucide-react';
 
 export interface AuditScanPayload {
   branchCode: string;
+  branchId?: string;
   zoneLabel: string;
   product: Product;
   qtyDelta: number;
@@ -44,6 +52,8 @@ interface AuditEntry {
 
 interface AuditBatchRecord {
   id: string;
+  branchId: string;
+  branchName: string;
   closedAt: string;
   itemsCount: number;
   totalDelta: number;
@@ -136,16 +146,26 @@ function ProductThumb({ product, size = 'md' }: { product: Product; size?: 'sm' 
 export default function AuditModuleTab({
   products,
   branchCode,
+  branchId,
   onCommitScanAndAdjust,
   onRequestAuthToken,
 }: {
   products: Product[];
   branchCode: string;
+  branchId?: string;
   onCommitScanAndAdjust: (payload: AuditScanPayload) => Promise<{ requiresAuth?: boolean } | void>;
   onRequestAuthToken?: (reason: string) => void;
 }) {
-  const storageKey = `drisred_audit_v3_${branchCode}`;
-  const batchesKey = `drisred_audit_batches_v3_${branchCode}`;
+  const [branches, setBranches] = useState<AuditBranchOption[]>([]);
+  const [activeBranchId, setActiveBranchId] = useState<string>(branchId ?? '');
+  const [pickerBranchId, setPickerBranchId] = useState<string>(branchId ?? '');
+  const [liveStockModalOpen, setLiveStockModalOpen] = useState(false);
+  const [loadingLiveStock, setLoadingLiveStock] = useState(false);
+  const [liveStockMap, setLiveStockMap] = useState<Record<string, number>>({});
+
+  const effectiveBranchKey = activeBranchId || branchCode;
+  const storageKey = `drisred_audit_live_v1_${effectiveBranchKey}`;
+  const batchesKey = `drisred_audit_batches_live_v1_${effectiveBranchKey}`;
 
   const [scanSessionActive, setScanSessionActive] = useState(false);
   const [scanInputMethod, setScanInputMethod] = useState<ScanInputMethod | null>(null);
@@ -178,39 +198,97 @@ export default function AuditModuleTab({
     setToast(msg);
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 3500);
+    }, 3800);
   }, []);
 
-  const initSnapshot = useCallback(() => {
-    const next: Record<string, AuditEntry> = {};
-    for (const p of products) {
-      const expected = Number((p as { stock?: number }).stock ?? 0);
-      next[p.id] = {
-        product: p,
-        expectedQty: Number.isFinite(expected) ? expected : 0,
-        countedQty: 0,
-        adjustedQty: 0,
-        scanCount: 0,
-        batchClosed: false,
-      };
-    }
-    setSnapshotMap(next);
-    setCounts({});
-    setScanOrder([]);
-    setBatches([]);
-    setAuditClosedAt(null);
-    setActiveGroupFilter(null);
-    setScannedProduct(null);
-    setScanInput('');
-    setError(null);
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(next));
-      localStorage.removeItem(batchesKey);
-    } catch {
-      // ignore
-    }
-    showToast(`Auditoría reiniciada (${products.length} productos).`);
-  }, [products, storageKey, batchesKey, showToast]);
+  const activeBranchName = useMemo(() => {
+    const found = branches.find((b) => b.id === activeBranchId);
+    return found?.name ?? branchCode;
+  }, [branches, activeBranchId, branchCode]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAuditBranches()
+      .then((list) => {
+        if (cancelled) return;
+        setBranches(list);
+        const initialId =
+          branchId ||
+          list.find((b) => b.code?.toLowerCase() === branchCode.toLowerCase())?.id ||
+          list[0]?.id ||
+          '';
+        setActiveBranchId((prev) => prev || initialId);
+        setPickerBranchId((prev) => prev || initialId);
+      })
+      .catch(() => {
+        // Fallback silencioso a branchCode
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [branchId, branchCode]);
+
+  const startLiveStockAudit = useCallback(
+    async (targetBranchId: string) => {
+      setLoadingLiveStock(true);
+      setError(null);
+      try {
+        let liveMap: Record<string, number> = {};
+        let usedFallback = false;
+
+        if (targetBranchId) {
+          try {
+            liveMap = await fetchLiveBranchStock(targetBranchId);
+          } catch {
+            usedFallback = true;
+          }
+        } else {
+          usedFallback = true;
+        }
+
+        const targetBranch = branches.find((b) => b.id === targetBranchId);
+        const nextStorageKey = `drisred_audit_live_v1_${targetBranchId || branchCode}`;
+
+        const next: Record<string, AuditEntry> = {};
+        for (const p of products) {
+          next[p.id] = {
+            product: p,
+            expectedQty: getExpectedStock(p, liveMap),
+            countedQty: 0,
+            adjustedQty: 0,
+            scanCount: 0,
+            batchClosed: false,
+          };
+        }
+
+        setActiveBranchId(targetBranchId);
+        setLiveStockMap(liveMap);
+        setSnapshotMap(next);
+        setCounts({});
+        setScanOrder([]);
+        setAuditClosedAt(null);
+        setActiveGroupFilter(null);
+        setScannedProduct(null);
+        setScanInput('');
+        setLiveStockModalOpen(false);
+
+        try {
+          localStorage.setItem(nextStorageKey, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+
+        showToast(
+          usedFallback
+            ? `Conteo iniciado en ${targetBranch?.name ?? branchCode} con existencias del catálogo.`
+            : `Nuevo conteo en vivo: ${targetBranch?.name ?? targetBranchId} (${products.length} productos).`
+        );
+      } finally {
+        setLoadingLiveStock(false);
+      }
+    },
+    [branchCode, branches, products, showToast]
+  );
 
   useEffect(() => {
     if (products.length === 0) return;
@@ -238,8 +316,20 @@ export default function AuditModuleTab({
     } catch {
       // fallback
     }
-    initSnapshot();
-  }, [products, storageKey, batchesKey, initSnapshot]);
+
+    const next: Record<string, AuditEntry> = {};
+    for (const p of products) {
+      next[p.id] = {
+        product: p,
+        expectedQty: getExpectedStock(p, liveStockMap),
+        countedQty: 0,
+        adjustedQty: 0,
+        scanCount: 0,
+        batchClosed: false,
+      };
+    }
+    setSnapshotMap(next);
+  }, [products, storageKey, batchesKey, liveStockMap]);
 
   useEffect(() => {
     if (Object.keys(snapshotMap).length === 0) return;
@@ -289,6 +379,31 @@ export default function AuditModuleTab({
           (product.sku ?? '').toLowerCase() === code
       );
       if (found) {
+        const realExpected = getExpectedStock(found, liveStockMap);
+        setSnapshotMap((prev) => {
+          const existing = prev[found.id];
+          if (!existing) {
+            return {
+              ...prev,
+              [found.id]: {
+                product: found,
+                expectedQty: realExpected,
+                countedQty: 0,
+                adjustedQty: 0,
+                scanCount: 0,
+                batchClosed: false,
+              },
+            };
+          }
+          if (existing.scanCount === 0 && existing.expectedQty !== realExpected) {
+            return {
+              ...prev,
+              [found.id]: { ...existing, product: found, expectedQty: realExpected },
+            };
+          }
+          return prev;
+        });
+
         setScannedProduct(found);
         setScanOrder((prev) => [found.id, ...prev.filter((id) => id !== found.id)]);
         setCounts((prev) => {
@@ -314,7 +429,7 @@ export default function AuditModuleTab({
         }
       }
     },
-    [products, scanInput, scanInputMethod, showToast, snapshotMap]
+    [liveStockMap, products, scanInput, scanInputMethod, showToast, snapshotMap]
   );
 
   const handleSingleNext = useCallback(async () => {
@@ -335,11 +450,13 @@ export default function AuditModuleTab({
     setSaving(true);
     setError(null);
     const prod = scannedProduct;
+    const realExpected = getExpectedStock(prod, liveStockMap);
+
     try {
       setSnapshotMap((prev) => {
         const cur = prev[prod.id] ?? {
           product: prod,
-          expectedQty: Number((prod as { stock?: number }).stock ?? 0),
+          expectedQty: realExpected,
           countedQty: 0,
           adjustedQty: 0,
           scanCount: 0,
@@ -349,6 +466,8 @@ export default function AuditModuleTab({
           ...prev,
           [prod.id]: {
             ...cur,
+            product: prod,
+            expectedQty: cur.scanCount === 0 ? realExpected : cur.expectedQty,
             countedQty: parsed,
             scanCount: cur.scanCount + 1,
             batchClosed: false,
@@ -367,7 +486,7 @@ export default function AuditModuleTab({
     } finally {
       setSaving(false);
     }
-  }, [counts, scanInputMethod, scannedProduct, saving, showToast]);
+  }, [counts, liveStockMap, scanInputMethod, scannedProduct, saving, showToast]);
 
   const commitScannedCountsAndClose = useCallback(async () => {
     const openEntries = Object.values(snapshotMap).filter(
@@ -397,7 +516,8 @@ export default function AuditModuleTab({
         if (delta !== 0) {
           const res = await onCommitScanAndAdjust({
             branchCode,
-            zoneLabel: 'Modo Escaneo',
+            branchId: activeBranchId || undefined,
+            zoneLabel: activeBranchName,
             product: item.product,
             qtyDelta: delta,
             newCountedQty: item.countedQty,
@@ -405,7 +525,7 @@ export default function AuditModuleTab({
             source: scanInputMethod === 'camera' ? 'CAMERA' : 'MANUAL',
           });
           if (res?.requiresAuth) {
-            onRequestAuthToken?.(`Ajuste en auditoría: ${item.product.name}`);
+            onRequestAuthToken?.(`Ajuste en auditoría (${activeBranchName}): ${item.product.name}`);
           }
         }
       }
@@ -422,6 +542,8 @@ export default function AuditModuleTab({
       setBatches((prev) => [
         {
           id: `${Date.now()}`,
+          branchId: activeBranchId || branchCode,
+          branchName: activeBranchName,
           closedAt: new Date().toLocaleString('es-MX'),
           itemsCount: openEntries.length,
           totalDelta,
@@ -431,13 +553,27 @@ export default function AuditModuleTab({
         ...prev,
       ]);
 
+      if (activeBranchId) {
+        const refreshed = await fetchLiveBranchStock(activeBranchId).catch(() => null);
+        if (refreshed) setLiveStockMap(refreshed);
+      }
+
       setScanSessionActive(false);
       setScannedProduct(null);
-      showToast(`Escaneo cerrado y ajustado (${openEntries.length} productos).`);
+      showToast(`Escaneo cerrado y ajustado en ${activeBranchName}.`);
     } finally {
       setClosingScan(false);
     }
-  }, [branchCode, onCommitScanAndAdjust, onRequestAuthToken, scanInputMethod, showToast, snapshotMap]);
+  }, [
+    activeBranchId,
+    activeBranchName,
+    branchCode,
+    onCommitScanAndAdjust,
+    onRequestAuthToken,
+    scanInputMethod,
+    showToast,
+    snapshotMap,
+  ]);
 
   const entries = useMemo(() => Object.values(snapshotMap), [snapshotMap]);
   const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
@@ -463,7 +599,11 @@ export default function AuditModuleTab({
     return out;
   }, [entries, productById, scanOrder, snapshotMap]);
 
-  const getTheoretical = (id: string) => snapshotMap[id]?.expectedQty ?? 0;
+  const getTheoretical = (id: string) => {
+    const live = liveStockMap[id];
+    if (typeof live === 'number' && Number.isFinite(live)) return live;
+    return snapshotMap[id]?.expectedQty ?? 0;
+  };
   const isCounted = (id: string) => (snapshotMap[id]?.scanCount ?? 0) > 0;
   const getPhysical = (id: string) =>
     counts[id] != null && counts[id].trim() !== ''
@@ -473,11 +613,11 @@ export default function AuditModuleTab({
 
   const matchedCount = useMemo(
     () => scannedListProducts.filter((p) => getDifference(p.id) === 0).length,
-    [scannedListProducts, snapshotMap, counts]
+    [scannedListProducts, liveStockMap, snapshotMap, counts]
   );
   const mismatchCount = useMemo(
     () => scannedListProducts.filter((p) => getDifference(p.id) !== 0).length,
-    [scannedListProducts, snapshotMap, counts]
+    [scannedListProducts, liveStockMap, snapshotMap, counts]
   );
   const pendingCatalogCount = useMemo(
     () => entries.filter((e) => e.scanCount === 0).length,
@@ -493,13 +633,9 @@ export default function AuditModuleTab({
       if (countFilter === 'negative') return diff < 0;
       return diff === 0;
     });
-  }, [scannedListProducts, countFilter, snapshotMap, counts]);
+  }, [scannedListProducts, countFilter, liveStockMap, snapshotMap, counts]);
 
   const dashboard = useMemo(() => {
-    let withStock = 0;
-    let zeroStock = 0;
-    let diffs = 0;
-    let matched = 0;
     let lossTotal = 0;
     let surplusTotal = 0;
     let stockCostTotal = 0;
@@ -511,7 +647,8 @@ export default function AuditModuleTab({
         const label = selector(e.product);
         const cost = getCostPrice(e.product);
         const sale = getSalePrice(e.product);
-        const qtyForValue = e.scanCount > 0 ? e.countedQty : e.expectedQty;
+        const expected = getTheoretical(e.product.id);
+        const qtyForValue = e.scanCount > 0 ? e.countedQty : expected;
 
         if (!map[label]) {
           map[label] = {
@@ -535,7 +672,7 @@ export default function AuditModuleTab({
         row.costValue += qtyForValue * cost;
         row.saleValue += qtyForValue * sale;
 
-        const diff = e.countedQty - e.expectedQty;
+        const diff = e.countedQty - expected;
         if (e.scanCount > 0 && diff !== 0) {
           if (diff < 0) row.loss += Math.abs(diff) * cost;
           else row.surplus += diff * cost;
@@ -552,29 +689,18 @@ export default function AuditModuleTab({
     for (const e of entries) {
       const cost = getCostPrice(e.product);
       const sale = getSalePrice(e.product);
-      const qtyForValue = e.scanCount > 0 ? e.countedQty : e.expectedQty;
+      const expected = getTheoretical(e.product.id);
+      const qtyForValue = e.scanCount > 0 ? e.countedQty : expected;
       stockCostTotal += qtyForValue * cost;
       stockSaleTotal += qtyForValue * sale;
-      if (e.expectedQty > 0) withStock++;
-      if (e.expectedQty === 0) zeroStock++;
-      const diff = e.countedQty - e.expectedQty;
-      if (e.scanCount > 0) {
-        if (diff === 0) matched++;
-        else {
-          diffs++;
-          if (diff < 0) lossTotal += Math.abs(diff) * cost;
-          else surplusTotal += diff * cost;
-        }
+      const diff = e.countedQty - expected;
+      if (e.scanCount > 0 && diff !== 0) {
+        if (diff < 0) lossTotal += Math.abs(diff) * cost;
+        else surplusTotal += diff * cost;
       }
     }
 
     return {
-      total: entries.length,
-      pendingCount: pendingCatalogCount,
-      withStock,
-      zeroStock,
-      diffs,
-      matched,
       lossTotal,
       surplusTotal,
       stockCostTotal,
@@ -582,7 +708,7 @@ export default function AuditModuleTab({
       departmentRows: buildMap(getDepartmentLabel),
       categoryRows: buildMap(getCategoryLabel),
     };
-  }, [entries, pendingCatalogCount]);
+  }, [entries, liveStockMap]);
 
   const activeProgressRows =
     groupBy === 'CATEGORY' ? dashboard.categoryRows : dashboard.departmentRows;
@@ -612,9 +738,9 @@ export default function AuditModuleTab({
         </tr>`
       )
       .join('');
-    const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Auditoría ${branchCode}</title>
+    const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Auditoría ${activeBranchName}</title>
       <style>body{font-family:Arial,sans-serif;margin:24px;color:#0f172a}table{width:100%;border-collapse:collapse;font-size:11px}th,td{border-bottom:1px solid #e2e8f0;padding:6px;text-align:left}</style></head><body>
-      <h2>Reporte de Auditoría · ${branchCode}</h2>
+      <h2>Reporte de Auditoría · ${activeBranchName}</h2>
       <p>Pérdida: ${formatCurrency(dashboard.lossTotal)} · Sobrante: ${formatCurrency(dashboard.surplusTotal)} · Costo: ${formatCurrency(dashboard.stockCostTotal)} · Venta: ${formatCurrency(dashboard.stockSaleTotal)}</p>
       <table><thead><tr><th>Grupo</th><th style="text-align:right">Avance</th><th style="text-align:right">Faltan</th><th style="text-align:right">Pérdida</th><th style="text-align:right">Sobrante</th><th style="text-align:right">Costo</th><th style="text-align:right">Venta</th></tr></thead><tbody>${groupRows}</tbody></table>
       <script>setTimeout(()=>window.print(),200);</script></body></html>`;
@@ -622,15 +748,71 @@ export default function AuditModuleTab({
     const url = URL.createObjectURL(blob);
     window.open(url, '_blank', 'noopener,noreferrer');
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-  }, [activeProgressRows, branchCode, dashboard]);
+  }, [activeBranchName, activeProgressRows, dashboard]);
 
-  // MODO ESCANEO IDÉNTICO AL DE INVENTARIO (al pulsar "Nuevo escaneo")
+  const liveStockModal = liveStockModalOpen && (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+      <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="text-base font-bold text-slate-900">
+            Nuevo conteo de existencias en vivo
+          </div>
+          <button
+            type="button"
+            onClick={() => setLiveStockModalOpen(false)}
+            className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="block text-xs font-semibold text-slate-700">
+            ¿A qué sucursal le vas a consultar el stock real?
+          </label>
+          <select
+            value={pickerBranchId}
+            onChange={(e) => setPickerBranchId(e.target.value)}
+            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-900"
+          >
+            {branches.length === 0 ? (
+              <option value={activeBranchId || branchCode}>{activeBranchName}</option>
+            ) : (
+              branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))
+            )}
+          </select>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-1">
+          <Button
+            variant="secondary"
+            onClick={() => setLiveStockModalOpen(false)}
+            disabled={loadingLiveStock}
+          >
+            Cancelar
+          </Button>
+          <Button
+            onClick={() => void startLiveStockAudit(pickerBranchId || activeBranchId)}
+            disabled={loadingLiveStock}
+          >
+            <RefreshCw size={15} className={loadingLiveStock ? 'animate-spin' : ''} />
+            {loadingLiveStock ? 'Consultando stock...' : 'Cargar y empezar'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+
   if (scanSessionActive) {
     return (
       <div ref={topAnchorRef} className="device-page p-2 sm:p-4 pb-32 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/90 px-3 py-2">
           <div className="text-xs sm:text-sm font-bold text-blue-900">
-            Modo Escaneo · {branchCode}
+            Modo Escaneo · {activeBranchName}
           </div>
           <div className="flex items-center gap-1.5">
             <Button
@@ -946,6 +1128,8 @@ export default function AuditModuleTab({
           title="Escanear producto"
         />
 
+        {liveStockModal}
+
         {toast && (
           <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white shadow-lg">
             <CheckCircle2 size={18} />
@@ -956,17 +1140,25 @@ export default function AuditModuleTab({
     );
   }
 
-  // TABLERO DE AUDITORÍA (con botón directo "Nuevo escaneo" + avance por depto/cat)
   return (
     <div className="space-y-4">
       <Card className="p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-800">
             <ClipboardCheck size={18} className="text-emerald-700" />
-            Dashboard de Auditoría · {branchCode}
+            Dashboard de Auditoría · {activeBranchName}
             {auditClosedAt && <Badge variant="success">Cerrada {auditClosedAt}</Badge>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setPickerBranchId(activeBranchId || branchId || '');
+                setLiveStockModalOpen(true);
+              }}
+            >
+              <RefreshCw size={14} /> Nuevo conteo de existencias en vivo
+            </Button>
             <Button onClick={startNewScanMode}>
               <ScanLine size={15} /> Nuevo escaneo
             </Button>
@@ -982,11 +1174,20 @@ export default function AuditModuleTab({
             >
               Cerrar auditoría
             </Button>
-            <Button variant="secondary" onClick={initSnapshot}>
+            <Button
+              variant="secondary"
+              onClick={() => void startLiveStockAudit(activeBranchId || branchId || '')}
+            >
               <RotateCcw size={14} /> Reiniciar sesión
             </Button>
           </div>
         </div>
+
+        {error && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {error}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
           <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-3">
@@ -1101,7 +1302,7 @@ export default function AuditModuleTab({
           {batches.length === 0 ? (
             <EmptyState
               title="Sin cierres aún"
-              description="Pulsa Nuevo escaneo para contar y cerrar."
+              description="Pulsa Nuevo conteo de existencias en vivo para elegir sucursal y empezar."
               icon={<ScanLine size={36} />}
             />
           ) : (
@@ -1112,8 +1313,10 @@ export default function AuditModuleTab({
                   className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs"
                 >
                   <div>
-                    <div className="font-bold text-slate-800">{b.closedAt}</div>
-                    <div className="text-slate-500">{b.itemsCount} productos ajustados</div>
+                    <div className="font-bold text-slate-800">{b.branchName}</div>
+                    <div className="text-slate-500">
+                      {b.closedAt} · {b.itemsCount} productos ajustados
+                    </div>
                   </div>
                   <div className="text-right">
                     <div className="text-rose-700">Pérdida: {formatCurrency(b.lossAmount)}</div>
@@ -1125,6 +1328,15 @@ export default function AuditModuleTab({
           )}
         </Card>
       </div>
+
+      {liveStockModal}
+
+      {toast && (
+        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white shadow-lg">
+          <CheckCircle2 size={18} />
+          <span>{toast}</span>
+        </div>
+      )}
     </div>
   );
 }
