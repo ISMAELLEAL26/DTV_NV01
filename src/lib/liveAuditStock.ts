@@ -12,8 +12,21 @@ interface AuthorizeCountRow {
   theoretical?: number | null;
 }
 
+interface AuthorizeSessionPayload {
+  id: string;
+  branch_id: string;
+  status: string;
+}
+
 interface AuthorizeInventoryResponse {
+  session?: AuthorizeSessionPayload;
   counts?: AuthorizeCountRow[];
+  error?: string;
+}
+
+export interface LiveAuditSessionData {
+  sessionId: string | null;
+  stockMap: Record<string, number>;
 }
 
 const UUID_RE =
@@ -28,7 +41,7 @@ export async function fetchAuditBranches(): Promise<AuditBranchOption[]> {
   return (data ?? []) as AuditBranchOption[];
 }
 
-async function resolveBranchId(branchIdOrCode: string): Promise<string> {
+export async function resolveAuditBranchId(branchIdOrCode: string): Promise<string> {
   const raw = (branchIdOrCode ?? '').trim();
   if (!raw) return '';
   if (UUID_RE.test(raw)) return raw;
@@ -47,25 +60,44 @@ async function resolveBranchId(branchIdOrCode: string): Promise<string> {
   return match?.id ?? '';
 }
 
-export async function fetchLiveBranchStock(
+export async function startLiveAuditSession(
   branchIdOrCode: string
-): Promise<Record<string, number>> {
-  const branchId = await resolveBranchId(branchIdOrCode);
-  if (!branchId) return {};
+): Promise<LiveAuditSessionData> {
+  const branchId = await resolveAuditBranchId(branchIdOrCode);
+  if (!branchId) return { sessionId: null, stockMap: {} };
 
   const { data, error } = await supabase.functions.invoke('authorize-inventory', {
     body: { action: 'start', branchId },
   });
-  if (error) throw error;
-
   const res = data as AuthorizeInventoryResponse | null;
-  const map: Record<string, number> = {};
+  if (error || res?.error) {
+    throw new Error(res?.error ?? error?.message ?? 'No se pudo iniciar la sesión de conteo.');
+  }
+
+  const stockMap: Record<string, number> = {};
   for (const row of res?.counts ?? []) {
     if (!row?.product_id) continue;
     const qty = Number(row.theoretical ?? 0);
-    map[row.product_id] = Number.isFinite(qty) ? qty : 0;
+    stockMap[row.product_id] = Number.isFinite(qty) ? qty : 0;
   }
-  return map;
+
+  return {
+    sessionId: res?.session?.id ?? null,
+    stockMap,
+  };
+}
+
+export async function fetchLiveBranchStock(
+  branchIdOrCode: string
+): Promise<Record<string, number>> {
+  const { stockMap } = await startLiveAuditSession(branchIdOrCode);
+  return stockMap;
+}
+
+export async function closeLiveAuditSessions(): Promise<void> {
+  await supabase.functions.invoke('authorize-inventory', {
+    body: { action: 'close_all_sessions' },
+  });
 }
 
 export function getExpectedStock(
