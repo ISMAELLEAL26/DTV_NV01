@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
 import type { Branch, Product, ProductStock } from '@/lib/types';
@@ -17,11 +17,19 @@ export function AuditTabSection({
   stockMap: Map<string, Record<string, ProductStock>>;
   onReload: () => Promise<void> | void;
 }) {
-  const { user, profile } = useAuth();
-  const [selectedBranchId, setSelectedBranchId] = useState<string>(() => branches[0]?.id ?? '');
+  const { user, profile, currentBranch } = useAuth();
+  const [selectedBranchId, setSelectedBranchId] = useState<string>(
+    () => currentBranch?.id ?? branches[0]?.id ?? ''
+  );
+
+  useEffect(() => {
+    if (!selectedBranchId && (currentBranch?.id || branches[0]?.id)) {
+      setSelectedBranchId(currentBranch?.id ?? branches[0]?.id ?? '');
+    }
+  }, [currentBranch?.id, branches, selectedBranchId]);
 
   const activeBranch =
-    branches.find((b) => b.id === selectedBranchId) ?? branches[0];
+    branches.find((b) => b.id === selectedBranchId) ?? currentBranch ?? branches[0];
 
   const branchCode = activeBranch?.name ?? '274-TIENDA BIENESTAR MILPILLAS';
 
@@ -31,7 +39,7 @@ export function AuditTabSection({
         <div>
           <div className="text-sm font-bold text-slate-800">Sucursal a auditar</div>
           <div className="text-xs text-slate-500">
-            El conteo y ajuste automático se aplican sobre la sucursal seleccionada.
+            El conteo, los lotes y el ajuste automático se aplican exclusivamente sobre la sucursal seleccionada.
           </div>
         </div>
         <div className="w-full sm:w-80">
@@ -49,6 +57,7 @@ export function AuditTabSection({
       </div>
 
       <AuditModuleTab
+        key={activeBranch?.id ?? branchCode}
         products={products}
         branchCode={branchCode}
         onCommitScanAndAdjust={async (payload: AuditScanPayload) => {
@@ -58,7 +67,7 @@ export function AuditTabSection({
 
           const existing = stockMap.get(payload.product.id)?.[branch.id];
           const currentQty = Number(existing?.quantity ?? 0);
-          const nextQty = currentQty + payload.qtyDelta;
+          const nextQty = Math.max(0, currentQty + payload.qtyDelta);
 
           if (existing) {
             await supabase
@@ -84,7 +93,7 @@ export function AuditTabSection({
             new_value: nextQty,
             user_id: user?.id,
             user_name: profile?.full_name || user?.email || 'Sistema',
-            notes: `Auditoría (${payload.zoneLabel} · ${payload.source})`,
+            notes: `Auditoría lote (${payload.zoneLabel} · ${payload.source})`,
           });
 
           await onReload();
