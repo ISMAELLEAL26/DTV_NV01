@@ -7,7 +7,7 @@ import Button from '@/components/Button';
 import Modal from '@/components/Modal';
 import { Field, Input, Select, Textarea } from '@/components/Field';
 import { PageHeader, SearchInput, Card, EmptyState, Spinner, Badge } from '@/components/ui';
-import { Package, Plus, Pencil, Trash2, Image as ImageIcon, AlertTriangle, Star, Boxes, Tags, Trash, FileSpreadsheet, Upload, Download, FolderTree, Layers, MapPin, CheckCircle2, XCircle, Loader2, Eye, ScanLine, Coins, History } from 'lucide-react';
+import { Package, Plus, Pencil, Trash2, Image as ImageIcon, AlertTriangle, Star, Boxes, Tags, Trash, FileSpreadsheet, Upload, Download, FolderTree, Layers, MapPin, CheckCircle2, XCircle, Loader2, Eye, ScanLine, Coins, History, ClipboardCheck } from 'lucide-react';
 import { downloadXLSX, downloadXLSXTemplate, parseCSV, readSpreadsheet, readFileText } from '@/lib/excel';
 import { matchesQuery } from '@/lib/search';
 import PriceManagerPage from './PriceManagerPage';
@@ -24,6 +24,7 @@ import { BRANCH_PRICE_FIELDS, branchPriceHeaders, buildBranchPriceRows, computeM
 import StockSummaryPanel from '@/components/stock/StockSummaryPanel';
 import { logProductKardex, supabaseKardex } from '@/lib/supabaseKardex';
 import KardexHistoryTab from '@/components/products/KardexHistoryTab';
+import { AuditTabSection } from '@/components/products/AuditTabSection';
 
 const CATEGORY_LOGO_BUCKET = 'category-logos';
 const PRODUCT_PHOTO_BUCKET = 'product-photos';
@@ -31,7 +32,7 @@ const DRAFT_KEY = 'drisred_new_product_draft_v1';
 const PAGE_SIZE = 50;
 type SortOption = 'newest' | 'name_asc' | 'name_desc' | 'price_desc' | 'price_asc';
 
-type Tab = 'catalog' | 'prices' | 'kardex' | 'trash' | 'import-export';
+type Tab = 'catalog' | 'prices' | 'kardex' | 'audit' | 'trash' | 'import-export';
 
 function normalizeImportHeader(value: string): string {
   const header = value
@@ -75,6 +76,7 @@ const TABS: { key: Tab; label: string; icon: React.ReactNode }[] = [
   { key: 'catalog', label: 'Catálogo', icon: <Package size={16} /> },
   { key: 'prices', label: 'Precios', icon: <Tags size={16} /> },
   { key: 'kardex', label: 'Kárdex', icon: <History size={16} /> },
+  { key: 'audit', label: 'Auditoría', icon: <ClipboardCheck size={16} /> },
   { key: 'trash', label: 'Papelera', icon: <Trash size={16} /> },
   { key: 'import-export', label: 'Importar / Exportar', icon: <FileSpreadsheet size={16} /> },
 ];
@@ -1526,6 +1528,14 @@ export default function ProductsPage() {
         <KardexHistoryTab
           products={allProducts}
           kardexClient={supabaseKardex}
+        />
+      )}
+      {tab === 'audit' && (
+        <AuditTabSection
+          products={products}
+          branches={branches}
+          stockMap={stockMap}
+          onReload={load}
         />
       )}
       {tab === 'trash' && <DeletedProductsPage />}
