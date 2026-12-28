@@ -17,6 +17,8 @@ import {
   CheckSquare,
   Printer,
   History,
+  ListFilter,
+  X,
 } from 'lucide-react';
 
 export interface AuditScanPayload {
@@ -49,6 +51,20 @@ interface AuditBatchRecord {
   surplusAmount: number;
 }
 
+interface ProgressGroupRow {
+  key: string;
+  label: string;
+  total: number;
+  counted: number;
+  pending: number;
+  pct: number;
+  done: boolean;
+  loss: number;
+  surplus: number;
+  costValue: number;
+  saleValue: number;
+}
+
 type ViewFilter =
   | 'ALL'
   | 'PENDING_SCAN'
@@ -57,7 +73,7 @@ type ViewFilter =
   | 'DIFF'
   | 'MATCHED';
 
-type GroupBy = 'NONE' | 'DEPARTMENT' | 'CATEGORY';
+type GroupBy = 'DEPARTMENT' | 'CATEGORY';
 
 function getCostPrice(p: Product): number {
   const row = p as Product & { cost_price?: number; cost?: number };
@@ -100,6 +116,11 @@ export default function AuditModuleTab({
   const [qtyStep, setQtyStep] = useState<number>(1);
   const [viewFilter, setViewFilter] = useState<ViewFilter>('ALL');
   const [groupBy, setGroupBy] = useState<GroupBy>('DEPARTMENT');
+  const [activeGroupFilter, setActiveGroupFilter] = useState<{
+    type: GroupBy;
+    label: string;
+  } | null>(null);
+  const [showGroupModal, setShowGroupModal] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [closingBatch, setClosingBatch] = useState(false);
@@ -109,6 +130,7 @@ export default function AuditModuleTab({
   const [auditClosedAt, setAuditClosedAt] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const tableCardRef = useRef<HTMLDivElement | null>(null);
 
   const initSnapshot = useCallback(() => {
     const next: Record<string, AuditEntry> = {};
@@ -126,6 +148,7 @@ export default function AuditModuleTab({
     setSnapshotMap(next);
     setBatches([]);
     setAuditClosedAt(null);
+    setActiveGroupFilter(null);
     try {
       localStorage.setItem(storageKey, JSON.stringify(next));
       localStorage.removeItem(batchesKey);
@@ -343,10 +366,50 @@ export default function AuditModuleTab({
     let stockCostTotal = 0;
     let stockSaleTotal = 0;
 
-    const byGroup: Record<
-      string,
-      { label: string; items: number; loss: number; surplus: number; costValue: number; saleValue: number }
-    > = {};
+    const buildMap = (selector: (p: Product) => string) => {
+      const map: Record<string, ProgressGroupRow> = {};
+      for (const e of entries) {
+        const label = selector(e.product);
+        const cost = getCostPrice(e.product);
+        const sale = getSalePrice(e.product);
+        const qtyForValue = e.scanCount > 0 ? e.countedQty : e.expectedQty;
+
+        if (!map[label]) {
+          map[label] = {
+            key: label,
+            label,
+            total: 0,
+            counted: 0,
+            pending: 0,
+            pct: 0,
+            done: false,
+            loss: 0,
+            surplus: 0,
+            costValue: 0,
+            saleValue: 0,
+          };
+        }
+
+        const row = map[label];
+        row.total += 1;
+        if (e.scanCount > 0) row.counted += 1;
+        else row.pending += 1;
+        row.costValue += qtyForValue * cost;
+        row.saleValue += qtyForValue * sale;
+
+        const diff = e.countedQty - e.expectedQty;
+        if (e.scanCount > 0 && diff !== 0) {
+          if (diff < 0) row.loss += Math.abs(diff) * cost;
+          else row.surplus += diff * cost;
+        }
+      }
+      return Object.values(map)
+        .map((r) => {
+          const pct = r.total > 0 ? Math.round((r.counted / r.total) * 100) : 100;
+          return { ...r, pct, done: r.pending === 0 && r.total > 0 };
+        })
+        .sort((a, b) => Number(a.done) - Number(b.done) || a.pct - b.pct || b.pending - a.pending);
+    };
 
     for (const e of entries) {
       const cost = getCostPrice(e.product);
@@ -361,33 +424,18 @@ export default function AuditModuleTab({
       if (e.scanCount === 0) pendingCount++;
 
       const diff = e.countedQty - e.expectedQty;
-      const groupKey = groupBy === 'CATEGORY' ? getCategoryLabel(e.product) : getDepartmentLabel(e.product);
-      if (!byGroup[groupKey]) {
-        byGroup[groupKey] = { label: groupKey, items: 0, loss: 0, surplus: 0, costValue: 0, saleValue: 0 };
-      }
-      byGroup[groupKey].items += 1;
-      byGroup[groupKey].costValue += qtyForValue * cost;
-      byGroup[groupKey].saleValue += qtyForValue * sale;
-
       if (e.scanCount > 0) {
-        if (diff === 0) {
-          matched++;
-        } else {
+        if (diff === 0) matched++;
+        else {
           diffs++;
-          if (diff < 0) {
-            const loss = Math.abs(diff) * cost;
-            lossTotal += loss;
-            byGroup[groupKey].loss += loss;
-          } else {
-            const surplus = diff * cost;
-            surplusTotal += surplus;
-            byGroup[groupKey].surplus += surplus;
-          }
+          if (diff < 0) lossTotal += Math.abs(diff) * cost;
+          else surplusTotal += diff * cost;
         }
       }
     }
 
-    const groups = Object.values(byGroup).sort((a, b) => b.loss + b.surplus - (a.loss + a.surplus));
+    const departmentRows = buildMap(getDepartmentLabel);
+    const categoryRows = buildMap(getCategoryLabel);
 
     return {
       total: entries.length,
@@ -400,15 +448,36 @@ export default function AuditModuleTab({
       surplusTotal,
       stockCostTotal,
       stockSaleTotal,
-      estimatedProfit: Math.max(0, stockSaleTotal - stockCostTotal),
-      groups,
+      departmentRows,
+      categoryRows,
     };
-  }, [entries, groupBy]);
+  }, [entries]);
+
+  const activeProgressRows =
+    groupBy === 'CATEGORY' ? dashboard.categoryRows : dashboard.departmentRows;
+
+  const openPendingForGroup = useCallback((type: GroupBy, label: string) => {
+    setGroupBy(type);
+    setActiveGroupFilter({ type, label });
+    setViewFilter('PENDING_SCAN');
+    setShowGroupModal(false);
+    setStatusMessage(`Mostrando pendientes de ${type === 'CATEGORY' ? 'categoría' : 'departamento'}: "${label}".`);
+    window.setTimeout(() => {
+      tableCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  }, []);
 
   const filteredEntries = useMemo(() => {
     const q = scanInput.trim().toLowerCase();
     return entries
       .filter((e) => {
+        if (activeGroupFilter) {
+          const label =
+            activeGroupFilter.type === 'CATEGORY'
+              ? getCategoryLabel(e.product)
+              : getDepartmentLabel(e.product);
+          if (label !== activeGroupFilter.label) return false;
+        }
         const diff = e.countedQty - e.expectedQty;
         if (viewFilter === 'PENDING_SCAN' && e.scanCount > 0) return false;
         if (viewFilter === 'WITH_STOCK' && e.expectedQty <= 0) return false;
@@ -427,7 +496,7 @@ export default function AuditModuleTab({
         );
       })
       .slice(0, 150);
-  }, [entries, scanInput, viewFilter]);
+  }, [entries, scanInput, viewFilter, activeGroupFilter]);
 
   const printPdfReport = useCallback(() => {
     const rowsHtml = entries
@@ -449,12 +518,13 @@ export default function AuditModuleTab({
       })
       .join('');
 
-    const groupRows = dashboard.groups
+    const groupRows = activeProgressRows
       .slice(0, 30)
       .map(
         (g) => `<tr>
-          <td>${g.label}</td>
-          <td style="text-align:right">${g.items}</td>
+          <td>${g.done ? '✓ ' : '• '}${g.label}</td>
+          <td style="text-align:right">${g.counted}/${g.total} (${g.pct}%)</td>
+          <td style="text-align:right">${g.pending}</td>
           <td style="text-align:right">${formatCurrency(g.loss)}</td>
           <td style="text-align:right">${formatCurrency(g.surplus)}</td>
           <td style="text-align:right">${formatCurrency(g.costValue)}</td>
@@ -484,8 +554,8 @@ export default function AuditModuleTab({
         <div class="box"><div class="k">Inventario sin ganancia (costo)</div><div class="v">${formatCurrency(dashboard.stockCostTotal)}</div></div>
         <div class="box"><div class="k">Inventario con ganancia (venta)</div><div class="v">${formatCurrency(dashboard.stockSaleTotal)}</div></div>
       </div>
-      <h3>Resumen por ${groupBy === 'CATEGORY' ? 'Categoría' : 'Departamento'}</h3>
-      <table><thead><tr><th>Grupo</th><th style="text-align:right">Prod.</th><th style="text-align:right">Pérdida</th><th style="text-align:right">Sobrante</th><th style="text-align:right">Costo</th><th style="text-align:right">Venta</th></tr></thead><tbody>${groupRows}</tbody></table>
+      <h3>Avance y totales por ${groupBy === 'CATEGORY' ? 'Categoría' : 'Departamento'}</h3>
+      <table><thead><tr><th>Grupo</th><th style="text-align:right">Avance</th><th style="text-align:right">Faltan</th><th style="text-align:right">Pérdida</th><th style="text-align:right">Sobrante</th><th style="text-align:right">Costo</th><th style="text-align:right">Venta</th></tr></thead><tbody>${groupRows}</tbody></table>
       <h3>Detalle de conteos</h3>
       <table><thead><tr><th>Producto</th><th>Depto.</th><th>Lote</th><th style="text-align:right">Esperado</th><th style="text-align:right">Contado</th><th style="text-align:right">Dif.</th><th style="text-align:right">Monto</th></tr></thead><tbody>${rowsHtml}</tbody></table>
       <script>setTimeout(() => window.print(), 250);</script>
@@ -496,7 +566,7 @@ export default function AuditModuleTab({
     const win = window.open(url, '_blank', 'noopener,noreferrer');
     if (win) win.focus();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-  }, [auditClosedAt, batches.length, branchCode, dashboard, entries, groupBy]);
+  }, [activeProgressRows, auditClosedAt, batches.length, branchCode, dashboard, entries, groupBy]);
 
   return (
     <div className="space-y-4">
@@ -521,6 +591,9 @@ export default function AuditModuleTab({
             </Button>
             <Button onClick={() => void closeCurrentBatch()} disabled={closingBatch}>
               <CheckSquare size={14} /> {closingBatch ? 'Ajustando lote...' : 'Cerrar y ajustar lote'}
+            </Button>
+            <Button variant="secondary" onClick={() => setShowGroupModal((prev) => !prev)}>
+              <ListFilter size={14} /> Pendientes por depto/cat
             </Button>
             <Button variant="secondary" onClick={printPdfReport}>
               <Printer size={14} /> Reporte PDF
@@ -564,6 +637,25 @@ export default function AuditModuleTab({
             <ScanLine size={16} /> Cámara
           </Button>
         </form>
+
+        {activeGroupFilter && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            <span>
+              Filtro activo: <strong>{activeGroupFilter.type === 'CATEGORY' ? 'Categoría' : 'Departamento'}</strong> ·{' '}
+              <strong>{activeGroupFilter.label}</strong> ({viewFilter === 'PENDING_SCAN' ? 'Solo pendientes' : viewFilter})
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveGroupFilter(null);
+                setViewFilter('ALL');
+              }}
+              className="inline-flex items-center gap-1 font-semibold underline"
+            >
+              <X size={13} /> Quitar filtro
+            </button>
+          </div>
+        )}
 
         {statusMessage && (
           <div className="rounded-lg bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
@@ -643,49 +735,89 @@ export default function AuditModuleTab({
       </Card>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Card className="p-4">
-          <div className="mb-2 flex items-center justify-between">
-            <div className="text-sm font-bold text-slate-800">Totales por grupo</div>
+        <Card className={`p-4 ${showGroupModal ? 'ring-2 ring-emerald-500' : ''}`}>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-sm font-bold text-slate-800">
+              Avance y pendientes por {groupBy === 'CATEGORY' ? 'Categoría' : 'Departamento'}
+            </div>
             <div className="flex gap-1">
               <button
                 type="button"
                 onClick={() => setGroupBy('DEPARTMENT')}
-                className={`rounded px-2 py-1 text-xs font-semibold ${groupBy === 'DEPARTMENT' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}
+                className={`rounded px-2.5 py-1 text-xs font-semibold ${groupBy === 'DEPARTMENT' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}
               >
                 Departamento
               </button>
               <button
                 type="button"
                 onClick={() => setGroupBy('CATEGORY')}
-                className={`rounded px-2 py-1 text-xs font-semibold ${groupBy === 'CATEGORY' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}
+                className={`rounded px-2.5 py-1 text-xs font-semibold ${groupBy === 'CATEGORY' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}
               >
                 Categoría
               </button>
             </div>
           </div>
-          <div className="max-h-56 overflow-y-auto">
-            <table className="w-full text-xs">
-              <thead className="text-left text-slate-500 border-b">
-                <tr>
-                  <th className="py-1.5">Grupo</th>
-                  <th className="py-1.5 text-right">Pérdida</th>
-                  <th className="py-1.5 text-right">Sobrante</th>
-                  <th className="py-1.5 text-right">Costo</th>
-                  <th className="py-1.5 text-right">Venta</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {dashboard.groups.slice(0, 15).map((g) => (
-                  <tr key={g.label}>
-                    <td className="py-1.5 font-medium text-slate-700">{g.label}</td>
-                    <td className="py-1.5 text-right text-rose-700">{formatCurrency(g.loss)}</td>
-                    <td className="py-1.5 text-right text-emerald-700">{formatCurrency(g.surplus)}</td>
-                    <td className="py-1.5 text-right text-slate-600">{formatCurrency(g.costValue)}</td>
-                    <td className="py-1.5 text-right text-slate-800">{formatCurrency(g.saleValue)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+
+          <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+            {activeProgressRows.map((g) => (
+              <div
+                key={g.label}
+                className={`rounded-lg border p-2.5 text-xs ${
+                  g.done
+                    ? 'border-emerald-200 bg-emerald-50/60'
+                    : 'border-rose-200 bg-rose-50/50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-bold text-slate-800">
+                    {g.done ? (
+                      <CheckCircle2 size={15} className="flex-shrink-0 text-emerald-600" />
+                    ) : (
+                      <AlertTriangle size={15} className="flex-shrink-0 text-rose-600" />
+                    )}
+                    <span>{g.label}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-bold ${
+                        g.done
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-rose-600 text-white'
+                      }`}
+                    >
+                      {g.pct}%
+                    </span>
+                    {!g.done && (
+                      <button
+                        type="button"
+                        onClick={() => openPendingForGroup(groupBy, g.label)}
+                        className="rounded border border-rose-300 bg-white px-2 py-0.5 font-semibold text-rose-700 hover:bg-rose-100"
+                      >
+                        Ver pendientes
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/80">
+                  <div
+                    className={`h-full transition-all ${g.done ? 'bg-emerald-500' : 'bg-rose-500'}`}
+                    style={{ width: `${g.pct}%` }}
+                  />
+                </div>
+
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <span>
+                    {g.done
+                      ? `Completo (${g.counted}/${g.total})`
+                      : `Faltan ${g.pending} de ${g.total} (${g.counted} contados)`}
+                  </span>
+                  <span>
+                    Costo: {formatCurrency(g.costValue)} · Venta: {formatCurrency(g.saleValue)}
+                  </span>
+                </div>
+              </div>
+            ))}
           </div>
         </Card>
 
@@ -697,7 +829,7 @@ export default function AuditModuleTab({
           {batches.length === 0 ? (
             <p className="text-xs text-slate-500">Aún no has cerrado ningún lote en esta auditoría.</p>
           ) : (
-            <div className="max-h-56 space-y-2 overflow-y-auto">
+            <div className="max-h-72 space-y-2 overflow-y-auto">
               {batches.map((b) => (
                 <div key={b.id} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs">
                   <div>
@@ -715,69 +847,71 @@ export default function AuditModuleTab({
         </Card>
       </div>
 
-      <Card className="overflow-hidden">
-        {filteredEntries.length === 0 ? (
-          <EmptyState
-            title="Sin productos en este filtro"
-            description="Cambia el filtro o busca/escanea un producto."
-            icon={<CheckCircle2 size={44} />}
-          />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-slate-50 text-left text-xs font-semibold uppercase text-slate-500">
-                <tr>
-                  <th className="px-4 py-3">Producto</th>
-                  <th className="px-4 py-3">Depto. / Categoría</th>
-                  <th className="px-4 py-3">Esperado</th>
-                  <th className="px-4 py-3">Contado</th>
-                  <th className="px-4 py-3">Diferencia</th>
-                  <th className="px-4 py-3">Lote</th>
-                  <th className="px-4 py-3">Estado</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredEntries.map((e) => {
-                  const diff = e.countedQty - e.expectedQty;
-                  const isPending = e.scanCount === 0;
-                  return (
-                    <tr key={e.product.id} className="hover:bg-slate-50/60">
-                      <td className="px-4 py-3">
-                        <div className="font-medium text-slate-800">{e.product.name}</div>
-                        <div className="text-xs text-slate-400">{e.product.barcode ?? e.product.sku ?? 'Sin código'}</div>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-600">
-                        {getDepartmentLabel(e.product)} · {getCategoryLabel(e.product)}
-                      </td>
-                      <td className="px-4 py-3 text-slate-600">{e.expectedQty}</td>
-                      <td className="px-4 py-3 font-semibold text-slate-800">{e.countedQty}</td>
-                      <td className="px-4 py-3">
-                        <span className={diff === 0 ? 'text-emerald-700' : 'font-semibold text-rose-700'}>
-                          {diff > 0 ? `+${diff}` : diff}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-500">{e.lastZone ?? '—'}</td>
-                      <td className="px-4 py-3">
-                        {isPending ? (
-                          <Badge variant="warning">
-                            <AlertTriangle size={12} className="mr-1 inline" /> Pendiente
-                          </Badge>
-                        ) : e.batchClosed ? (
-                          <Badge variant="success">Ajustado</Badge>
-                        ) : diff === 0 ? (
-                          <Badge variant="success">Cuadrado</Badge>
-                        ) : (
-                          <Badge variant="danger">Por ajustar</Badge>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+      <div ref={tableCardRef}>
+        <Card className="overflow-hidden">
+          {filteredEntries.length === 0 ? (
+            <EmptyState
+              title="Sin productos en este filtro"
+              description="Cambia el filtro o busca/escanea un producto."
+              icon={<CheckCircle2 size={44} />}
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 text-left text-xs font-semibold uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Producto</th>
+                    <th className="px-4 py-3">Depto. / Categoría</th>
+                    <th className="px-4 py-3">Esperado</th>
+                    <th className="px-4 py-3">Contado</th>
+                    <th className="px-4 py-3">Diferencia</th>
+                    <th className="px-4 py-3">Lote</th>
+                    <th className="px-4 py-3">Estado</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredEntries.map((e) => {
+                    const diff = e.countedQty - e.expectedQty;
+                    const isPending = e.scanCount === 0;
+                    return (
+                      <tr key={e.product.id} className="hover:bg-slate-50/60">
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-slate-800">{e.product.name}</div>
+                          <div className="text-xs text-slate-400">{e.product.barcode ?? e.product.sku ?? 'Sin código'}</div>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-600">
+                          {getDepartmentLabel(e.product)} · {getCategoryLabel(e.product)}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600">{e.expectedQty}</td>
+                        <td className="px-4 py-3 font-semibold text-slate-800">{e.countedQty}</td>
+                        <td className="px-4 py-3">
+                          <span className={diff === 0 ? 'text-emerald-700' : 'font-semibold text-rose-700'}>
+                            {diff > 0 ? `+${diff}` : diff}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-500">{e.lastZone ?? '—'}</td>
+                        <td className="px-4 py-3">
+                          {isPending ? (
+                            <Badge variant="warning">
+                              <AlertTriangle size={12} className="mr-1 inline" /> Pendiente
+                            </Badge>
+                          ) : e.batchClosed ? (
+                            <Badge variant="success">Ajustado</Badge>
+                          ) : diff === 0 ? (
+                            <Badge variant="success">Cuadrado</Badge>
+                          ) : (
+                            <Badge variant="danger">Por ajustar</Badge>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      </div>
 
       <BarcodeScanner
         open={scannerOpen}
