@@ -1,4 +1,4 @@
-import { type ReactNode } from 'react';
+import { type ReactNode, useState, useEffect } from 'react';
 import { useAuth } from '@/lib/auth';
 import { useChat } from '@/lib/chat';
 import { useDeviceMode } from '@/lib/deviceMode';
@@ -9,7 +9,6 @@ import {
   ShieldCheck, History, Truck, Calculator, RefreshCw, Boxes, Image as ImageIcon,
   MessageCircle, Tags,
 } from 'lucide-react';
-import { useState, useEffect } from 'react';
 import { PROGRAM_LOGO } from '@/lib/branding';
 import { supabase } from '@/lib/supabase';
 
@@ -94,7 +93,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
     let cancelled = false;
     const channel = supabase
       .channel('layout-active-turn')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_registers', filter: `user_id=eq.${user.id}` }, () => { loadActiveTurn(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_registers', filter: `user_id=eq.${user.id}` }, () => { void loadActiveTurn(); })
       .subscribe();
     async function loadActiveTurn() {
       const { data } = await supabase
@@ -107,8 +106,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
         .maybeSingle();
       if (cancelled) return;
       const row = data as { id: string; status: string; cash_box_id: string | null } | null;
-      const hasTurn = !!row;
-      setHasOpenTurn(hasTurn);
+      setHasOpenTurn(Boolean(row));
       if (row?.cash_box_id) {
         const { data: box } = await supabase
           .from('cash_boxes')
@@ -120,8 +118,8 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
         setActiveBoxName(null);
       }
     }
-    loadActiveTurn();
-    const onTurnChanged = () => loadActiveTurn();
+    void loadActiveTurn();
+    const onTurnChanged = () => { void loadActiveTurn(); };
     window.addEventListener('cash-turn-changed', onTurnChanged);
     return () => {
       cancelled = true;
@@ -149,28 +147,27 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
     }
   };
 
-  const initials = (profile?.full_name ?? '?')
-    .split(' ')
-    .map((s) => s[0])
+  const fullName = typeof profile?.full_name === 'string' && profile.full_name.trim()
+    ? profile.full_name.trim()
+    : '?';
+  const initials = fullName
+    .split(/\s+/)
+    .map((s) => s[0] ?? '')
     .slice(0, 2)
     .join('')
     .toUpperCase();
 
   return (
     <div className="flex h-[100dvh] overflow-hidden bg-slate-50">
-      {/* Sidebar */}
       <aside
         className={`fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] transform flex-col bg-white text-slate-700 shadow-xl transition-transform duration-200 ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         <div className="flex h-16 items-center justify-between border-b border-slate-200 px-4">
-          <img
-            src={PROGRAM_LOGO}
-            alt="DRISRED Operadora"
-            className="h-11 max-w-[70%] object-contain"
-          />
+          <img src={PROGRAM_LOGO} alt="DRISRED Operadora" className="h-11 max-w-[70%] object-contain" />
           <button
+            type="button"
             onClick={() => setMobileOpen(false)}
             className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
             aria-label="Cerrar menú"
@@ -182,6 +179,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
           {navItems.filter((item) => hasPermission(item.permission)).map((item) => (
             <button
               key={item.key}
+              type="button"
               onClick={() => { onNavigate(item.key); setMobileOpen(false); }}
               className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm font-medium transition ${
                 active === item.key
@@ -197,7 +195,8 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
         <div className="border-t border-slate-200 p-3">
           <div className="mb-2 px-3 text-center text-[10px] font-semibold uppercase tracking-wide text-slate-400">Versión: VERSION-LEAL-2601</div>
           <button
-            onClick={() => signOut()}
+            type="button"
+            onClick={() => void signOut()}
             className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-[#0b347d] transition"
           >
             <LogOut size={18} />
@@ -213,23 +212,18 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
         />
       )}
 
-      {/* Main */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* FILA 1: BARRA SUPERIOR LIMPIA Y RELLENA */}
         <header className="flex h-9 w-full shrink-0 items-center justify-between gap-1 border-b border-slate-200 bg-white px-1.5 lg:h-12 lg:px-4">
           <div className="flex min-w-0 items-center gap-1">
             <button
+              type="button"
               onClick={() => setMobileOpen(true)}
               className="flex-shrink-0 rounded p-1 text-slate-600 hover:bg-slate-100 lg:p-1.5"
               aria-label="Abrir menú"
             >
               <Menu size={16} />
             </button>
-            <img
-              src={PROGRAM_LOGO}
-              alt="DRISRED Operadora"
-              className="h-5 w-16 flex-shrink-0 object-contain sm:w-20 lg:h-7 lg:w-auto"
-            />
+            <img src={PROGRAM_LOGO} alt="DRISRED Operadora" className="h-5 w-16 flex-shrink-0 object-contain sm:w-20 lg:h-7 lg:w-auto" />
             {hasPermission('sales') && (
               activeBoxName ? (
                 <span className="hidden items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-tight text-white md:inline-flex">
@@ -245,6 +239,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
 
           <div className="flex flex-shrink-0 items-center gap-0.5 sm:gap-1">
             <button
+              type="button"
               onClick={() => setOpenChat(true)}
               title="Mensajes"
               aria-label="Mensajes"
@@ -258,6 +253,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
               )}
             </button>
             <button
+              type="button"
               onClick={() => {
                 setRefreshing(true);
                 window.location.reload();
@@ -271,7 +267,8 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
             </button>
             {active === 'pos' && (
               <button
-                onClick={toggleFullscreen}
+                type="button"
+                onClick={() => void toggleFullscreen()}
                 title={isFullscreen ? 'Salir de pantalla completa (Esc)' : 'Mostrar punto de venta en pantalla completa'}
                 aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Mostrar punto de venta en pantalla completa'}
                 className="flex-shrink-0 rounded border border-slate-200/80 bg-slate-50 p-1 text-slate-600 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
@@ -281,6 +278,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
             )}
             <div className="flex flex-shrink-0 items-center rounded border border-slate-200/80 bg-slate-50 p-[1px]">
               <button
+                type="button"
                 onClick={() => setMode('mobile')}
                 title="Modo tableta/móvil"
                 aria-label="Modo tableta/móvil"
@@ -291,6 +289,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
                 <Smartphone size={12} />
               </button>
               <button
+                type="button"
                 onClick={() => setMode('desktop')}
                 title="Modo PC horizontal"
                 aria-label="Modo PC horizontal"
@@ -301,6 +300,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
                 <Monitor size={12} />
               </button>
               <button
+                type="button"
                 onClick={() => setMode('vertical')}
                 title="Modo PC vertical: publicidad abajo"
                 aria-label="Modo PC vertical: publicidad abajo"
@@ -323,7 +323,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
               {avatarUrl && !avatarLoadError ? (
                 <img
                   src={avatarUrl}
-                  alt={profile?.full_name ?? 'Usuario'}
+                  alt={fullName}
                   onError={() => setAvatarLoadError(true)}
                   className="h-full w-full object-cover"
                 />
@@ -332,7 +332,8 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
               )}
             </div>
             <button
-              onClick={() => signOut()}
+              type="button"
+              onClick={() => void signOut()}
               title="Cerrar sesión"
               aria-label="Cerrar sesión"
               className="flex-shrink-0 rounded border border-slate-200/80 bg-slate-50 p-1 text-slate-600 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600"
@@ -342,7 +343,6 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
           </div>
         </header>
 
-        {/* FILA 2: RENGLÓN DE SUCURSAL SÚPER REDUCIDO */}
         <div className="flex h-3.5 shrink-0 items-center justify-between gap-1 px-2 text-[8px] leading-none">
           <div className="relative flex min-w-0 items-center">
             <button
@@ -353,12 +353,8 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
               className="inline-flex h-3 min-w-0 max-w-full items-center gap-0.5 bg-transparent p-0 text-[8px] font-bold uppercase tracking-tight leading-none text-slate-700 transition disabled:cursor-not-allowed disabled:opacity-90"
             >
               <Store size={8} className="flex-shrink-0 text-emerald-600" />
-              <span className="truncate leading-none">
-                {currentBranch?.name ?? 'Sucursal'}
-              </span>
-              {canSwitchBranch && !hasOpenTurn && (
-                <ChevronDown size={8} className="flex-shrink-0 text-slate-400" />
-              )}
+              <span className="truncate leading-none">{currentBranch?.name ?? 'Sucursal'}</span>
+              {canSwitchBranch && !hasOpenTurn && <ChevronDown size={8} className="flex-shrink-0 text-slate-400" />}
             </button>
 
             {canSwitchBranch && !hasOpenTurn && branchOpen && (
@@ -368,6 +364,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
                   {branches.map((b) => (
                     <button
                       key={b.id}
+                      type="button"
                       onClick={() => { setCurrentBranchId(b.id); setBranchOpen(false); }}
                       className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] transition ${
                         b.id === currentBranch?.id
@@ -400,7 +397,7 @@ export default function Layout({ active, onNavigate, children }: LayoutProps) {
         {fullscreenError && active === 'pos' && (
           <div className="flex items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800">
             <span>{fullscreenError}</span>
-            <button onClick={() => setFullscreenError(null)} className="font-semibold hover:underline">Cerrar</button>
+            <button type="button" onClick={() => setFullscreenError(null)} className="font-semibold hover:underline">Cerrar</button>
           </div>
         )}
 
