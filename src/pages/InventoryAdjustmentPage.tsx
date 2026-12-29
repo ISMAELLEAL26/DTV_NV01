@@ -12,7 +12,7 @@ import BarcodeScanner from '@/components/BarcodeScanner';
 import CategoryInventoryGrid from '@/components/inventory/CategoryInventoryGrid';
 import CategoryScopePicker, { type CountScope } from '@/components/inventory/CategoryScopePicker';
 import LocationStageHub from '@/components/inventory/LocationStageHub';
-import AuditWorkspace from '@/components/inventory/AuditWorkspace';
+import AuditWorkspace from './AuditWorkspace';
 import { AlertTriangle, CheckCircle2, Filter, ShieldAlert, ShieldCheck, SkipForward, XCircle, ScanLine, Layers, RotateCcw, Zap, Camera, Keyboard, ArrowRight, ArrowLeft, ChevronDown, ChevronUp, Package, ArrowDown, ArrowUp } from 'lucide-react';
 
 interface InventorySession {
@@ -149,7 +149,6 @@ function clearBackup(branchId: string): void {
   }
 }
 
-
 async function loadActiveProducts(): Promise<Product[]> {
   const products: Product[] = [];
   for (let from = 0; ; from += 1000) {
@@ -231,7 +230,7 @@ export default function InventoryAdjustmentPage() {
   const [validation, setValidation] = useState<{ status: 'idle' } | { status: 'recount'; count: number } | { status: 'ready'; recounted: boolean }>({ status: 'idle' });
   const [recountPrompt, setRecountPrompt] = useState<string[] | null>(null);
   const [locations, setLocations] = useState<Location[]>([]);
-  const [stockLocationByProduct, setStockLocationByProduct] = useState<Map<string, string>>(new Map());
+  const [stockLocationByProduct, setStockLocationByProduct] = useState>(new Map());
   const [filterBranch, setFilterBranch] = useState('');
   const [counts, setCounts] = useState<Record<string, string>>({});
   const [authorizationOpen, setAuthorizationOpen] = useState(false);
@@ -1262,9 +1261,9 @@ export default function InventoryAdjustmentPage() {
           setCategoryFinished(false);
           if (stageDefinitions.every((stage) => nextCompleted.includes(stage.id))) {
             clearBackup(selectedBranchId || inventorySession.branch_id);
-          setAvailableBackup(null);
-          try { window.localStorage.removeItem(`${TIMER_PREFIX}${inventorySession.id}`); } catch { /* ignore */ }
-          showToast(closeWithoutValidation ? 'Inventario actualizado con éxito' : 'Inventario guardado con éxito');
+            setAvailableBackup(null);
+            try { window.localStorage.removeItem(`${TIMER_PREFIX}${inventorySession.id}`); } catch { /* ignore */ }
+            showToast(closeWithoutValidation ? 'Inventario actualizado con éxito' : 'Inventario guardado con éxito');
             exitInventory();
           } else {
             showToast('Ubicación guardada. Elige la siguiente ubicación para continuar.');
@@ -1471,7 +1470,6 @@ export default function InventoryAdjustmentPage() {
 
   return (
     <div ref={topAnchorRef} className="device-page p-2 sm:p-6 pb-36">
-      {/* Barra compacta superior con cronómetro, botón principal y desplegable de opciones */}
       <div className="mb-2 rounded-xl border border-blue-200 bg-blue-50/90 px-2.5 py-2 shadow-xs">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -2154,7 +2152,7 @@ export default function InventoryAdjustmentPage() {
                               onChange={(event) => setCounts({ ...counts, [product.id]: event.target.value })}
                               onBlur={() => savePhysical(product.id)}
                               placeholder="0"
-                              disabled={saving || inventorySession?.status === 'closed'}
+                              disabled={inventorySession?.status === 'closed'}
                             />
                           </label>
                           <div className="flex items-center justify-between">
@@ -2179,7 +2177,6 @@ export default function InventoryAdjustmentPage() {
       {pendingCount > 0 && <div className="mb-6 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-3 text-sm text-amber-800"><AlertTriangle size={18} className="mt-0.5 flex-shrink-0 text-amber-600" /><span>Faltan {pendingCount} producto(s) por contar antes de poder cerrar el inventario.</span></div>}
       {authError && <div className="mb-4 flex items-start gap-2 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-sm text-red-700"><AlertTriangle size={18} className="mt-0.5 flex-shrink-0 text-red-600" /><span>{authError}</span></div>}
 
-      {/* Botones flotantes rápidos para desplazarse arriba/abajo en la lista */}
       {showScrollBottom && (
         <div className="fixed bottom-20 right-3 z-40 flex flex-col gap-2">
           <button
