@@ -12,6 +12,7 @@ import BarcodeScanner from '@/components/BarcodeScanner';
 import CategoryInventoryGrid from '@/components/inventory/CategoryInventoryGrid';
 import CategoryScopePicker, { type CountScope } from '@/components/inventory/CategoryScopePicker';
 import LocationStageHub from '@/components/inventory/LocationStageHub';
+import AuditWorkspace from '@/components/inventory/AuditWorkspace';
 import { AlertTriangle, CheckCircle2, Filter, ShieldAlert, ShieldCheck, SkipForward, XCircle, ScanLine, Layers, RotateCcw, Zap, Camera, Keyboard, ArrowRight, ArrowLeft, ChevronDown, ChevronUp, Package, ArrowDown, ArrowUp } from 'lucide-react';
 
 interface InventorySession {
@@ -1441,6 +1442,32 @@ export default function InventoryAdjustmentPage() {
   }
 
   const activeCatName = categories.find((c) => c.id === filterCat)?.name ?? 'Categoría';
+
+  if (mode === 'audit_scan' && inventorySession) {
+    return (
+      <AuditWorkspace
+        session={inventorySession}
+        branchId={selectedBranchId}
+        branchName={selectedBranch?.name ?? 'Sucursal'}
+        products={products}
+        locations={locations}
+        stockLocationByProduct={stockLocationByProduct}
+        inventoryCounts={inventoryCounts}
+        counts={counts}
+        setCounts={setCounts}
+        scanOrder={scanOrder}
+        setScanOrder={setScanOrder}
+        elapsedFormatted={formatElapsed(elapsedSeconds)}
+        saving={saving}
+        onSavePhysical={savePhysical}
+        onValidate={validateSelection}
+        onAuthorize={requestAuthorization}
+        onExit={exitInventory}
+        onRestart={restartInventorySession}
+        onToast={showToast}
+      />
+    );
+  }
 
   return (
     <div ref={topAnchorRef} className="device-page p-2 sm:p-6 pb-36">
