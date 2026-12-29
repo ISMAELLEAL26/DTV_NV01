@@ -44,6 +44,21 @@ interface ReportLine {
   categoryName?: string | null;
 }
 
+type RawSaleItemRow = ReportLine & {
+  product?: {
+    sku?: string | null;
+    barcode?: string | null;
+    cost_price: number;
+    tax_rate: number;
+    ieps_rate: number;
+    department?: string | null;
+    category?: Array<{ name: string }> | { name: string } | null;
+  } | null;
+};
+
+const PAGE_SIZE = 1000;
+const SALE_ID_CHUNK_SIZE = 150;
+
 function saleDuration(sale: SaleDetail): string {
   const start = new Date(sale.started_at ?? sale.created_at).getTime();
   const end = new Date(sale.completed_at ?? sale.created_at).getTime();
@@ -96,11 +111,66 @@ function paymentDetailRows(details: Sale['payment_details']): Array<[string, str
   return rows;
 }
 
+async function fetchAllSalesInRange(branchId: string, startISO: string, endISO: string): Promise<SaleDetail[]> {
+  const allRows: SaleDetail[] = [];
+  const seenIds = new Set<string>();
+
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from('sales')
+      .select('*, customer:customers(*)')
+      .eq('branch_id', branchId)
+      .in('status', ['completada', 'cancelada'])
+      .gte('created_at', startISO)
+      .lte('created_at', endISO)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, from + PAGE_SIZE - 1);
+
+    if (error) throw error;
+    const batch = (data as SaleDetail[]) ?? [];
+    for (const row of batch) {
+      if (!seenIds.has(row.id)) {
+        seenIds.add(row.id);
+        allRows.push(row);
+      }
+    }
+    if (batch.length < PAGE_SIZE) break;
+  }
+
+  return allRows;
+}
+
+async function fetchAllSaleItems(saleIds: string[]): Promise<RawSaleItemRow[]> {
+  if (saleIds.length === 0) return [];
+  const allLines: RawSaleItemRow[] = [];
+
+  for (let i = 0; i < saleIds.length; i += SALE_ID_CHUNK_SIZE) {
+    const chunk = saleIds.slice(i, i + SALE_ID_CHUNK_SIZE);
+    for (let from = 0; ; from += PAGE_SIZE) {
+      const { data, error } = await supabase
+        .from('sale_items')
+        .select('sale_id, product_name, quantity, unit_price, line_total, product:products(sku, barcode, cost_price, tax_rate, ieps_rate, department, category:categories(name))')
+        .in('sale_id', chunk)
+        .order('id', { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+
+      if (error) throw error;
+      const batch = (data as unknown as RawSaleItemRow[]) ?? [];
+      allLines.push(...batch);
+      if (batch.length < PAGE_SIZE) break;
+    }
+  }
+
+  return allLines;
+}
+
 export default function ReportsPage() {
   const { currentBranch, branches, profile, setCurrentBranchId } = useAuth();
   const [sales, setSales] = useState<ReportSale[]>([]);
   const [reportLines, setReportLines] = useState<ReportLine[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [from, setFrom] = useState(todayISO());
   const [to, setTo] = useState(todayISO());
   const [periodPreset, setPeriodPreset] = useState('dia');
@@ -129,38 +199,65 @@ export default function ReportsPage() {
   const load = useCallback(async () => {
     if (!currentBranch) return;
     setLoading(true);
-    const { data, error } = await supabase
-      .from('sales')
-      .select('*, customer:customers(*)')
-      .eq('branch_id', currentBranch.id)
-      .in('status', ['completada', 'cancelada'])
-      .gte('created_at', mexicoDayStartISO(from))
-      .lte('created_at', mexicoDayEndISO(to))
-      .order('created_at', { ascending: false });
-    if (!error) {
-      const saleRows = (data as SaleDetail[]) ?? [];
+    setLoadError(null);
+    try {
+      const saleRows = await fetchAllSalesInRange(
+        currentBranch.id,
+        mexicoDayStartISO(from),
+        mexicoDayEndISO(to),
+      );
       const userIds = [...new Set(saleRows.map((sale) => sale.user_id).filter((id): id is string => !!id))];
       const registerIds = [...new Set(saleRows.map((sale) => sale.cash_register_id).filter((id): id is string => !!id))];
       const saleIds = saleRows.map((sale) => sale.id);
-      const [{ data: profiles }, { data: registers }, { data: lines }] = await Promise.all([
-        userIds.length ? supabase.from('profiles').select('id, full_name, avatar_url').in('id', userIds) : Promise.resolve({ data: [] }),
-        registerIds.length ? supabase.from('cash_registers').select('id, folio, cash_box:cash_boxes(name)').in('id', registerIds) : Promise.resolve({ data: [] }),
-        saleIds.length ? supabase.from('sale_items').select('sale_id, product_name, quantity, unit_price, line_total, product:products(sku, barcode, cost_price, tax_rate, ieps_rate, department, category:categories(name))').in('sale_id', saleIds) : Promise.resolve({ data: [] }),
+
+      const [profilesRes, registersRes, lines] = await Promise.all([
+        userIds.length
+          ? supabase.from('profiles').select('id, full_name, avatar_url').in('id', userIds)
+          : Promise.resolve({ data: [], error: null }),
+        registerIds.length
+          ? supabase.from('cash_registers').select('id, folio, cash_box:cash_boxes(name)').in('id', registerIds)
+          : Promise.resolve({ data: [], error: null }),
+        fetchAllSaleItems(saleIds),
       ]);
-      const profileMap = new Map((profiles ?? []).map((item: { id: string; full_name: string; avatar_url: string | null }) => [item.id, item]));
-      const registerMap = new Map((registers ?? []).map((item: { id: string; folio: string | null; cash_box?: Array<{ name: string }> }) => [item.id, item.cash_box?.[0]?.name ?? item.folio ?? 'Caja']));
-      const reportLines = (lines ?? []) as unknown as Array<ReportLine & { product?: { sku?: string | null; barcode?: string | null; cost_price: number; tax_rate: number; ieps_rate: number; department?: string | null } | null }>; 
+
+      if (profilesRes.error) throw profilesRes.error;
+      if (registersRes.error) throw registersRes.error;
+
+      const profileMap = new Map((profilesRes.data ?? []).map((item: { id: string; full_name: string; avatar_url: string | null }) => [item.id, item]));
+      const registerMap = new Map((registersRes.data ?? []).map((item: { id: string; folio: string | null; cash_box?: Array<{ name: string }> }) => [item.id, item.cash_box?.[0]?.name ?? item.folio ?? 'Caja']));
+
       const costBySale = new Map<string, number>();
-      reportLines.forEach((line) => costBySale.set(line.sale_id, (costBySale.get(line.sale_id) ?? 0) + Number(line.quantity) * Number(line.product?.cost_price ?? 0)));
+      lines.forEach((line) => costBySale.set(line.sale_id, (costBySale.get(line.sale_id) ?? 0) + Number(line.quantity) * Number(line.product?.cost_price ?? 0)));
       saleRows.forEach((sale) => {
         if (sale.payment_details?.recharge === true) {
           costBySale.set(sale.id, Math.max(0, Number(sale.total) - Number(sale.payment_details.margin_value ?? 0)));
         }
       });
-      setReportLines(reportLines.map((line) => ({ ...line, product_code: line.product?.sku || line.product?.barcode || null, cost_price: Number(line.product?.cost_price ?? 0), tax_rate: Number(line.product?.tax_rate ?? 0), ieps_rate: Number(line.product?.ieps_rate ?? 0), department: line.product?.department ?? null, categoryName: (line.product as { category?: Array<{ name: string }> | { name: string } | null } | null)?.category ? (Array.isArray((line.product as { category?: Array<{ name: string }> | { name: string } | null }).category) ? (line.product as { category?: Array<{ name: string }> }).category?.[0]?.name : (line.product as { category?: { name: string } }).category?.name) ?? null : null })));
-      setSales(saleRows.map((sale) => ({ ...sale, seller: (sale.user_id ? profileMap.get(sale.user_id) ?? null : null) as Profile | null, cashRegisterName: sale.cash_register_id ? registerMap.get(sale.cash_register_id) ?? 'Caja' : 'Caja', costTotal: costBySale.get(sale.id) ?? 0 })));
+
+      setReportLines(lines.map((line) => ({
+        ...line,
+        product_code: line.product?.sku || line.product?.barcode || null,
+        cost_price: Number(line.product?.cost_price ?? 0),
+        tax_rate: Number(line.product?.tax_rate ?? 0),
+        ieps_rate: Number(line.product?.ieps_rate ?? 0),
+        department: line.product?.department ?? null,
+        categoryName: line.product?.category
+          ? (Array.isArray(line.product.category) ? line.product.category[0]?.name : line.product.category.name) ?? null
+          : null,
+      })));
+
+      setSales(saleRows.map((sale) => ({
+        ...sale,
+        seller: (sale.user_id ? profileMap.get(sale.user_id) ?? null : null) as Profile | null,
+        cashRegisterName: sale.cash_register_id ? registerMap.get(sale.cash_register_id) ?? 'Caja' : 'Caja',
+        costTotal: costBySale.get(sale.id) ?? 0,
+      })));
+    } catch (err) {
+      console.error('load report failed', err);
+      setLoadError('No se pudieron cargar todas las ventas del periodo.');
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }, [currentBranch, from, to]);
 
   useEffect(() => { void load(); }, [load]);
@@ -231,7 +328,7 @@ export default function ReportsPage() {
 
   const topProducts = reportLines
     .filter((line) => activeSaleIds.has(line.sale_id))
-    .reduce<Map<string, { name: string; quantity: number; total: number }>>((acc, line) => {
+    .reduce>((acc, line) => {
       const existing = acc.get(line.product_name);
       if (existing) {
         existing.quantity += Number(line.quantity);
@@ -484,6 +581,7 @@ export default function ReportsPage() {
   return (
     <div className="p-6">
       <PageHeader title="Reporte de Ventas" subtitle={currentBranch?.name} actions={<Button variant="secondary" onClick={exportReport}><Download size={16} /> Descargar Excel</Button>} />
+      {loadError && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{loadError}</div>}
       <div className="mb-4 flex flex-wrap gap-2">
         {branches.map((branch) => <button key={branch.id} onClick={() => setCurrentBranchId(branch.id)} className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${branch.id === currentBranch?.id ? 'bg-emerald-600 text-white' : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>{branch.name.replace('BIENESTAR ', '')}</button>)}
       </div>
