@@ -135,6 +135,7 @@ function calculateInventorySummary(counts: DetailCount[]): InventorySummary {
 
 function modeLabel(mode: string | null): string {
   if (mode === 'scan') return 'Escaneo';
+  if (mode === 'audit_scan') return 'Auditoría';
   if (mode === 'department') return 'Por Departamento';
   if (mode === 'category') return 'Por Categoría';
   return '—';
@@ -142,6 +143,7 @@ function modeLabel(mode: string | null): string {
 
 function modeScopeLabel(session: { inventory_mode: string | null; inventory_department: string | null; inventory_category_name: string | null }): string {
   if (session.inventory_mode === 'scan') return 'Escaneo individual';
+  if (session.inventory_mode === 'audit_scan') return 'Auditoría (escaneo)';
   if (session.inventory_mode === 'department') return session.inventory_department ?? '—';
   if (session.inventory_mode === 'category') return session.inventory_category_name ?? '—';
   return '—';
