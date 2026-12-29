@@ -96,6 +96,28 @@ function safeStringMap(val: unknown): Record<string, string> {
   return out;
 }
 
+function safeSet(val: unknown): Set<string> {
+  if (val instanceof Set) {
+    return new Set(Array.from(val).filter((x): x is string => typeof x === 'string'));
+  }
+  if (Array.isArray(val)) {
+    return new Set(val.filter((x): x is string => typeof x === 'string'));
+  }
+  return new Set<string>();
+}
+
+function safeMap<K, V>(entries: unknown): Map<K, V> {
+  if (entries instanceof Map) return new Map(entries as Map<K, V>);
+  if (!Array.isArray(entries)) return new Map<K, V>();
+  const map = new Map<K, V>();
+  for (const item of entries) {
+    if (Array.isArray(item) && item.length >= 2) {
+      map.set(item[0] as K, item[1] as V);
+    }
+  }
+  return map;
+}
+
 function readTimerState(sessionId: string): number {
   if (!sessionId) return 0;
   try {
@@ -190,7 +212,7 @@ export default function AuditInventoryPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
-  const [stockLocationByProduct, setStockLocationByProduct] = useState>(new Map());
+  const [stockLocationByProduct, setStockLocationByProduct] = useState>(() => new Map());
   const [inventorySession, setInventorySession] = useState<InventorySession | null>(null);
   const [inventoryCounts, setInventoryCounts] = useState<InventoryCount[]>([]);
   const [loading, setLoading] = useState(true);
@@ -254,7 +276,7 @@ export default function AuditInventoryPage() {
           supabase.from('locations').select('*').eq('active', true).order('name'),
         ]);
         if (cancelled) return;
-        setProducts(prods);
+        setProducts(safeArray<Product>(prods));
         setCategories(safeArray<Category>(catsRes?.data));
         setLocations(safeArray<Location>(locsRes?.data));
       } catch {
@@ -287,7 +309,7 @@ export default function AuditInventoryPage() {
         }
         if (rows.length < 1000) break;
       }
-      if (!cancelled) setStockLocationByProduct(nextMap);
+      if (!cancelled) setStockLocationByProduct(safeMap<string, string>(nextMap));
     })();
     return () => {
       cancelled = true;
@@ -336,7 +358,7 @@ export default function AuditInventoryPage() {
       // ignore
     }
 
-    const orderSet = new Set<string>([...restoredOrder, ...Object.keys(merged)]);
+    const orderSet = safeSet([...restoredOrder, ...Object.keys(merged)]);
     setCounts(merged);
     setScanOrder(Array.from(orderSet));
     setElapsedSeconds(readTimerState(session.id));
@@ -369,12 +391,12 @@ export default function AuditInventoryPage() {
       const { data, error: fnError } = await supabase.functions.invoke('authorize-inventory', {
         body: { action: 'start', branchId: selectedBranchId },
       });
-      const res = data as FunctionResponse | null;
+      const res = data && typeof data === 'object' ? (data as FunctionResponse) : null;
       if (fnError || !res?.session) {
         setError(res?.error ?? fnError?.message ?? 'No se pudo iniciar la auditoría.');
         return;
       }
-      hydrateSessionState(res.session, res.counts ?? []);
+      hydrateSessionState(res.session, safeArray<InventoryCount>(res.counts));
     } catch {
       setError('Ocurrió un error al iniciar la auditoría.');
     } finally {
@@ -415,7 +437,7 @@ export default function AuditInventoryPage() {
       .order('started_at', { ascending: false })
       .limit(1)
       .maybeSingle();
-    if (openSession && !isSessionExpiredForResume(openSession as InventorySession)) {
+    if (openSession && typeof openSession === 'object' && !isSessionExpiredForResume(openSession as InventorySession)) {
       setPendingSessionForResume(openSession as InventorySession);
     } else {
       setPendingSessionForResume(null);
@@ -433,7 +455,7 @@ export default function AuditInventoryPage() {
       setMode(pendingMode);
       setStartConfirmOpen(false);
       setHeaderCollapsed(true);
-      hydrateSessionState(pendingSessionForResume, rows ?? []);
+      hydrateSessionState(pendingSessionForResume, safeArray<InventoryCount>(rows));
     } finally {
       setStarting(false);
     }
@@ -494,7 +516,7 @@ export default function AuditInventoryPage() {
     if (mode !== 'scan') return [];
     const seen = new Set<string>();
     const out: Product[] = [];
-    for (const id of scanOrder) {
+    for (const id of safeArray<string>(scanOrder)) {
       if (seen.has(id)) continue;
       if (String(counts[id] ?? '').trim() || countMap.get(id)?.physical != null) {
         const p = productById.get(id);
@@ -561,7 +583,7 @@ export default function AuditInventoryPage() {
 
   const selectionProductIds = useMemo(() => {
     if (mode === 'scan') {
-      const ids = new Set<string>();
+      const ids = safeSet<string>([]);
       for (const [id, v] of Object.entries(counts)) {
         if (String(v ?? '').trim() !== '') ids.add(id);
       }
@@ -581,12 +603,12 @@ export default function AuditInventoryPage() {
     const { data, error: fnError } = await supabase.functions.invoke('authorize-inventory', {
       body: { action: 'save_count', sessionId: inventorySession.id, productId, physical },
     });
-    const res = data as FunctionResponse | null;
+    const res = data && typeof data === 'object' ? (data as FunctionResponse) : null;
     if (fnError || res?.error) {
       setError(res?.error ?? 'No se pudo guardar el conteo.');
       return false;
     }
-    setScanOrder((prev) => [productId, ...prev.filter((id) => id !== productId)]);
+    setScanOrder((prev) => [productId, ...safeArray<string>(prev).filter((id) => id !== productId)]);
     return true;
   };
 
@@ -601,7 +623,7 @@ export default function AuditInventoryPage() {
     );
     if (found) {
       setScannedProduct(found);
-      setScanOrder((prev) => [found.id, ...prev.filter((id) => id !== found.id)]);
+      setScanOrder((prev) => [found.id, ...safeArray<string>(prev).filter((id) => id !== found.id)]);
       setCounts((prev) => {
         if (prev[found.id] != null && String(prev[found.id]).trim() !== '') return prev;
         const existing = countMap.get(found.id);
@@ -702,7 +724,7 @@ export default function AuditInventoryPage() {
       const { data, error: fnError } = await supabase.functions.invoke('authorize-inventory', {
         body: { action: 'auto_count_all', sessionId: inventorySession.id, productIds: selectionProductIds },
       });
-      const res = data as FunctionResponse | null;
+      const res = data && typeof data === 'object' ? (data as FunctionResponse) : null;
       if (fnError || !res?.success) {
         setError(res?.error ?? 'No se pudo auto contar.');
         return;
@@ -710,7 +732,8 @@ export default function AuditInventoryPage() {
       const { data: fresh } = await supabase.functions.invoke('authorize-inventory', {
         body: { action: 'get', sessionId: inventorySession.id },
       });
-      const freshCounts = safeArray<InventoryCount>((fresh as FunctionResponse | null)?.counts);
+      const freshObj = fresh && typeof fresh === 'object' ? (fresh as FunctionResponse) : null;
+      const freshCounts = safeArray<InventoryCount>(freshObj?.counts);
       if (freshCounts.length > 0) {
         setInventoryCounts(freshCounts);
         const nextCounts: Record<string, string> = {};
@@ -734,7 +757,7 @@ export default function AuditInventoryPage() {
       await supabase.functions.invoke('authorize-inventory', {
         body: { action: 'reset_selection', sessionId: inventorySession.id, productIds: selectionProductIds },
       });
-      const resetSet = new Set(selectionProductIds);
+      const resetSet = safeSet(selectionProductIds);
       setCounts((prev) => {
         const next: Record<string, string> = {};
         for (const [id, v] of Object.entries(prev)) {
@@ -742,14 +765,13 @@ export default function AuditInventoryPage() {
         }
         return next;
       });
-      setScanOrder((prev) => prev.filter((id) => !resetSet.has(id)));
+      setScanOrder((prev) => safeArray<string>(prev).filter((id) => !resetSet.has(id)));
       showToast('Selección abortada');
     } finally {
       setSaving(false);
     }
   };
 
-  // Opción 3: Guardar y ajustar directo sin autorización (mantiene notificación para el Dashboard)
   const saveAndAdjustDirect = async () => {
     if (!inventorySession || saving) return;
     const countedIds = selectionProductIds.filter((id) => String(counts[id] ?? '').trim() !== '');
@@ -782,7 +804,7 @@ export default function AuditInventoryPage() {
           autoApprove: true,
         },
       });
-      const res = data as FunctionResponse | null;
+      const res = data && typeof data === 'object' ? (data as FunctionResponse) : null;
       if (fnError || res?.error) {
         setError(res?.error ?? fnError?.message ?? 'No se pudo guardar y ajustar el inventario.');
         return;
@@ -824,7 +846,7 @@ export default function AuditInventoryPage() {
           id: s.id,
           name: s.name,
           total: s.products.length,
-          done: completedStages.includes(s.id),
+          done: safeArray<string>(completedStages).includes(s.id),
         }))}
         starting={starting}
         error={error}
