@@ -45,7 +45,7 @@ interface FunctionResponse {
   success?: boolean;
 }
 
-type InventoryMode = 'scan' | 'category';
+type InventoryMode = 'scan' | 'audit_scan' | 'category';
 type ScanInputMethod = 'camera' | 'reader';
 
 const BACKUP_PREFIX = 'inv_backup_';
@@ -173,6 +173,7 @@ const COUNT_FILTERS: Array<{ id: CountFilter; label: string }> = [
 ];
 
 const byProductName = (a: Product, b: Product) => a.name.localeCompare(b.name, 'es');
+const isScanMode = (m: InventoryMode | null): boolean => m === 'scan' || m === 'audit_scan';
 
 function ProductThumb({ product, size = 'md' }: { product: Product; size?: 'sm' | 'md' }) {
   const [imgError, setImgError] = useState(false);
@@ -622,7 +623,7 @@ export default function InventoryAdjustmentPage() {
         .eq('session_id', pendingSessionForResume.id);
       const rows = (countRows as InventoryCount[]) ?? [];
       setMode(pendingMode);
-      if (pendingMode === 'scan') {
+      if (isScanMode(pendingMode)) {
         setScanInputMethod(null);
         setScanOrder([]);
       }
@@ -658,7 +659,7 @@ export default function InventoryAdjustmentPage() {
       clearBackup(selectedBranchId);
       setAvailableBackup(null);
       setMode(pendingMode);
-      if (pendingMode === 'scan') {
+      if (isScanMode(pendingMode)) {
         setScanInputMethod(null);
         setScanOrder([]);
       }
@@ -709,7 +710,7 @@ export default function InventoryAdjustmentPage() {
   const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
 
   const scannedListProducts = useMemo(() => {
-    if (mode !== 'scan') return [];
+    if (!isScanMode(mode)) return [];
     const seen = new Set<string>();
     const ordered: Product[] = [];
     for (const id of scanOrder) {
@@ -746,7 +747,7 @@ export default function InventoryAdjustmentPage() {
   }, [mode, scanOrder, counts, countMap, inventoryCounts, productById]);
 
   const filtered = useMemo(() => {
-    if (mode === 'scan') {
+    if (isScanMode(mode)) {
       if (scannedProduct) return [scannedProduct];
       return scannedListProducts;
     }
@@ -789,7 +790,7 @@ export default function InventoryAdjustmentPage() {
 
   const visibleProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q || mode === 'scan') return filtered;
+    if (!q || isScanMode(mode)) return filtered;
     return filtered.filter((product) =>
       product.name.toLowerCase().includes(q) ||
       (product.barcode ?? '').toLowerCase().includes(q) ||
@@ -823,12 +824,12 @@ export default function InventoryAdjustmentPage() {
   }, [scannedListProducts, countFilter, counts, inventoryCounts]);
 
   useEffect(() => {
-    const totalItems = mode === 'scan' ? filteredScannedList.length : listProducts.length;
+    const totalItems = isScanMode(mode) ? filteredScannedList.length : listProducts.length;
     setShowScrollBottom(totalItems >= 4);
   }, [mode, filteredScannedList.length, listProducts.length]);
 
   const scannedProductIds = useMemo(() => {
-    if (mode !== 'scan') return null;
+    if (!isScanMode(mode)) return null;
     const ids = new Set<string>();
     for (const id of Object.keys(counts)) {
       if (counts[id].trim() !== '') ids.add(id);
@@ -838,9 +839,9 @@ export default function InventoryAdjustmentPage() {
 
   const resetSelection = async () => {
     if (!inventorySession) return;
-    const selectionIds = mode === 'scan' ? scannedProductIds ?? [] : filtered.map((product) => product.id);
+    const selectionIds = isScanMode(mode) ? scannedProductIds ?? [] : filtered.map((product) => product.id);
     if (selectionIds.length === 0) return;
-    const selectionName = mode === 'scan' ? 'los productos escaneados' : `la selección de ${categories.find((category) => category.id === filterCat)?.name ?? 'esta categoría'}`;
+    const selectionName = isScanMode(mode) ? 'los productos escaneados' : `la selección de ${categories.find((category) => category.id === filterCat)?.name ?? 'esta categoría'}`;
     if (!window.confirm(`¿Abortar ${selectionName}? Solo se borrarán los conteos de estos productos; los demás conteos se conservan.`)) return;
     setSaving(true);
     setError(null);
@@ -1140,7 +1141,7 @@ export default function InventoryAdjustmentPage() {
     }
     setError(null);
     setAuthError(null);
-    const checkedIds = mode === 'scan' ? scannedProductIds ?? [] : filtered.map((product) => product.id);
+    const checkedIds = isScanMode(mode) ? scannedProductIds ?? [] : filtered.map((product) => product.id);
     setSaving(true);
     try {
       const unsavedIds = checkedIds.filter((id) => getRow(id)?.physical == null && (counts[id] ?? '').trim() !== '');
@@ -1188,7 +1189,7 @@ export default function InventoryAdjustmentPage() {
     if (validation.status === 'recount' && pendingCount === 0 && !saving) void validateSelection();
   }, [validation.status, pendingCount]);
 
-  const selectionProductIds = mode === 'scan' ? scannedProductIds ?? [] : filtered.map((product) => product.id);
+  const selectionProductIds = isScanMode(mode) ? scannedProductIds ?? [] : filtered.map((product) => product.id);
 
   const authorizationPayload = useMemo(() => {
     if (!inventorySession) return null;
@@ -1355,7 +1356,7 @@ export default function InventoryAdjustmentPage() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div className="group flex flex-col items-center rounded-2xl border-2 border-slate-200 bg-white p-8 text-center transition hover:border-blue-400 hover:shadow-lg">
             <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-blue-50 text-blue-600 transition group-hover:bg-blue-100">
               <ScanLine size={32} />
@@ -1374,6 +1375,15 @@ export default function InventoryAdjustmentPage() {
             <Button className="mt-4 w-full" onClick={() => selectMode('category')} disabled={starting}>
               Iniciar conteo
             </Button>
+          </div>
+
+          <div className="group flex flex-col items-center rounded-2xl border-2 border-slate-200 bg-white p-8 text-center transition hover:border-emerald-400 hover:shadow-lg">
+            <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 transition group-hover:bg-emerald-100">
+              <ScanLine size={32} />
+            </div>
+            <h3 className="text-lg font-bold text-slate-800">Auditoría</h3>
+            <p className="mt-2 text-sm text-slate-500">Escanea o captura el código de barras de cada producto para contarlo individualmente, igual que en la pantalla de venta.</p>
+            <Button className="mt-4 w-full" onClick={() => selectMode('audit_scan')} disabled={starting}>Iniciar conteo</Button>
           </div>
         </div>
 
@@ -1394,7 +1404,7 @@ export default function InventoryAdjustmentPage() {
                   <p className="mt-2">El cronómetro comenzará al aceptar y se pausará si sales, reanudándose desde donde quedó al continuar.</p>
                 </>
               )}
-              <p className="mt-2 font-medium">Método: {pendingMode === 'scan' ? 'Escaneo' : 'Por Categoría'}</p>
+              <p className="mt-2 font-medium">Método: {pendingMode === 'audit_scan' ? 'Auditoría' : pendingMode === 'scan' ? 'Escaneo' : 'Por Categoría'}</p>
             </div>
             <div className="flex flex-wrap justify-end gap-2">
               <Button variant="secondary" onClick={() => setStartConfirmOpen(false)}>Cancelar</Button>
@@ -1441,8 +1451,8 @@ export default function InventoryAdjustmentPage() {
             <span className="h-2 w-2 flex-shrink-0 animate-pulse rounded-full bg-blue-600" />
             <span className="font-mono text-sm sm:text-base font-bold text-blue-900">{formatElapsed(elapsedSeconds)}</span>
             <span className="truncate text-xs font-medium text-blue-700">
-              · {mode === 'scan'
-                ? (scanInputMethod === 'camera' ? 'Cámara' : scanInputMethod === 'reader' ? 'Lector' : 'Escaneo')
+              · {isScanMode(mode)
+                ? (scanInputMethod === 'camera' ? 'Cámara' : scanInputMethod === 'reader' ? 'Lector' : (mode === 'audit_scan' ? 'Auditoría' : 'Escaneo'))
                 : filterCat ? `${activeCatName} (${filtered.length})` : 'Por categoría'}
             </span>
           </div>
@@ -1524,7 +1534,7 @@ export default function InventoryAdjustmentPage() {
               <Button
                 variant="secondary"
                 onClick={() => void resetSelection()}
-                disabled={saving || (mode === 'scan' ? !scannedProductIds : filtered.length === 0)}
+                disabled={saving || (isScanMode(mode) ? !scannedProductIds : filtered.length === 0)}
                 className="text-xs px-2.5 py-1.5"
               >
                 <XCircle size={14} /> Abortar selección
@@ -1599,7 +1609,7 @@ export default function InventoryAdjustmentPage() {
         </div>
       )}
 
-      {mode === 'scan' && !scanInputMethod && (
+      {isScanMode(mode) && !scanInputMethod && (
         <Card className="mb-3 p-4">
           <div className="text-sm font-bold text-slate-800">¿Cómo vas a escanear este conteo?</div>
           <p className="mt-1 text-xs text-slate-500">Elige tu forma de escaneo para que el botón <strong>Siguiente</strong> regrese directo a la cámara o al cursor del lector.</p>
@@ -1624,7 +1634,7 @@ export default function InventoryAdjustmentPage() {
         </Card>
       )}
 
-      {mode === 'scan' && scanInputMethod && (
+      {isScanMode(mode) && scanInputMethod && (
         <div className="sticky top-1 z-20 mb-2.5 space-y-2">
           <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white/95 px-2.5 py-1 text-[11px] shadow-xs backdrop-blur-xs">
             <span className="font-semibold text-slate-700">
@@ -1879,7 +1889,7 @@ export default function InventoryAdjustmentPage() {
         </div>
       )}
 
-      {mode !== 'scan' && (
+      {!isScanMode(mode) && (
         <div className="mb-2.5">
           <SearchInput value={search} onChange={setSearch} placeholder="Buscar producto en la categoría..." />
         </div>
@@ -1908,7 +1918,7 @@ export default function InventoryAdjustmentPage() {
       )}
 
       <div ref={listContainerRef}>
-        {mode === 'scan' && filteredScannedList.length > 0 && (
+        {isScanMode(mode) && filteredScannedList.length > 0 && (
           <Card className="mb-4 overflow-hidden">
             <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-600">
               <span>Últimos escaneados ({filteredScannedList.length})</span>
