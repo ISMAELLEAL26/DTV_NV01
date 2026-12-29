@@ -13,7 +13,7 @@ export interface AuditScanPayload {
 }
 
 interface AuditModuleTabProps {
-  products: Product[];
+  products?: Product[];
   branchCode?: string;
   branchId?: string;
   onCommitScanAndAdjust?: (payload: AuditScanPayload) => Promise<{ requiresAuth?: boolean } | void>;
@@ -24,5 +24,6 @@ export default function AuditModuleTab({
   products,
   branchId,
 }: AuditModuleTabProps) {
-  return <AuditInventoryCloneTab branchId={branchId} products={products} />;
+  const safeProducts = Array.isArray(products) ? products : [];
+  return <AuditInventoryCloneTab branchId={branchId} products={safeProducts} />;
 }
