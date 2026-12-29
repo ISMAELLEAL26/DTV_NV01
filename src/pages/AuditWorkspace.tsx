@@ -377,7 +377,6 @@ export default function AuditWorkspace({
         });
       }
 
-      // Si estaba en cola de reconteo, marcarlo como recontado
       if (recountQueue.includes(scannedProduct.id)) {
         setRecountDoneIds((prev) => Array.from(new Set([...prev, scannedProduct.id])));
         setRecountQueue((prev) => prev.filter((id) => id !== scannedProduct.id));
@@ -446,8 +445,7 @@ export default function AuditWorkspace({
     });
     const csv = [headers, ...rows]
       .map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
-      .join('
-');
+      .join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -479,7 +477,6 @@ export default function AuditWorkspace({
 
   return (
     <div className="device-page space-y-4 p-3 sm:p-6 pb-28">
-      {/* Encabezado Dashboard de Auditoría */}
       <div className="rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-white to-blue-50 p-4 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -522,7 +519,6 @@ export default function AuditWorkspace({
           </div>
         </div>
 
-        {/* Barra de cobertura */}
         <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
           <div
             className="h-full rounded-full bg-emerald-600 transition-all duration-300"
@@ -530,7 +526,6 @@ export default function AuditWorkspace({
           />
         </div>
 
-        {/* Control por mueble / ubicación + auto-ajuste */}
         <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
           <label className="flex flex-col text-xs font-semibold text-slate-700">
             Mueble / pasillo actual
@@ -569,7 +564,6 @@ export default function AuditWorkspace({
         </div>
       </div>
 
-      {/* KPIs del Dashboard */}
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
         <Card className="p-3">
           <div className="text-[11px] font-semibold uppercase text-slate-500">En stock (teórico &gt; 0)</div>
@@ -593,7 +587,6 @@ export default function AuditWorkspace({
         </Card>
       </div>
 
-      {/* Selector Cámara / Lector (igual a Escaneo manual) */}
       {!scanMethod ? (
         <Card className="p-4">
           <div className="text-sm font-bold text-slate-800">Elige cómo escanear el {furnitureLabel}</div>
@@ -717,7 +710,6 @@ export default function AuditWorkspace({
         </Card>
       )}
 
-      {/* Pestañas de control de auditoría */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-1.5">
           <button
@@ -775,7 +767,6 @@ export default function AuditWorkspace({
 
       <SearchInput value={search} onChange={setSearch} placeholder="Filtrar lista por nombre, SKU o código..." />
 
-      {/* Lista de productos según pestaña */}
       <Card className="overflow-hidden">
         <div className="max-h-[48vh] overflow-y-auto divide-y divide-slate-100">
           {tabList.length === 0 ? (
@@ -828,7 +819,6 @@ export default function AuditWorkspace({
         </div>
       </Card>
 
-      {/* Barra inferior de cierre: Reconteo al final + Validar + Autorizar */}
       <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur-xs">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
           <div className="text-xs text-slate-600">
@@ -849,7 +839,6 @@ export default function AuditWorkspace({
         </div>
       </div>
 
-      {/* Modal de reconteo inteligente al final */}
       <Modal
         open={recountModalOpen}
         onClose={() => setRecountModalOpen(false)}
