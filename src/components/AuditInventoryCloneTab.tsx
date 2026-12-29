@@ -80,10 +80,22 @@ const COUNT_FILTERS: Array<{ id: CountFilter; label: string }> = [
   { id: 'pending', label: 'Pendientes' },
 ];
 
-const byProductName = (a: Product, b: Product) => a.name.localeCompare(b.name, 'es');
+const byProductName = (a: Product, b: Product) =>
+  String(a?.name ?? '').localeCompare(String(b?.name ?? ''), 'es');
 
 function toSafeArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
+}
+
+function toSafeStringMap(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof v === 'string' || typeof v === 'number') {
+      out[k] = String(v);
+    }
+  }
+  return out;
 }
 
 function readTimerState(sessionId: string): number {
@@ -91,8 +103,10 @@ function readTimerState(sessionId: string): number {
   try {
     const raw = window.localStorage.getItem(`${TIMER_PREFIX}${sessionId}`);
     if (!raw) return 0;
-    const parsed = JSON.parse(raw) as { accumulatedSeconds?: number };
-    return typeof parsed?.accumulatedSeconds === 'number' && parsed.accumulatedSeconds >= 0
+    const parsed = JSON.parse(raw) as { accumulatedSeconds?: unknown };
+    return typeof parsed?.accumulatedSeconds === 'number' &&
+      Number.isFinite(parsed.accumulatedSeconds) &&
+      parsed.accumulatedSeconds >= 0
       ? Math.floor(parsed.accumulatedSeconds)
       : 0;
   } catch {
@@ -105,7 +119,10 @@ function writeTimerState(sessionId: string, seconds: number): void {
   try {
     window.localStorage.setItem(
       `${TIMER_PREFIX}${sessionId}`,
-      JSON.stringify({ accumulatedSeconds: Math.max(0, Math.floor(seconds)), updatedAt: new Date().toISOString() })
+      JSON.stringify({
+        accumulatedSeconds: Math.max(0, Math.floor(seconds)),
+        updatedAt: new Date().toISOString(),
+      })
     );
   } catch {
     // ignore
@@ -119,12 +136,12 @@ function isSessionExpiredForResume(session: InventorySession): boolean {
 
 function ProductThumb({ product, size = 'md' }: { product: Product; size?: 'sm' | 'md' }) {
   const [imgError, setImgError] = useState(false);
-  const src =
-    (product as Product & { image_url?: string | null; photo_url?: string | null; image?: string | null })
-      .image_url ??
-    (product as Product & { photo_url?: string | null }).photo_url ??
-    (product as Product & { image?: string | null }).image ??
-    null;
+  const row = product as Product & {
+    image_url?: string | null;
+    photo_url?: string | null;
+    image?: string | null;
+  };
+  const src = row?.image_url ?? row?.photo_url ?? row?.image ?? null;
   const dims = size === 'sm' ? 'h-9 w-9 rounded-lg' : 'h-12 w-12 rounded-xl';
 
   useEffect(() => {
@@ -143,7 +160,9 @@ function ProductThumb({ product, size = 'md' }: { product: Product; size?: 'sm' 
   }
 
   return (
-    <div className={`${dims} flex flex-shrink-0 items-center justify-center border border-slate-200 bg-slate-100 text-slate-400`}>
+    <div
+      className={`${dims} flex flex-shrink-0 items-center justify-center border border-slate-200 bg-slate-100 text-slate-400`}
+    >
       <Package size={size === 'sm' ? 16 : 20} />
     </div>
   );
@@ -156,16 +175,31 @@ export default function AuditInventoryCloneTab({
   branchId?: string;
   products?: Product[];
 }) {
-  const { branches: rawBranches, currentBranch, hasPermission } = useAuth();
-  const branches = useMemo(() => toSafeArray<{ id: string; name: string }>(rawBranches), [rawBranches]);
+  const auth = useAuth() as {
+    branches?: unknown;
+    currentBranch?: { id?: string; name?: string } | null;
+    hasPermission?: (perm: string) => boolean;
+  };
+  const branches = useMemo(
+    () => toSafeArray<{ id: string; name: string }>(auth?.branches),
+    [auth?.branches]
+  );
+  const currentBranch = auth?.currentBranch ?? null;
+  const hasPermission = useCallback(
+    (perm: string) => (typeof auth?.hasPermission === 'function' ? Boolean(auth.hasPermission(perm)) : false),
+    [auth]
+  );
 
-  const [products, setProducts] = useState<Product[]>(() => toSafeArray<Product>(externalProducts));
+  const safeExternalProducts = useMemo(() => toSafeArray<Product>(externalProducts), [externalProducts]);
+  const [products, setProducts] = useState<Product[]>(safeExternalProducts);
   const [categories, setCategories] = useState<Category[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
-  const [stockLocationByProduct, setStockLocationByProduct] = useState>(() => new Map());
+  const [stockLocationByProduct, setStockLocationByProduct] = useState>(
+    () => new Map()
+  );
   const [inventorySession, setInventorySession] = useState<InventorySession | null>(null);
   const [inventoryCounts, setInventoryCounts] = useState<InventoryCount[]>([]);
-  const [loading, setLoading] = useState(!externalProducts?.length);
+  const [loading, setLoading] = useState(safeExternalProducts.length === 0);
   const [starting, setStarting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -197,6 +231,7 @@ export default function AuditInventoryCloneTab({
 
   const scanRef = useRef<HTMLInputElement | null>(null);
   const qtyInputRef = useRef<HTMLInputElement | null>(null);
+  const catQtyInputRef = useRef<HTMLInputElement | null>(null);
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const topAnchorRef = useRef<HTMLDivElement | null>(null);
   const toastTimer = useRef(0);
@@ -214,22 +249,22 @@ export default function AuditInventoryCloneTab({
   }, []);
 
   useEffect(() => {
-    if (Array.isArray(externalProducts) && externalProducts.length > 0) {
-      setProducts(externalProducts);
+    if (safeExternalProducts.length > 0) {
+      setProducts(safeExternalProducts);
     }
-  }, [externalProducts]);
+  }, [safeExternalProducts]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setLoading(true);
       try {
-        const hasExternalProducts = Array.isArray(externalProducts) && externalProducts.length > 0;
+        const hasExternal = safeExternalProducts.length > 0;
         const queries: Promise<unknown>[] = [
           supabase.from('categories').select('*').order('name'),
           supabase.from('locations').select('*').eq('active', true).order('name'),
         ];
-        if (!hasExternalProducts) {
+        if (!hasExternal) {
           queries.unshift(
             supabase
               .from('products')
@@ -242,12 +277,12 @@ export default function AuditInventoryCloneTab({
         }
         const results = await Promise.all(queries);
         if (cancelled) return;
-        if (!hasExternalProducts) {
+        if (!hasExternal) {
           const prodRes = results[0] as { data?: unknown };
           setProducts(toSafeArray<Product>(prodRes?.data));
         }
-        const catRes = results[hasExternalProducts ? 0 : 1] as { data?: unknown };
-        const locRes = results[hasExternalProducts ? 1 : 2] as { data?: unknown };
+        const catRes = results[hasExternal ? 0 : 1] as { data?: unknown };
+        const locRes = results[hasExternal ? 1 : 2] as { data?: unknown };
         setCategories(toSafeArray<Category>(catRes?.data));
         setLocations(toSafeArray<Location>(locRes?.data));
       } catch {
@@ -259,7 +294,7 @@ export default function AuditInventoryCloneTab({
     return () => {
       cancelled = true;
     };
-  }, [externalProducts]);
+  }, [safeExternalProducts]);
 
   useEffect(() => {
     if (!selectedBranchId) return;
@@ -271,7 +306,7 @@ export default function AuditInventoryCloneTab({
         .eq('branch_id', selectedBranchId)
         .not('location_id', 'is', null);
       if (!cancelled) {
-        const rows = toSafeArray<{ product_id: string; location_id: string }>(data);
+        const rows = toSafeArray<{ product_id?: string; location_id?: string }>(data);
         const nextMap = new Map<string, string>();
         for (const r of rows) {
           if (r?.product_id && r?.location_id) {
@@ -309,36 +344,46 @@ export default function AuditInventoryCloneTab({
     const rows = toSafeArray<InventoryCount>(rawRows);
     setInventorySession(session);
     setInventoryCounts(rows);
-    const dbCounts = Object.fromEntries(
-      rows.filter((r) => r.physical != null).map((r) => [r.product_id, String(r.physical)])
-    );
+
+    const dbCounts: Record<string, string> = {};
+    for (const r of rows) {
+      if (r?.product_id && r?.physical != null) {
+        dbCounts[r.product_id] = String(r.physical);
+      }
+    }
+
     let mergedCounts = dbCounts;
     let restoredOrder: string[] = [];
     try {
       const rawDraft = window.localStorage.getItem(`audit_inv_draft_${session.id}`);
       if (rawDraft) {
         const parsed = JSON.parse(rawDraft) as { counts?: unknown; scanOrder?: unknown };
-        if (parsed?.counts && typeof parsed.counts === 'object' && !Array.isArray(parsed.counts)) {
-          mergedCounts = { ...dbCounts, ...(parsed.counts as Record<string, string>) };
-        }
-        restoredOrder = toSafeArray<string>(parsed?.scanOrder);
+        mergedCounts = { ...dbCounts, ...toSafeStringMap(parsed?.counts) };
+        restoredOrder = toSafeArray<string>(parsed?.scanOrder).filter((x) => typeof x === 'string');
       }
     } catch {
       // ignore
     }
+
+    const orderSet = new Set<string>([...restoredOrder, ...Object.keys(mergedCounts)]);
     setCounts(mergedCounts);
-    setScanOrder(Array.from(new Set([...restoredOrder, ...Object.keys(mergedCounts)])));
-    const savedSec = readTimerState(session.id);
-    setElapsedSeconds(savedSec);
+    setScanOrder(Array.from(orderSet));
+    setElapsedSeconds(readTimerState(session.id));
     setTimerRunning(session.status !== 'closed');
   }, []);
 
   useEffect(() => {
     if (!inventorySession?.id) return;
     try {
-      window.localStorage.setItem(`audit_inv_draft_${inventorySession.id}`, JSON.stringify({ counts, scanOrder }));
-      if (selectedBranchId && Object.values(counts).some((v) => v?.trim() !== '')) {
-        window.localStorage.setItem(`${BACKUP_PREFIX}${selectedBranchId}`, JSON.stringify({ savedAt: new Date().toISOString(), counts }));
+      window.localStorage.setItem(
+        `audit_inv_draft_${inventorySession.id}`,
+        JSON.stringify({ counts, scanOrder })
+      );
+      if (selectedBranchId && Object.values(counts).some((v) => String(v ?? '').trim() !== '')) {
+        window.localStorage.setItem(
+          `${BACKUP_PREFIX}${selectedBranchId}`,
+          JSON.stringify({ savedAt: new Date().toISOString(), counts })
+        );
       }
     } catch {
       // ignore
@@ -392,20 +437,19 @@ export default function AuditInventoryCloneTab({
     setError(null);
     setPendingMode(selected);
     setStartConfirmOpen(true);
-    if (selectedBranchId) {
-      const { data: openSession } = await supabase
-        .from('inventory_sessions')
-        .select('*')
-        .eq('branch_id', selectedBranchId)
-        .in('status', ['open', 'authorization_requested'])
-        .order('started_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (openSession && !isSessionExpiredForResume(openSession as InventorySession)) {
-        setPendingSessionForResume(openSession as InventorySession);
-      } else {
-        setPendingSessionForResume(null);
-      }
+    if (!selectedBranchId) return;
+    const { data: openSession } = await supabase
+      .from('inventory_sessions')
+      .select('*')
+      .eq('branch_id', selectedBranchId)
+      .in('status', ['open', 'authorization_requested'])
+      .order('started_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (openSession && !isSessionExpiredForResume(openSession as InventorySession)) {
+      setPendingSessionForResume(openSession as InventorySession);
+    } else {
+      setPendingSessionForResume(null);
     }
   };
 
@@ -413,7 +457,10 @@ export default function AuditInventoryCloneTab({
     if (!pendingMode || !pendingSessionForResume) return;
     setStarting(true);
     try {
-      const { data: rows } = await supabase.from('inventory_counts').select('*').eq('session_id', pendingSessionForResume.id);
+      const { data: rows } = await supabase
+        .from('inventory_counts')
+        .select('*')
+        .eq('session_id', pendingSessionForResume.id);
       setMode(pendingMode);
       setStartConfirmOpen(false);
       setHeaderCollapsed(true);
@@ -428,7 +475,9 @@ export default function AuditInventoryCloneTab({
     setStarting(true);
     try {
       if (pendingSessionForResume?.id) {
-        await supabase.functions.invoke('authorize-inventory', { body: { action: 'close_all_sessions' } }).catch(() => null);
+        await supabase.functions
+          .invoke('authorize-inventory', { body: { action: 'close_all_sessions' } })
+          .catch(() => null);
       }
       setMode(pendingMode);
       setScanInputMethod(null);
@@ -445,16 +494,29 @@ export default function AuditInventoryCloneTab({
   };
 
   const safeProducts = useMemo(() => toSafeArray<Product>(products), [products]);
-  const countMap = useMemo(() => new Map(inventoryCounts.map((r) => [r.product_id, r])), [inventoryCounts]);
-  const productById = useMemo(() => new Map(safeProducts.map((p) => [p.id, p])), [safeProducts]);
+  const safeCategories = useMemo(() => toSafeArray<Category>(categories), [categories]);
+  const safeLocations = useMemo(() => toSafeArray<Location>(locations), [locations]);
+  const safeCounts = useMemo(() => toSafeArray<InventoryCount>(inventoryCounts), [inventoryCounts]);
+
+  const countMap = useMemo(
+    () => new Map(safeCounts.filter((r) => r?.product_id).map((r) => [r.product_id, r])),
+    [safeCounts]
+  );
+  const productById = useMemo(
+    () => new Map(safeProducts.filter((p) => p?.id).map((p) => [p.id, p])),
+    [safeProducts]
+  );
 
   const categoryProducts = useMemo(
-    () => (mode === 'category' && filterCat ? safeProducts.filter((p) => p.category_id === filterCat).sort(byProductName) : []),
+    () =>
+      mode === 'category' && filterCat
+        ? safeProducts.filter((p) => p.category_id === filterCat).sort(byProductName)
+        : [],
     [safeProducts, mode, filterCat]
   );
 
   const stageDefinitions = useMemo(() => {
-    const branchLocations = locations.filter((l) => l.branch_id === selectedBranchId);
+    const branchLocations = safeLocations.filter((l) => l.branch_id === selectedBranchId);
     const stages = branchLocations
       .map((l) => ({
         id: l.id,
@@ -462,12 +524,17 @@ export default function AuditInventoryCloneTab({
         products: categoryProducts.filter((p) => stockLocationByProduct.get(p.id) === l.id).sort(byProductName),
       }))
       .filter((s) => s.products.length > 0);
-    const unassigned = categoryProducts.filter((p) => !stockLocationByProduct.has(p.id)).sort(byProductName);
-    if (unassigned.length > 0) stages.push({ id: UNASSIGNED_STAGE, name: 'Sin ubicación asignada', products: unassigned });
+    const unassigned = categoryProducts
+      .filter((p) => !stockLocationByProduct.has(p.id))
+      .sort(byProductName);
+    if (unassigned.length > 0) {
+      stages.push({ id: UNASSIGNED_STAGE, name: 'Sin ubicación asignada', products: unassigned });
+    }
     return stages;
-  }, [locations, categoryProducts, stockLocationByProduct, selectedBranchId]);
+  }, [safeLocations, categoryProducts, stockLocationByProduct, selectedBranchId]);
 
-  const activeLocationId = scope === 'location' && activeStage && activeStage !== UNASSIGNED_STAGE ? activeStage : undefined;
+  const activeLocationId =
+    scope === 'location' && activeStage && activeStage !== UNASSIGNED_STAGE ? activeStage : undefined;
 
   const scannedListProducts = useMemo(() => {
     if (mode !== 'scan') return [];
@@ -475,7 +542,7 @@ export default function AuditInventoryCloneTab({
     const out: Product[] = [];
     for (const id of scanOrder) {
       if (seen.has(id)) continue;
-      if (counts[id]?.trim() || countMap.get(id)?.physical != null) {
+      if (String(counts[id] ?? '').trim() || countMap.get(id)?.physical != null) {
         const p = productById.get(id);
         if (p) {
           seen.add(id);
@@ -491,7 +558,9 @@ export default function AuditInventoryCloneTab({
     if (mode === 'category') {
       const inCat = safeProducts.filter((p) => p.category_id === filterCat);
       if (scope !== 'location') return inCat.sort(byProductName);
-      return inCat.filter((p) => (stockLocationByProduct.get(p.id) ?? UNASSIGNED_STAGE) === activeStage).sort(byProductName);
+      return inCat
+        .filter((p) => (stockLocationByProduct.get(p.id) ?? UNASSIGNED_STAGE) === activeStage)
+        .sort(byProductName);
     }
     return [];
   }, [mode, scannedProduct, scannedListProducts, safeProducts, filterCat, scope, activeStage, stockLocationByProduct]);
@@ -501,25 +570,37 @@ export default function AuditInventoryCloneTab({
       ? filtered[Math.min(Math.max(0, categoryIndex), filtered.length - 1)] ?? null
       : null;
 
-  const getRow = (id: string) => countMap.get(id);
-  const getTheoretical = (id: string) => getRow(id)?.theoretical ?? 0;
-  const isCounted = (id: string) => counts[id] != null && counts[id].trim() !== '';
-  const getPhysical = (id: string) => Number(counts[id] ?? 0);
-  const getDifference = (id: string) => getPhysical(id) - getTheoretical(id);
+  const getRow = useCallback((id: string) => countMap.get(id), [countMap]);
+  const getTheoretical = useCallback((id: string) => Number(getRow(id)?.theoretical ?? 0), [getRow]);
+  const isCounted = useCallback(
+    (id: string) => counts[id] != null && String(counts[id]).trim() !== '',
+    [counts]
+  );
+  const getPhysical = useCallback((id: string) => Number(counts[id] ?? 0), [counts]);
+  const getDifference = useCallback(
+    (id: string) => getPhysical(id) - getTheoretical(id),
+    [getPhysical, getTheoretical]
+  );
 
-  const pendingCount = useMemo(() => filtered.filter((p) => !isCounted(p.id)).length, [filtered, counts]);
-  const matchedCount = useMemo(() => filtered.filter((p) => isCounted(p.id) && getDifference(p.id) === 0).length, [filtered, counts, countMap]);
-  const mismatchCount = useMemo(() => filtered.filter((p) => isCounted(p.id) && getDifference(p.id) !== 0).length, [filtered, counts, countMap]);
+  const pendingCount = useMemo(() => filtered.filter((p) => !isCounted(p.id)).length, [filtered, isCounted]);
+  const matchedCount = useMemo(
+    () => filtered.filter((p) => isCounted(p.id) && getDifference(p.id) === 0).length,
+    [filtered, isCounted, getDifference]
+  );
+  const mismatchCount = useMemo(
+    () => filtered.filter((p) => isCounted(p.id) && getDifference(p.id) !== 0).length,
+    [filtered, isCounted, getDifference]
+  );
 
   const visibleProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q || mode === 'scan') return filtered;
     return filtered.filter(
       (p) =>
-        p.name.toLowerCase().includes(q) ||
-        (p.barcode ?? '').toLowerCase().includes(q) ||
-        (p.barcode_2 ?? '').toLowerCase().includes(q) ||
-        (p.sku ?? '').toLowerCase().includes(q)
+        String(p.name ?? '').toLowerCase().includes(q) ||
+        String(p.barcode ?? '').toLowerCase().includes(q) ||
+        String(p.barcode_2 ?? '').toLowerCase().includes(q) ||
+        String(p.sku ?? '').toLowerCase().includes(q)
     );
   }, [filtered, search, mode]);
 
@@ -535,14 +616,14 @@ export default function AuditInventoryCloneTab({
         if (countFilter === 'negative') return d < 0;
         return d === 0;
       }),
-    [visibleProducts, countFilter, counts, countMap]
+    [visibleProducts, countFilter, getRow, isCounted, getDifference]
   );
 
   const selectionProductIds = useMemo(() => {
     if (mode === 'scan') {
       const ids = new Set<string>();
       for (const [id, v] of Object.entries(counts)) {
-        if (v.trim() !== '') ids.add(id);
+        if (String(v ?? '').trim() !== '') ids.add(id);
       }
       return Array.from(ids);
     }
@@ -550,7 +631,7 @@ export default function AuditInventoryCloneTab({
   }, [mode, counts, filtered]);
 
   const savePhysical = async (productId: string, rawValue?: string): Promise<boolean> => {
-    const value = (rawValue ?? counts[productId] ?? '').trim();
+    const value = String(rawValue ?? counts[productId] ?? '').trim();
     if (!inventorySession || value === '') return false;
     const physical = Number(value);
     if (!Number.isFinite(physical) || physical < 0) {
@@ -570,19 +651,19 @@ export default function AuditInventoryCloneTab({
   };
 
   const handleScan = (codeArg?: string) => {
-    const code = (codeArg ?? scanInput).trim().toLowerCase();
+    const code = String(codeArg ?? scanInput).trim().toLowerCase();
     if (!code) return;
     const found = safeProducts.find(
       (p) =>
-        (p.barcode ?? '').toLowerCase() === code ||
-        (p.barcode_2 ?? '').toLowerCase() === code ||
-        (p.sku ?? '').toLowerCase() === code
+        String(p.barcode ?? '').toLowerCase() === code ||
+        String(p.barcode_2 ?? '').toLowerCase() === code ||
+        String(p.sku ?? '').toLowerCase() === code
     );
     if (found) {
       setScannedProduct(found);
       setScanOrder((prev) => [found.id, ...prev.filter((id) => id !== found.id)]);
       setCounts((prev) => {
-        if (prev[found.id] != null && prev[found.id].trim() !== '') return prev;
+        if (prev[found.id] != null && String(prev[found.id]).trim() !== '') return prev;
         const existing = countMap.get(found.id);
         return { ...prev, [found.id]: existing?.physical != null ? String(existing.physical) : '' };
       });
@@ -599,7 +680,7 @@ export default function AuditInventoryCloneTab({
 
   const handleSingleNext = async () => {
     if (!scannedProduct || saving) return;
-    const rawVal = (counts[scannedProduct.id] ?? '').trim();
+    const rawVal = String(counts[scannedProduct.id] ?? '').trim();
     if (rawVal === '') {
       setError('Escribe la cantidad física antes de pasar a Siguiente.');
       qtyInputRef.current?.focus();
@@ -615,11 +696,17 @@ export default function AuditInventoryCloneTab({
     setError(null);
     const prod = scannedProduct;
     try {
-      await savePhysical(prod.id, rawVal);
+      const ok = await savePhysical(prod.id, rawVal);
+      if (!ok) return;
       setInventoryCounts((prev) =>
-        prev.map((r) =>
+        toSafeArray<InventoryCount>(prev).map((r) =>
           r.product_id === prod.id
-            ? { ...r, physical: parsed, difference: parsed - getTheoretical(prod.id), counted_at: new Date().toISOString() }
+            ? {
+                ...r,
+                physical: parsed,
+                difference: parsed - getTheoretical(prod.id),
+                counted_at: new Date().toISOString(),
+              }
             : r
         )
       );
@@ -635,30 +722,39 @@ export default function AuditInventoryCloneTab({
 
   const handleCategoryNext = async () => {
     if (!currentCategoryProduct || saving) return;
-    const rawVal = (counts[currentCategoryProduct.id] ?? '').trim();
+    const rawVal = String(counts[currentCategoryProduct.id] ?? '').trim();
     if (rawVal === '') {
       setError('Escribe la cantidad física antes de pasar a Siguiente.');
+      catQtyInputRef.current?.focus();
       return;
     }
     const parsed = Number(rawVal);
     if (!Number.isFinite(parsed) || parsed < 0) {
       setError('La cantidad física debe ser un número válido.');
+      catQtyInputRef.current?.focus();
       return;
     }
     setSaving(true);
     setError(null);
     const prod = currentCategoryProduct;
     try {
-      await savePhysical(prod.id, rawVal);
+      const ok = await savePhysical(prod.id, rawVal);
+      if (!ok) return;
       setInventoryCounts((prev) =>
-        prev.map((r) =>
+        toSafeArray<InventoryCount>(prev).map((r) =>
           r.product_id === prod.id
-            ? { ...r, physical: parsed, difference: parsed - getTheoretical(prod.id), counted_at: new Date().toISOString() }
+            ? {
+                ...r,
+                physical: parsed,
+                difference: parsed - getTheoretical(prod.id),
+                counted_at: new Date().toISOString(),
+              }
             : r
         )
       );
       if (categoryIndex + 1 < filtered.length) {
         setCategoryIndex((i) => i + 1);
+        window.setTimeout(() => catQtyInputRef.current?.focus(), 60);
       } else {
         setCategoryFinished(true);
         showToast('Ya se ha terminado el conteo de esta categoría');
@@ -688,7 +784,11 @@ export default function AuditInventoryCloneTab({
       const freshCounts = toSafeArray<InventoryCount>(freshRes?.counts);
       if (freshCounts.length > 0) {
         setInventoryCounts(freshCounts);
-        setCounts(Object.fromEntries(freshCounts.filter((r) => r.physical != null).map((r) => [r.product_id, String(r.physical)])));
+        const nextCounts: Record<string, string> = {};
+        for (const r of freshCounts) {
+          if (r?.product_id && r?.physical != null) nextCounts[r.product_id] = String(r.physical);
+        }
+        setCounts(nextCounts);
       }
       setCategoryFinished(true);
       showToast('Selección contada con existencia del sistema');
@@ -707,8 +807,10 @@ export default function AuditInventoryCloneTab({
       });
       const resetSet = new Set(selectionProductIds);
       setCounts((prev) => {
-        const next = { ...prev };
-        for (const id of resetSet) delete next[id];
+        const next: Record<string, string> = {};
+        for (const [id, v] of Object.entries(prev)) {
+          if (!resetSet.has(id)) next[id] = v;
+        }
         return next;
       });
       setScanOrder((prev) => prev.filter((id) => !resetSet.has(id)));
@@ -720,7 +822,7 @@ export default function AuditInventoryCloneTab({
 
   const saveAndAdjustDirect = async () => {
     if (!inventorySession || saving) return;
-    const countedIds = selectionProductIds.filter((id) => (counts[id] ?? '').trim() !== '');
+    const countedIds = selectionProductIds.filter((id) => String(counts[id] ?? '').trim() !== '');
     if (countedIds.length === 0) {
       setError('No hay productos contados para guardar y ajustar.');
       return;
@@ -731,7 +833,7 @@ export default function AuditInventoryCloneTab({
     try {
       for (const id of countedIds) {
         const row = getRow(id);
-        const raw = counts[id].trim();
+        const raw = String(counts[id] ?? '').trim();
         if (row?.physical == null || String(row.physical) !== raw) {
           const ok = await savePhysical(id, raw);
           if (!ok) return;
@@ -787,8 +889,13 @@ export default function AuditInventoryCloneTab({
   if (mode === 'category' && filterCat && scope === 'location' && !inventorySession) {
     return (
       <LocationStageHub
-        categoryName={categories.find((c) => c.id === filterCat)?.name ?? ''}
-        stages={stageDefinitions.map((s) => ({ id: s.id, name: s.name, total: s.products.length, done: completedStages.includes(s.id) }))}
+        categoryName={safeCategories.find((c) => c.id === filterCat)?.name ?? ''}
+        stages={stageDefinitions.map((s) => ({
+          id: s.id,
+          name: s.name,
+          total: s.products.length,
+          done: completedStages.includes(s.id),
+        }))}
         starting={starting}
         error={error}
         onStart={(stageId) => {
@@ -850,7 +957,8 @@ export default function AuditInventoryCloneTab({
         <Modal open={startConfirmOpen} onClose={() => setStartConfirmOpen(false)} title="Confirmar conteo" size="sm">
           <div className="space-y-4 text-sm">
             <p>
-              Método: <strong>{pendingMode === 'scan' ? 'Escaneo' : 'Por Categoría'}</strong> · Sucursal: <strong>{selectedBranch?.name ?? ''}</strong>
+              Método: <strong>{pendingMode === 'scan' ? 'Escaneo' : 'Por Categoría'}</strong> · Sucursal:{' '}
+              <strong>{selectedBranch?.name ?? ''}</strong>
             </p>
             <div className="flex flex-wrap justify-end gap-2">
               <Button variant="secondary" onClick={() => setStartConfirmOpen(false)}>Cancelar</Button>
@@ -904,7 +1012,11 @@ export default function AuditInventoryCloneTab({
               <RotateCcw size={14} /> Salir y pausar reloj
             </Button>
             {mode === 'category' && filterCat && (
-              <Button variant="secondary" onClick={() => { setFilterCat(''); setScope(null); }} className="text-xs px-2.5 py-1.5">
+              <Button
+                variant="secondary"
+                onClick={() => { setFilterCat(''); setScope(null); }}
+                className="text-xs px-2.5 py-1.5"
+              >
                 <Layers size={14} /> Cambiar categoría
               </Button>
             )}
@@ -966,7 +1078,11 @@ export default function AuditInventoryCloneTab({
                   autoFocus={scanInputMethod === 'reader'}
                 />
                 {scanInputMethod === 'camera' ? (
-                  <button type="button" onClick={() => setScannerOpen(true)} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white">
+                  <button
+                    type="button"
+                    onClick={() => setScannerOpen(true)}
+                    className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white"
+                  >
                     Cámara
                   </button>
                 ) : (
@@ -981,7 +1097,8 @@ export default function AuditInventoryCloneTab({
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-bold text-slate-800">{scannedProduct.name}</div>
                   <div className="text-[11px] text-slate-500">
-                    Teórica: <strong>{getTheoretical(scannedProduct.id)}</strong> · Dif: <strong>{isCounted(scannedProduct.id) ? getDifference(scannedProduct.id) : '—'}</strong>
+                    Teórica: <strong>{getTheoretical(scannedProduct.id)}</strong> · Dif:{' '}
+                    <strong>{isCounted(scannedProduct.id) ? getDifference(scannedProduct.id) : '—'}</strong>
                   </div>
                 </div>
               </div>
@@ -1015,14 +1132,21 @@ export default function AuditInventoryCloneTab({
 
       {mode === 'category' && !filterCat ? (
         <CategoryInventoryGrid
-          categories={categories}
+          categories={safeCategories}
           products={safeProducts}
           isCounted={isCounted}
-          onSelect={(categoryId) => { setFilterCat(categoryId); setSearch(''); setScope(null); setActiveStage(null); setCategoryIndex(0); setCategoryFinished(false); }}
+          onSelect={(categoryId) => {
+            setFilterCat(categoryId);
+            setSearch('');
+            setScope(null);
+            setActiveStage(null);
+            setCategoryIndex(0);
+            setCategoryFinished(false);
+          }}
         />
       ) : mode === 'category' && !scope ? (
         <CategoryScopePicker
-          categoryName={categories.find((c) => c.id === filterCat)?.name ?? ''}
+          categoryName={safeCategories.find((c) => c.id === filterCat)?.name ?? ''}
           total={categoryProducts.length}
           locationNames={stageDefinitions.filter((s) => s.id !== UNASSIGNED_STAGE).map((s) => s.name)}
           onSelect={(chosen) => { setScope(chosen); setCategoryIndex(0); setCategoryFinished(false); }}
@@ -1051,6 +1175,7 @@ export default function AuditInventoryCloneTab({
                   <ArrowLeft size={15} /> Anterior
                 </button>
                 <input
+                  ref={catQtyInputRef}
                   type="number"
                   inputMode="decimal"
                   min="0"
@@ -1131,7 +1256,17 @@ export default function AuditInventoryCloneTab({
                             onBlur={() => void savePhysical(p.id)}
                             placeholder="0"
                           />
-                          <span className={`w-12 text-right font-bold ${!filled ? 'text-amber-600' : diff < 0 ? 'text-red-600' : diff > 0 ? 'text-emerald-600' : 'text-slate-600'}`}>
+                          <span
+                            className={`w-12 text-right font-bold ${
+                              !filled
+                                ? 'text-amber-600'
+                                : diff < 0
+                                  ? 'text-red-600'
+                                  : diff > 0
+                                    ? 'text-emerald-600'
+                                    : 'text-slate-600'
+                            }`}
+                          >
                             {filled ? (diff > 0 ? `+${diff}` : diff) : '—'}
                           </span>
                         </div>
@@ -1147,10 +1282,18 @@ export default function AuditInventoryCloneTab({
 
       {listProducts.length >= 4 && (
         <div className="fixed bottom-20 right-3 z-40 flex flex-col gap-2">
-          <button type="button" onClick={() => topAnchorRef.current?.scrollIntoView({ behavior: 'smooth' })} className="flex h-10 w-10 items-center justify-center rounded-full border bg-white shadow-md">
+          <button
+            type="button"
+            onClick={() => topAnchorRef.current?.scrollIntoView({ behavior: 'smooth' })}
+            className="flex h-10 w-10 items-center justify-center rounded-full border bg-white shadow-md"
+          >
             <ArrowUp size={18} />
           </button>
-          <button type="button" onClick={() => listContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })} className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-600 text-white shadow-md">
+          <button
+            type="button"
+            onClick={() => listContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })}
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-600 text-white shadow-md"
+          >
             <ArrowDown size={18} />
           </button>
         </div>
