@@ -88,14 +88,11 @@ function playNotificationSound() {
 function playTone(ctx: AudioContext) {
   try {
     const now = ctx.currentTime;
-
-    // Three-tone ascending notification (like a gentle chime)
     const notes = [
-      { freq: 659.25, start: 0, dur: 0.15 },     // E5
-      { freq: 783.99, start: 0.12, dur: 0.15 },  // G5
-      { freq: 1046.50, start: 0.24, dur: 0.25 },  // C6
+      { freq: 659.25, start: 0, dur: 0.15 },
+      { freq: 783.99, start: 0.12, dur: 0.15 },
+      { freq: 1046.50, start: 0.24, dur: 0.25 },
     ];
-
     for (const note of notes) {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -129,7 +126,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   useEffect(() => { usersRef.current = users; }, [users]);
   useEffect(() => { activeConvRef.current = activeConversationId; }, [activeConversationId]);
 
-  // Unlock audio on first user interaction
   useEffect(() => {
     const unlock = () => { unlockAudio(); };
     window.addEventListener('click', unlock, { once: true });
@@ -143,116 +139,115 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const loadUsers = useCallback(async () => {
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('id, full_name, username, avatar_url, active, position')
-      .eq('active', true)
-      .order('full_name');
-    if (!error && data) {
-      setUsers(data as Profile[]);
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, full_name, username, avatar_url, active, position')
+        .eq('active', true)
+        .order('full_name');
+      if (!error && Array.isArray(data)) {
+        setUsers(data as Profile[]);
+      }
+    } catch {
+      // ignore
     }
   }, []);
 
   const loadConversations = useCallback(async () => {
     if (!user) return;
-    const { data: convs } = await supabase
-      .from('chat_conversations')
-      .select('*')
-      .or(`participant_a.eq.${user.id},participant_b.eq.${user.id}`)
-      .order('created_at', { ascending: false });
+    try {
+      const { data: convs } = await supabase
+        .from('chat_conversations')
+        .select('*')
+        .or(`participant_a.eq.${user.id},participant_b.eq.${user.id}`)
+        .order('created_at', { ascending: false });
 
-    if (!convs || convs.length === 0) {
-      setConversations([]);
-      setUnreadCount(0);
-      return;
-    }
-
-    const otherIds = new Set<string>();
-    convs.forEach((c: { participant_a: string; participant_b: string }) => {
-      if (c.participant_a !== user.id) otherIds.add(c.participant_a);
-      if (c.participant_b !== user.id) otherIds.add(c.participant_b);
-    });
-
-    let userMap: Record<string, Profile> = {};
-    if (otherIds.size > 0) {
-      const { data: profiles } = await supabase
-        .from('profiles')
-        .select('id, full_name, username, avatar_url, active, position')
-        .in('id', [...otherIds]);
-      if (profiles) {
-        userMap = Object.fromEntries(profiles.map((p) => [p.id, p as Profile]));
+      const convList = Array.isArray(convs) ? convs : [];
+      if (convList.length === 0) {
+        setConversations([]);
+        setUnreadCount(0);
+        return;
       }
-    }
 
-    const convIds = convs.map((c: { id: string }) => c.id);
+      const otherIds = new Set<string>();
+      for (const c of convList as Array<{ participant_a?: string; participant_b?: string }>) {
+        if (c?.participant_a && c.participant_a !== user.id) otherIds.add(c.participant_a);
+        if (c?.participant_b && c.participant_b !== user.id) otherIds.add(c.participant_b);
+      }
 
-    // Batch fetch all last messages and unread counts in single queries
-    const { data: allLastMsgs } = await supabase
-      .from('chat_messages')
-      .select('*')
-      .in('conversation_id', convIds)
-      .order('created_at', { ascending: false });
+      let userMap: Record<string, Profile> = {};
+      if (otherIds.size > 0) {
+        const { data: profiles } = await supabase
+          .from('profiles')
+          .select('id, full_name, username, avatar_url, active, position')
+          .in('id', Array.from(otherIds));
+        if (Array.isArray(profiles)) {
+          userMap = Object.fromEntries(profiles.map((p) => [p.id, p as Profile]));
+        }
+      }
 
-    const lastMsgByConv: Record<string, ChatMessage> = {};
-    if (allLastMsgs) {
-      for (const m of allLastMsgs as ChatMessage[]) {
+      const convIds = convList.map((c: { id: string }) => c.id);
+
+      const { data: allLastMsgs } = await supabase
+        .from('chat_messages')
+        .select('*')
+        .in('conversation_id', convIds)
+        .order('created_at', { ascending: false });
+
+      const msgList = Array.isArray(allLastMsgs) ? (allLastMsgs as ChatMessage[]) : [];
+      const lastMsgByConv: Record<string, ChatMessage> = {};
+      const unreadByConv: Record<string, number> = {};
+      for (const m of msgList) {
         if (!lastMsgByConv[m.conversation_id]) {
           lastMsgByConv[m.conversation_id] = m;
         }
-      }
-    }
-
-    const { count: totalUnreadCount } = await supabase
-      .from('chat_messages')
-      .select('*', { count: 'exact', head: true })
-      .in('conversation_id', convIds)
-      .eq('recipient_id', user.id)
-      .is('read_at', null);
-
-    const unreadByConv: Record<string, number> = {};
-    if (allLastMsgs) {
-      for (const m of allLastMsgs as ChatMessage[]) {
         if (m.recipient_id === user.id && !m.read_at) {
           unreadByConv[m.conversation_id] = (unreadByConv[m.conversation_id] ?? 0) + 1;
         }
       }
+
+      const { count: totalUnreadCount } = await supabase
+        .from('chat_messages')
+        .select('*', { count: 'exact', head: true })
+        .in('conversation_id', convIds)
+        .eq('recipient_id', user.id)
+        .is('read_at', null);
+
+      const enriched: ChatConversation[] = convList.map((conv: { id: string; participant_a: string; participant_b: string; created_at: string }) => {
+        const otherId = conv.participant_a === user.id ? conv.participant_b : conv.participant_a;
+        return {
+          id: conv.id,
+          participant_a: conv.participant_a,
+          participant_b: conv.participant_b,
+          created_at: conv.created_at,
+          otherUser: userMap[otherId] ?? null,
+          lastMessage: lastMsgByConv[conv.id] ?? null,
+          unreadCount: unreadByConv[conv.id] ?? 0,
+        };
+      });
+
+      enriched.sort((a, b) => {
+        const aTime = a.lastMessage?.created_at ?? a.created_at;
+        const bTime = b.lastMessage?.created_at ?? b.created_at;
+        return bTime.localeCompare(aTime);
+      });
+
+      setConversations(enriched);
+      setUnreadCount(typeof totalUnreadCount === 'number' ? totalUnreadCount : 0);
+    } catch {
+      // ignore
     }
-
-    const enriched: ChatConversation[] = convs.map((conv: { id: string; participant_a: string; participant_b: string; created_at: string }) => {
-      const otherId = conv.participant_a === user.id ? conv.participant_b : conv.participant_a;
-      return {
-        id: conv.id,
-        participant_a: conv.participant_a,
-        participant_b: conv.participant_b,
-        created_at: conv.created_at,
-        otherUser: userMap[otherId] ?? null,
-        lastMessage: lastMsgByConv[conv.id] ?? null,
-        unreadCount: unreadByConv[conv.id] ?? 0,
-      };
-    });
-
-    enriched.sort((a, b) => {
-      const aTime = a.lastMessage?.created_at ?? a.created_at;
-      const bTime = b.lastMessage?.created_at ?? b.created_at;
-      return bTime.localeCompare(aTime);
-    });
-
-    setConversations(enriched);
-    setUnreadCount(totalUnreadCount ?? 0);
   }, [user]);
 
   useEffect(() => {
     if (!user) return;
-    loadUsers();
-    loadConversations();
+    void loadUsers();
+    void loadConversations();
   }, [user, loadUsers, loadConversations]);
 
   const loadConversationsRef = useRef(loadConversations);
   useEffect(() => { loadConversationsRef.current = loadConversations; }, [loadConversations]);
 
-  // Realtime: single subscription for ALL message changes (insert + update)
-  // No polling needed — this handles instant delivery and read receipts
-  // Subscription is stable — never resubscribes on loadConversations identity change
   useEffect(() => {
     if (!user) return;
 
@@ -270,14 +265,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             const displayBody = msg.attachment_url ? (msg.attachment_type?.startsWith('image/') ? 'Foto' : msg.attachment_name ?? 'Archivo') : msg.body;
             setFloatingNotification({ senderName, body: displayBody });
           }
-          loadConversationsRef.current();
+          void loadConversationsRef.current();
         }
       )
       .on(
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'chat_messages' },
         () => {
-          loadConversationsRef.current();
+          void loadConversationsRef.current();
         }
       )
       .subscribe();
@@ -319,7 +314,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const { error: insertError } = await supabase.from('chat_messages').insert(insertData);
       if (insertError) return { error: insertError.message };
 
-      loadConversations();
+      void loadConversations();
       return { error: null, conversationId: convId as string };
     },
     [user, loadConversations]
@@ -334,7 +329,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         .eq('conversation_id', conversationId)
         .eq('recipient_id', user.id)
         .is('read_at', null);
-      loadConversations();
+      void loadConversations();
     },
     [user, loadConversations]
   );
@@ -345,7 +340,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       .select('*')
       .eq('conversation_id', conversationId)
       .order('created_at', { ascending: true });
-    return (data as ChatMessage[]) ?? [];
+    return Array.isArray(data) ? (data as ChatMessage[]) : [];
   }, []);
 
   const clearFloatingNotification = useCallback(() => {
