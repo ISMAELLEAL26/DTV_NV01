@@ -12,6 +12,22 @@ const DeviceModeContext = createContext<DeviceModeValue | null>(null);
 
 const STORAGE_KEY = 'pos_device_mode';
 
+function safeGetStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetStorage(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // ignore
+  }
+}
+
 function detectMobile(): boolean {
   if (typeof window === 'undefined') return false;
   return window.innerWidth < 1024;
@@ -20,7 +36,7 @@ function detectMobile(): boolean {
 export function DeviceModeProvider({ children }: { children: ReactNode }) {
   const [mode, setModeState] = useState<DeviceMode>(() => {
     if (typeof window === 'undefined') return 'mobile';
-    return (localStorage.getItem(STORAGE_KEY) as DeviceMode) || 'mobile';
+    return (safeGetStorage(STORAGE_KEY) as DeviceMode) || 'mobile';
   });
   const [viewportMobile, setViewportMobile] = useState<boolean>(() => detectMobile());
 
@@ -39,7 +55,7 @@ export function DeviceModeProvider({ children }: { children: ReactNode }) {
 
   const setMode = (m: DeviceMode) => {
     setModeState(m);
-    localStorage.setItem(STORAGE_KEY, m);
+    safeSetStorage(STORAGE_KEY, m);
   };
 
   return (
