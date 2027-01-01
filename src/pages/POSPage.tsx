@@ -77,7 +77,6 @@ const openAndPrintTicket = (data: TicketData, popupRef: { current: Window | null
         });
       } catch {}
     }
-    // Cuando el usuario da Enter en el diálogo de impresión, el foco regresa a la ventana principal
     const onReturnFocus = () => {
       closeAllOpened();
       window.removeEventListener('focus', onReturnFocus);
@@ -86,7 +85,6 @@ const openAndPrintTicket = (data: TicketData, popupRef: { current: Window | null
     window.setTimeout(() => {
       window.removeEventListener('focus', onReturnFocus);
     }, 15000);
-    // Reintento escalonado tras disparar la impresión
     window.setTimeout(() => {
       closeAllOpened();
       try { window.focus(); } catch {}
@@ -372,7 +370,6 @@ export default function POSPage() {
   const subMenu = POSSubMenu({ onTurnChange: () => loadProducts() });
   const activeRegister = subMenu.activeRegister;
 
-  // Iniciar venta automáticamente al abrir el turno para ir directo al carrito y escaneo
   useEffect(() => {
     if (!subMenu.loadingTurn && activeRegister && !saleStartedAt && !subMenu.welcomeOpen) {
       setSaleElapsed(0);
@@ -615,7 +612,6 @@ export default function POSPage() {
     };
   }, [scannerOpen]);
 
-
   useEffect(() => {
     if (!subMenu.loadingTurn && !turnChecked && !subMenu.welcomeOpen) {
       setTurnChecked(true);
@@ -690,7 +686,7 @@ export default function POSPage() {
     setLoading(false);
   }, [currentBranch]);
 
-  const [stockMap, setStockMap] = useState<Map<string, number>>(new Map());
+  const [stockMap, setStockMap] = useState>(new Map());
 
   const loadAds = useCallback(async () => {
     const { data } = await supabase
@@ -732,7 +728,6 @@ export default function POSPage() {
     loadBankAccounts();
   }, [loadProducts, loadAds, loadSettings, loadCustomers, loadBankAccounts]);
 
-  // Rotate ads every 6 seconds
   useEffect(() => {
     if (ads.length <= 1) return;
     const t = setInterval(() => setAdIndex((i) => (i + 1) % ads.length), 6000);
@@ -772,7 +767,7 @@ export default function POSPage() {
     product.track_inventory ? availableStock.get(product.id) ?? 0 : Number.POSITIVE_INFINITY
   );
 
-  const refreshProductStock = async (productId: string): Promise<Map<string, number> | null> => {
+  const refreshProductStock = async (productId: string): Promise | null> => {
     if (!currentBranch) return null;
     const { data, error } = await supabase
       .from('product_stock')
@@ -1206,15 +1201,7 @@ export default function POSPage() {
     if (success) {
       const ticketData: TicketData = { branch: currentBranch, logoUrl: PROGRAM_LOGO, ticketWidth, storeName: currentBranch.name, folio, createdAt: new Date().toLocaleString('es-MX'), customerName: selectedCustomer?.name ?? 'Público en General', items: [{ product_name: `Recarga ${pendingRecharge.company}`, sku: pendingRecharge.phone, barcode: null, quantity: 1, unit_price: amount, line_total: amount }], subtotal: amount, tax: 0, discount: 0, total: amount, paymentMethod, amountReceived: received, change, currencySymbol, sellerName: profile?.full_name ?? 'Vendedor', paymentDetails };
       setLastSale(ticketData);
-      openAndPrintTicket({
-        ...ticketData,
-        footerText: `${ticketData.footerText ? `${ticketData.footerText}
-
-` : ''}GRACIAS POR SU COMPRA
-
-              .-.
-`,
-      }, ticketPopupRef);
+      openAndPrintTicket(ticketData, ticketPopupRef);
       setQrUrl('');
       generateQrDataUrl(buildTicketText(ticketData)).then((url) => setQrUrl(url));
     }
@@ -1412,7 +1399,6 @@ export default function POSPage() {
       paymentDetails.receipt_path = receiptPath;
     }
 
-
     setProcessing(true);
     setError(null);
     if (pendingRecharge) {
@@ -1481,7 +1467,6 @@ export default function POSPage() {
       walletResult = walletData as WalletSaleResult;
     }
 
-    // Decrement stock
     for (const item of cart) {
       const newQty = Math.max(0, (stockMap.get(item.product_id!) ?? 0) - item.quantity * item.pieces_per_unit);
       await supabase
@@ -1520,16 +1505,7 @@ export default function POSPage() {
       wallet: walletResult,
     };
 
-    // Dispara la impresión de inmediato al confirmar y mantiene abierta la pestaña de Venta completada
-    openAndPrintTicket({
-      ...ticketData,
-      footerText: `${ticketData.footerText ? `${ticketData.footerText}
-
-` : ''}GRACIAS POR SU COMPRA
-
-              .-.
-`,
-    }, ticketPopupRef);
+    openAndPrintTicket(ticketData, ticketPopupRef);
     setLastSale(ticketData);
     setSaleElapsed(0);
     setSaleStartedAt(Date.now());
@@ -1684,7 +1660,6 @@ export default function POSPage() {
             </button>
           </div>
 
-          {/* Alerta de escaneo */}
           {scanAlert && (
             <div role="alert" className="mt-2 flex items-center gap-2 rounded-lg border border-red-500 bg-red-50 px-3 py-2 text-red-700">
               <AlertTriangle size={16} className="flex-shrink-0 text-red-600" />
@@ -1928,7 +1903,6 @@ export default function POSPage() {
             <p className="text-xs text-slate-600 mt-1">Añádelas desde Configuración</p>
           </div>
         )}
-        {/* Quick stats */}
         <div className="border-t border-emerald-100 bg-white p-4 text-center">
           <p className="text-xs text-slate-500">Operando en</p>
           <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">{currentBranch?.name ?? 'BIENESTAR'}</p>
@@ -2389,7 +2363,6 @@ export default function POSPage() {
               {lastSale?.wallet && lastSale.wallet.points_earned > 0 && <div className="flex justify-between border-t border-slate-200 pt-1.5"><span className="text-slate-600">Puntos acumulados</span><span className="font-medium text-emerald-700">{lastSale.wallet.points_earned}</span></div>}
             </div>
           )}
-          {/* QR del ticket */}
           {qrUrl && (
             <div className="mt-4 flex w-full flex-col items-center rounded-lg border border-slate-200 bg-white p-4 text-center">
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Escanea para ver tu ticket</div>
@@ -2399,7 +2372,6 @@ export default function POSPage() {
           )}
           <div className="mt-4 grid grid-cols-2 gap-2"><Button variant="secondary" onClick={closeSaleCompletedAndFocus}>Listo</Button><Button onClick={() => lastSale && openAndPrintTicket(lastSale, ticketPopupRef)}>Imprimir ticket</Button></div>
 
-          {/* Send options */}
           <div className="mt-5 w-full space-y-3 rounded-lg border border-slate-200 p-4 text-left">
             <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Enviar ticket</div>
             <Field label="WhatsApp (teléfono del cliente)">
@@ -2523,3 +2495,4 @@ export default function POSPage() {
     </div>
   );
 }
+```[cite: 8, 9]
