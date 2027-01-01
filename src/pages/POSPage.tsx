@@ -148,7 +148,6 @@ const playScanBeep = () => {
       void ctx.close().catch(() => {});
     };
   } catch {
-    // Ignorar si el navegador bloquea el audio
   }
 };
 
@@ -182,7 +181,6 @@ function configurarVozPos(activa: boolean): void {
     try {
       window.speechSynthesis.cancel();
     } catch {
-      // ignorar
     }
   }
 }
@@ -227,11 +225,9 @@ function hablarPos(frase: string, rate = 1.05): void {
         if (synth.paused) synth.resume();
         synth.speak(utterance);
       } catch {
-        // ignorar
       }
     }, 30);
   } catch {
-    // ignorar si el navegador o el equipo no tiene síntesis de voz disponible
   }
 }
 
@@ -243,12 +239,10 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         try {
           window.speechSynthesis.getVoices();
         } catch {
-          // ignorar
         }
       });
     }
   } catch {
-    // ignorar
   }
 }
 
@@ -536,7 +530,6 @@ export default function POSPage() {
             chosenDeviceId = candidate.deviceId;
           }
         } catch {
-          // Si enumerateDevices no expone labels aún, usar facingMode environment
         }
 
         const videoConstraints: MediaTrackConstraints = chosenDeviceId
@@ -611,7 +604,6 @@ export default function POSPage() {
                 return;
               }
             } catch {
-              // Ignorar cuadros sin código
             } finally {
               busy = false;
             }
@@ -1589,12 +1581,20 @@ export default function POSPage() {
     return updated;
   };
 
-  const sendWelcomeEmail = async (customer: Customer, storeName: string, logoUrl: string): Promise<boolean> => {
+  const postWelcomeEmail = async (
+    customer: Customer,
+    storeName: string,
+    logoUrl: string,
+    timeoutMs = 9000,
+  ): Promise<boolean> => {
     if (!customer.email) return false;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const sessionToken = sessionData?.session?.access_token;
-      if (!sessionToken) return false;
+      const baseUrl = import.meta.env.VITE_SUPABASE_URL;
+      if (!sessionToken || !baseUrl) return false;
 
       const text = [
         `¡Bienvenido a bordo, ${customer.name}!`,
@@ -1605,9 +1605,10 @@ export default function POSPage() {
         `Ya puedes acumular y canjear beneficios en tu monedero electrónico.`,
       ].join('\n');
 
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/send-ticket-email`, {
+      const res = await fetch(`${baseUrl}/functions/v1/send-ticket-email`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+        signal: controller.signal,
         body: JSON.stringify({
           to: customer.email,
           subject: `¡Bienvenido a bordo! Tu número de cliente en ${storeName}: ${customer.codigo_cliente ?? ''}`,
@@ -1624,7 +1625,29 @@ export default function POSPage() {
     } catch (err) {
       console.error('Welcome email failed:', err);
       return false;
+    } finally {
+      window.clearTimeout(timeoutId);
     }
+  };
+
+  const triggerWelcomeEmailInBackground = (
+    customer: Customer,
+    storeName: string,
+    logoUrl: string,
+  ) => {
+    if (!customer.email) return;
+    void (async () => {
+      let sent = await postWelcomeEmail(customer, storeName, logoUrl, 9000);
+      if (!sent) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1200));
+        sent = await postWelcomeEmail(customer, storeName, logoUrl, 9000);
+      }
+      setWelcomeCustomer((prev) =>
+        prev && prev.customer.id === customer.id
+          ? { ...prev, emailStatus: sent ? 'sent' : 'failed' }
+          : prev,
+      );
+    })();
   };
 
   const saveQuickCustomer = async () => {
@@ -1700,7 +1723,6 @@ export default function POSPage() {
     const created = data as Customer;
     const storeName = currentBranch?.name ?? 'Tienda Bienestar';
     const logoUrl = resolveStoreLogoUrl((currentBranch as { logo_url?: string | null } | null)?.logo_url);
-    const emailOk = await sendWelcomeEmail(created, storeName, logoUrl);
 
     setCustomers((prev) => [...prev, created]);
     setSelectedCustomer(created);
@@ -1715,8 +1737,10 @@ export default function POSPage() {
       customer: created,
       storeName,
       logoUrl,
-      emailStatus: emailOk ? 'sent' : 'failed',
+      emailStatus: 'failed',
     });
+
+    triggerWelcomeEmailInBackground(created, storeName, logoUrl);
   };
 
   const filteredCustomers = customers.filter((c) =>
@@ -2442,14 +2466,24 @@ export default function POSPage() {
                 className="flex-1"
                 disabled={resendingWelcome || !welcomeCustomer.customer.email}
                 onClick={async () => {
+                  if (resendingWelcome) return;
+                  const target = welcomeCustomer;
                   setResendingWelcome(true);
-                  const ok = await sendWelcomeEmail(
-                    welcomeCustomer.customer,
-                    welcomeCustomer.storeName,
-                    welcomeCustomer.logoUrl,
-                  );
-                  setWelcomeCustomer((prev) => prev ? { ...prev, emailStatus: ok ? 'sent' : 'failed' } : null);
-                  setResendingWelcome(false);
+                  try {
+                    const ok = await postWelcomeEmail(
+                      target.customer,
+                      target.storeName,
+                      target.logoUrl,
+                      9000,
+                    );
+                    setWelcomeCustomer((prev) =>
+                      prev && prev.customer.id === target.customer.id
+                        ? { ...prev, emailStatus: ok ? 'sent' : 'failed' }
+                        : prev,
+                    );
+                  } finally {
+                    setResendingWelcome(false);
+                  }
                 }}
               >
                 {resendingWelcome ? 'Reenviando...' : 'Reenviar correo'}
