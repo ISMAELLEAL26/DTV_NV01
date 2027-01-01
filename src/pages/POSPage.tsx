@@ -1586,7 +1586,7 @@ export default function POSPage() {
     customer: Customer,
     storeName: string,
     logoUrl: string,
-    timeoutMs = 25000,
+    timeoutMs = 60000,
   ): Promise<{ ok: boolean; error?: string; status?: number }> => {
     if (!customer.email) return { ok: false, error: 'Sin correo registrado.' };
     const controller = new AbortController();
@@ -1650,11 +1650,7 @@ export default function POSPage() {
   ) => {
     if (!customer.email) return;
     void (async () => {
-      let result = await postWelcomeEmail(customer, storeName, logoUrl, 25000);
-      if (!result.ok && (!result.status || result.status >= 500)) {
-        await new Promise((resolve) => window.setTimeout(resolve, 1500));
-        result = await postWelcomeEmail(customer, storeName, logoUrl, 25000);
-      }
+      const result = await postWelcomeEmail(customer, storeName, logoUrl, 60000);
       setWelcomeCustomer((prev) =>
         prev && prev.customer.id === customer.id
           ? {
@@ -2501,7 +2497,7 @@ export default function POSPage() {
                       target.customer,
                       target.storeName,
                       target.logoUrl,
-                      25000,
+                      60000,
                     );
                     setWelcomeCustomer((prev) =>
                       prev && prev.customer.id === target.customer.id
