@@ -1,11 +1,11 @@
 const { app, BrowserWindow, ipcMain, Menu } = require('electron');
 const { autoUpdater } = require('electron-updater');
-const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 const isDev = !app.isPackaged;
 let mainWindow = null;
+let printWindow = null;
+let printQueue = Promise.resolve();
 let updateDownloaded = false;
 
 function sendUpdateStatus(status, details = {}) {
@@ -69,6 +69,33 @@ function preparePrintableHtml(html, isLabel, rollWidthMm = 58) {
   return withoutScripts;
 }
 
+function getOrCreatePrintWindow() {
+  if (printWindow && !printWindow.isDestroyed()) return printWindow;
+
+  printWindow = new BrowserWindow({
+    width: 420,
+    height: 800,
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      paintWhenInitiallyHidden: true,
+    },
+  });
+
+  printWindow.on('closed', () => {
+    printWindow = null;
+  });
+
+  return printWindow;
+}
+
+function enqueuePrintJob(job) {
+  const next = printQueue.then(job, job);
+  printQueue = next.catch(() => undefined);
+  return next;
+}
+
 function registerIpcHandlers() {
   ipcMain.handle('get-printers', async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return [];
@@ -90,12 +117,12 @@ function registerIpcHandlers() {
 
   ipcMain.handle('print-ticket', async (_event, html, options = {}) => {
     if (typeof html !== 'string' || !html.trim()) throw new Error('El contenido del ticket está vacío.');
-    await printHiddenHtml(html, options, false);
+    await enqueuePrintJob(() => printHiddenHtml(html, options, false));
   });
 
   ipcMain.handle('print-labels', async (_event, html, options = {}) => {
     if (typeof html !== 'string' || !html.trim()) throw new Error('El contenido de las etiquetas está vacío.');
-    await printHiddenHtml(html, options, true);
+    await enqueuePrintJob(() => printHiddenHtml(html, options, true));
   });
 }
 
@@ -107,136 +134,121 @@ async function printHiddenHtml(html, options, waitForImages) {
       ? Math.max(44, Math.min(110, widthMm))
       : 58;
 
-  const printWindow = new BrowserWindow({
-    width: 420,
-    height: 800,
-    show: false,
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      paintWhenInitiallyHidden: true,
-    },
-  });
+  const targetWindow = getOrCreatePrintWindow();
   const printableHtml = preparePrintableHtml(html, Boolean(waitForImages), effectiveWidthMm);
-  const tempFile = path.join(os.tmpdir(), `pos-ticket-${Date.now()}.html`);
-  fs.writeFileSync(tempFile, printableHtml, 'utf8');
+  const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(printableHtml)}`;
 
-  try {
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Tiempo de espera agotado al cargar el documento de impresión.')), 4000);
-      printWindow.webContents.once('did-finish-load', () => {
-        clearTimeout(timer);
-        resolve();
-      });
-      printWindow.webContents.once('did-fail-load', (_event, errorCode, errorDescription) => {
-        clearTimeout(timer);
-        reject(new Error(`${errorCode}: ${errorDescription}`));
-      });
-      printWindow.loadFile(tempFile);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Tiempo de espera agotado al cargar el documento de impresión.')), 2500);
+    targetWindow.webContents.once('did-finish-load', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    targetWindow.webContents.once('did-fail-load', (_event, errorCode, errorDescription) => {
+      clearTimeout(timer);
+      reject(new Error(`${errorCode}: ${errorDescription}`));
+    });
+    targetWindow.loadURL(dataUrl);
+  });
+
+  await Promise.race([
+    targetWindow.webContents.executeJavaScript(
+      `new Promise((resolve) => {
+        const imgs = Array.from(document.images);
+        if (!imgs.length) return requestAnimationFrame(resolve);
+        const waitImgs = Promise.all(imgs.map((img) => img.complete ? Promise.resolve() : new Promise((r) => {
+          img.addEventListener('load', r, { once: true });
+          img.addEventListener('error', r, { once: true });
+        })));
+        waitImgs.then(() => requestAnimationFrame(resolve));
+      })`
+    ),
+    new Promise((resolve) => setTimeout(resolve, 350)),
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+
+  const hasCustomLabelSize =
+    waitForImages &&
+    Number.isFinite(widthMm) &&
+    Number.isFinite(heightMm) &&
+    widthMm > 0 &&
+    heightMm > 0;
+
+  const labelHeightMm =
+    Number.isFinite(heightMm) && heightMm > 0 ? heightMm : 297;
+
+  const basePrintOptions = {
+    printBackground: true,
+    margins: { marginType: 'none' },
+    scaleFactor: 100,
+    ...(waitForImages && hasCustomLabelSize
+      ? {
+          pageSize: {
+            width: Math.round(widthMm * 1000),
+            height: Math.round(heightMm * 1000),
+          },
+        }
+      : waitForImages
+      ? {
+          pageSize: {
+            width: Math.round(effectiveWidthMm * 1000),
+            height: Math.round(labelHeightMm * 1000),
+          },
+        }
+      : {
+          pageSize: {
+            width: Math.round(effectiveWidthMm * 1000),
+            height: 297000,
+          },
+        }),
+  };
+
+  const rawPrinterName = typeof options?.printerName === 'string' ? options.printerName.trim() : '';
+  const cleanPrinterName = rawPrinterName.replace(/\s*\(predeterminada\)\s*$/i, '').trim();
+
+  const executePrint = (silentMode, includeDeviceName) =>
+    new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(printTimer);
+        if (err) reject(err);
+        else resolve();
+      };
+      const printTimer = setTimeout(() => {
+        done(new Error('La impresora no confirmó la impresión a tiempo. Revisa su estado o cola.'));
+      }, 3500);
+
+      const printOptions = {
+        ...basePrintOptions,
+        silent: silentMode,
+      };
+      if (includeDeviceName && cleanPrinterName) {
+        printOptions.deviceName = cleanPrinterName;
+      }
+
+      try {
+        targetWindow.webContents.print(printOptions, (success, failureReason) => {
+          if (success) done();
+          else done(new Error(failureReason || 'No se pudo enviar el trabajo a la impresora.'));
+        });
+      } catch (err) {
+        done(err instanceof Error ? err : new Error('Error al invocar la impresión.'));
+      }
     });
 
-    await Promise.race([
-      printWindow.webContents.executeJavaScript(
-        `new Promise((resolve) => {
-          const imgs = Array.from(document.images);
-          const waitImgs = Promise.all(imgs.map((img) => img.complete ? Promise.resolve() : new Promise((r) => {
-            img.addEventListener('load', r, { once: true });
-            img.addEventListener('error', r, { once: true });
-          })));
-          waitImgs.then(() => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        })`
-      ),
-      new Promise((resolve) => setTimeout(resolve, 1200)),
-    ]);
-    await new Promise((resolve) => setTimeout(resolve, 350));
-
-    const hasCustomLabelSize =
-      waitForImages &&
-      Number.isFinite(widthMm) &&
-      Number.isFinite(heightMm) &&
-      widthMm > 0 &&
-      heightMm > 0;
-
-    const labelHeightMm =
-      Number.isFinite(heightMm) && heightMm > 0 ? heightMm : 297;
-
-    const basePrintOptions = {
-      printBackground: true,
-      margins: { marginType: 'none' },
-      scaleFactor: 100,
-      ...(waitForImages && hasCustomLabelSize
-        ? {
-            pageSize: {
-              width: Math.round(widthMm * 1000),
-              height: Math.round(heightMm * 1000),
-            },
-          }
-        : waitForImages
-        ? {
-            pageSize: {
-              width: Math.round(effectiveWidthMm * 1000),
-              height: Math.round(labelHeightMm * 1000),
-            },
-          }
-        : {
-            pageSize: {
-              width: Math.round(effectiveWidthMm * 1000),
-              height: 297000,
-            },
-          }),
-    };
-
-    const rawPrinterName = typeof options?.printerName === 'string' ? options.printerName.trim() : '';
-    const cleanPrinterName = rawPrinterName.replace(/\s*\(predeterminada\)\s*$/i, '').trim();
-
-    const executePrint = (silentMode, includeDeviceName) =>
-      new Promise((resolve, reject) => {
-        let settled = false;
-        const done = (err) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(printTimer);
-          if (err) reject(err);
-          else resolve();
-        };
-        const printTimer = setTimeout(() => {
-          done(new Error('La impresora no confirmó la impresión a tiempo. Revisa su estado o cola.'));
-        }, 8000);
-
-        const printOptions = {
-          ...basePrintOptions,
-          silent: silentMode,
-        };
-        if (includeDeviceName && cleanPrinterName) {
-          printOptions.deviceName = cleanPrinterName;
-        }
-
-        try {
-          printWindow.webContents.print(printOptions, (success, failureReason) => {
-            if (success) done();
-            else done(new Error(failureReason || 'No se pudo enviar el trabajo a la impresora.'));
-          });
-        } catch (err) {
-          done(err instanceof Error ? err : new Error('Error al invocar la impresión.'));
-        }
-      });
-
-    if (cleanPrinterName) {
-      try {
-        await executePrint(true, true);
-      } catch {
-        // Respaldo: si el envío silencioso con deviceName falla, abre el selector de impresora
-        await executePrint(false, false);
-      }
-    } else {
+  if (cleanPrinterName) {
+    try {
+      await executePrint(true, true);
+    } catch {
       await executePrint(false, false);
     }
-
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  } finally {
-    if (!printWindow.isDestroyed()) printWindow.close();
-    try { fs.unlinkSync(tempFile); } catch {}
+  } else {
+    await executePrint(false, false);
   }
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
 }
 
 function getIndexHtmlPath() {
@@ -286,5 +298,6 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  if (printWindow && !printWindow.isDestroyed()) printWindow.destroy();
   if (process.platform !== 'darwin') app.quit();
 });
