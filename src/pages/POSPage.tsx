@@ -788,7 +788,7 @@ export default function POSPage() {
     product.track_inventory ? availableStock.get(product.id) ?? 0 : Number.POSITIVE_INFINITY
   );
 
-  const refreshProductStock = async (productId: string): Promise | null> => {
+  const refreshProductStock = async (productId: string) => {
     if (!currentBranch) return null;
     const { data, error } = await supabase
       .from('product_stock')
