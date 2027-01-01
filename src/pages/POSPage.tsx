@@ -710,7 +710,7 @@ export default function POSPage() {
     setLoading(false);
   }, [currentBranch]);
 
-  const [stockMap, setStockMap] = useState>(new Map());
+  const [stockMap, setStockMap] = useState<Map<string, number>>(new Map());
 
   const loadAds = useCallback(async () => {
     const { data } = await supabase
@@ -791,7 +791,7 @@ export default function POSPage() {
     product.track_inventory ? availableStock.get(product.id) ?? 0 : Number.POSITIVE_INFINITY
   );
 
-  const refreshProductStock = async (productId: string): Promise | null> => {
+  const refreshProductStock = async (productId: string): Promise<Map<string, number> | null> => {
     if (!currentBranch) return null;
     const { data, error } = await supabase
       .from('product_stock')
