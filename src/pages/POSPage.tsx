@@ -686,7 +686,7 @@ export default function POSPage() {
     setLoading(false);
   }, [currentBranch]);
 
-  const [stockMap, setStockMap] = useState>(new Map());
+  const [stockMap, setStockMap] = useState<Map<string, number>>(new Map());
 
   const loadAds = useCallback(async () => {
     const { data } = await supabase
@@ -767,7 +767,7 @@ export default function POSPage() {
     product.track_inventory ? availableStock.get(product.id) ?? 0 : Number.POSITIVE_INFINITY
   );
 
-  const refreshProductStock = async (productId: string): Promise | null> => {
+  const refreshProductStock = async (productId: string): Promise<Map<string, number> | null> => {
     if (!currentBranch) return null;
     const { data, error } = await supabase
       .from('product_stock')
@@ -1592,9 +1592,7 @@ export default function POSPage() {
       </div>
 
       <div className={`flex flex-1 overflow-hidden ${mode === 'vertical' ? 'pos-layout-vertical' : 'lg:flex-row'}`}>
-      {/* Left: Sale */}
       <div className="pos-sale-panel relative flex h-full min-h-0 w-full flex-col justify-between overflow-hidden border-r border-slate-200 bg-white lg:w-1/2">
-
         <div className="shrink-0 border-b border-slate-200 px-1.5 py-1 lg:px-4 lg:py-3">
           <div className="mb-1 flex items-center gap-1 lg:mb-2.5 lg:gap-2">
             <button
@@ -1719,7 +1717,6 @@ export default function POSPage() {
           )}
         </div>
 
-        {/* Cart */}
         <div className="flex-1 overflow-y-auto px-2 py-1.5 lg:px-4 lg:py-3">
           <div className="mb-1 flex items-center justify-between px-0.5 lg:mb-2.5">
             <h2 className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 lg:gap-2 lg:text-sm">
@@ -1838,7 +1835,6 @@ export default function POSPage() {
           )}
         </div>
 
-        {/* Cobrar button anchored at bottom */}
         <div className="sticky bottom-0 z-20 shrink-0 border-t border-slate-200 bg-white px-2 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] lg:p-4">
           {activeRegister ? (
             <button
@@ -1864,7 +1860,6 @@ export default function POSPage() {
         </div>
       </div>
 
-      {/* Right: Ads */}
       <div className="pos-ads-panel hidden w-1/2 bg-white lg:flex flex-col">
         {ads.length > 0 ? (
           <div className="relative flex-1 overflow-hidden bg-white">
@@ -1910,7 +1905,6 @@ export default function POSPage() {
         </div>
       </div>
 
-      {/* Bulk quantity modal */}
       <Modal open={bulkProduct !== null} onClose={() => setBulkProduct(null)} title="Cantidad a granel" size="md">
         {bulkProduct && (
           <div className="space-y-2">
@@ -1960,7 +1954,6 @@ export default function POSPage() {
         )}
       </Modal>
 
-      {/* Checkout modal */}
       <Modal open={checkoutOpen} onClose={() => setCheckoutOpen(false)} title="Cobro de venta" size="md">
         <div className="space-y-2.5">
           <div className="flex items-center justify-between rounded-lg bg-emerald-50 px-3.5 py-2">
@@ -2191,7 +2184,6 @@ export default function POSPage() {
         </div>
       </Modal>
 
-      {/* Customer search */}
       <Modal open={customerSearchOpen && !newCustomerOpen} onClose={() => setCustomerSearchOpen(false)} title="Seleccionar cliente" size="md">
         <div className="space-y-3">
           <SearchInput value={customerSearch} onChange={setCustomerSearch} placeholder="Buscar cliente..." />
@@ -2219,7 +2211,6 @@ export default function POSPage() {
         </div>
       </Modal>
 
-      {/* New customer quick form */}
       <Modal open={newCustomerOpen} onClose={() => { setNewCustomerOpen(false); setCustomerSearchOpen(false); }} title="Nuevo cliente" size="md">
         <div className="space-y-3">
           <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">El sistema genera automáticamente un código único para el cliente.</div>
@@ -2260,7 +2251,6 @@ export default function POSPage() {
         )}
       </Modal>
 
-      {/* Wallet PIN verification modal */}
       <Modal open={walletPinOpen} onClose={() => { setWalletPinOpen(false); setWalletPinCode(''); setWalletVerificationId(null); setWalletPinError(null); }} title="Autorización de monedero" size="sm">
         <div className="space-y-4">
           <div className="rounded-lg bg-emerald-50 p-4 text-center">
@@ -2292,7 +2282,6 @@ export default function POSPage() {
         </div>
       </Modal>
 
-      {/* Success */}
       <Modal open={!!lastSale} onClose={closeSaleCompletedAndFocus} title="Venta completada" size="sm">
         <div className="flex flex-col items-center text-center py-4">
           <CheckCircle2 size={56} className="mb-3 text-emerald-500" />
@@ -2495,4 +2484,3 @@ export default function POSPage() {
     </div>
   );
 }
-```[cite: 8, 9]
