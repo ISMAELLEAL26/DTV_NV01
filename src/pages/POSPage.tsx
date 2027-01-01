@@ -2813,4 +2813,3 @@ export default function POSPage() {
     </div>
   );
 }
-```[cite: 6]
