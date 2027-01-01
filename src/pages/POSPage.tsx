@@ -40,7 +40,8 @@ interface WelcomeCustomerData {
   customer: Customer;
   storeName: string;
   logoUrl: string;
-  emailStatus: 'sent' | 'failed';
+  emailStatus: 'sending' | 'sent' | 'failed';
+  emailError?: string | null;
 }
 
 const forceCloseTicketPopup = (popupRef: { current: Window | null }) => {
@@ -1585,16 +1586,18 @@ export default function POSPage() {
     customer: Customer,
     storeName: string,
     logoUrl: string,
-    timeoutMs = 9000,
-  ): Promise<boolean> => {
-    if (!customer.email) return false;
+    timeoutMs = 25000,
+  ): Promise<{ ok: boolean; error?: string; status?: number }> => {
+    if (!customer.email) return { ok: false, error: 'Sin correo registrado.' };
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const sessionToken = sessionData?.session?.access_token;
       const baseUrl = import.meta.env.VITE_SUPABASE_URL;
-      if (!sessionToken || !baseUrl) return false;
+      if (!sessionToken || !baseUrl) {
+        return { ok: false, error: 'Falta la sesión activa o la URL de Supabase.' };
+      }
 
       const text = [
         `¡Bienvenido a bordo, ${customer.name}!`,
@@ -1621,10 +1624,20 @@ export default function POSPage() {
           customerCode: customer.codigo_cliente ?? null,
         }),
       });
-      return res.ok;
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({})) as { error?: string };
+        return { ok: false, status: res.status, error: body.error ?? `HTTP ${res.status}` };
+      }
+      return { ok: true, status: res.status };
     } catch (err) {
       console.error('Welcome email failed:', err);
-      return false;
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      return {
+        ok: false,
+        error: isAbort
+          ? 'Tiempo de espera agotado al contactar el servidor de correo.'
+          : (err instanceof Error ? err.message : 'Error de red al enviar el correo.'),
+      };
     } finally {
       window.clearTimeout(timeoutId);
     }
@@ -1637,14 +1650,18 @@ export default function POSPage() {
   ) => {
     if (!customer.email) return;
     void (async () => {
-      let sent = await postWelcomeEmail(customer, storeName, logoUrl, 9000);
-      if (!sent) {
-        await new Promise((resolve) => window.setTimeout(resolve, 1200));
-        sent = await postWelcomeEmail(customer, storeName, logoUrl, 9000);
+      let result = await postWelcomeEmail(customer, storeName, logoUrl, 25000);
+      if (!result.ok && (!result.status || result.status >= 500)) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        result = await postWelcomeEmail(customer, storeName, logoUrl, 25000);
       }
       setWelcomeCustomer((prev) =>
         prev && prev.customer.id === customer.id
-          ? { ...prev, emailStatus: sent ? 'sent' : 'failed' }
+          ? {
+              ...prev,
+              emailStatus: result.ok ? 'sent' : 'failed',
+              emailError: result.ok ? null : (result.error ?? null),
+            }
           : prev,
       );
     })();
@@ -1737,7 +1754,8 @@ export default function POSPage() {
       customer: created,
       storeName,
       logoUrl,
-      emailStatus: 'failed',
+      emailStatus: 'sending',
+      emailError: null,
     });
 
     triggerWelcomeEmailInBackground(created, storeName, logoUrl);
@@ -2444,11 +2462,15 @@ export default function POSPage() {
             <div className={`rounded-lg px-3 py-2 text-xs font-medium ${
               welcomeCustomer.emailStatus === 'sent'
                 ? 'bg-emerald-50 text-emerald-700'
+                : welcomeCustomer.emailStatus === 'sending'
+                ? 'bg-blue-50 text-blue-700'
                 : 'bg-amber-50 text-amber-800'
             }`}>
               {welcomeCustomer.emailStatus === 'sent'
                 ? `Se envió la bienvenida y su número de cliente a ${welcomeCustomer.customer.email}.`
-                : 'Cliente guardado, pero no se pudo confirmar el envío automático del correo.'}
+                : welcomeCustomer.emailStatus === 'sending'
+                ? `Enviando correo de bienvenida a ${welcomeCustomer.customer.email}...`
+                : `Cliente guardado, pero no se pudo confirmar el envío automático del correo.${welcomeCustomer.emailError ? ` (${welcomeCustomer.emailError})` : ''}`}
             </div>
 
             <div className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-600">
@@ -2469,16 +2491,25 @@ export default function POSPage() {
                   if (resendingWelcome) return;
                   const target = welcomeCustomer;
                   setResendingWelcome(true);
+                  setWelcomeCustomer((prev) =>
+                    prev && prev.customer.id === target.customer.id
+                      ? { ...prev, emailStatus: 'sending', emailError: null }
+                      : prev,
+                  );
                   try {
-                    const ok = await postWelcomeEmail(
+                    const result = await postWelcomeEmail(
                       target.customer,
                       target.storeName,
                       target.logoUrl,
-                      9000,
+                      25000,
                     );
                     setWelcomeCustomer((prev) =>
                       prev && prev.customer.id === target.customer.id
-                        ? { ...prev, emailStatus: ok ? 'sent' : 'failed' }
+                        ? {
+                            ...prev,
+                            emailStatus: result.ok ? 'sent' : 'failed',
+                            emailError: result.ok ? null : (result.error ?? null),
+                          }
                         : prev,
                     );
                   } finally {
