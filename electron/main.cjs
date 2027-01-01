@@ -36,27 +36,22 @@ function getAssetPath(fileName) {
   return path.join(appRoot, 'dist', fileName);
 }
 
-function prepareLabelStripHtml(html) {
+function prepareLabelStripHtml(html, rollWidthMm = 58) {
+  const safeWidthMm = Number.isFinite(Number(rollWidthMm)) && Number(rollWidthMm) > 0
+    ? Math.max(44, Math.min(110, Number(rollWidthMm)))
+    : 58;
   const labelStyle = `<style>
-    @page { margin: 0; size: 55mm auto; }
+    @page { margin: 0; size: ${safeWidthMm}mm auto; }
     html, body {
       margin: 0 !important;
-      padding: 0 1.5mm !important;
-      width: 52mm !important;
-      max-width: 52mm !important;
+      padding: 0 !important;
+      width: ${safeWidthMm}mm !important;
+      max-width: ${safeWidthMm}mm !important;
       box-sizing: border-box !important;
       background: #ffffff !important;
       color: #000000 !important;
-      overflow-x: hidden !important;
     }
-    *, *::before, *::after {
-      box-sizing: border-box !important;
-      max-width: 52mm !important;
-      word-break: break-word !important;
-    }
-    .label-strip, .labels-strip, .etiqueta-tira, .label-item, .etiqueta {
-      width: 52mm !important;
-      max-width: 52mm !important;
+    .label-strip, .labels-strip, .etiqueta-tira, .label-item, .etiqueta, .roll-ticket-card {
       page-break-inside: avoid !important;
       break-inside: avoid !important;
     }
@@ -68,9 +63,9 @@ function prepareLabelStripHtml(html) {
   return `${labelStyle}${html}`;
 }
 
-function preparePrintableHtml(html, isLabel) {
+function preparePrintableHtml(html, isLabel, rollWidthMm = 58) {
   const withoutScripts = html.replace(/<script[\s\S]*?<\/script>/gi, '');
-  if (isLabel) return prepareLabelStripHtml(withoutScripts);
+  if (isLabel) return prepareLabelStripHtml(withoutScripts, rollWidthMm);
   return withoutScripts;
 }
 
@@ -105,9 +100,16 @@ function registerIpcHandlers() {
 }
 
 async function printHiddenHtml(html, options, waitForImages) {
+  const widthMm = Number(options?.width);
+  const heightMm = Number(options?.height);
+  const effectiveWidthMm =
+    Number.isFinite(widthMm) && widthMm > 0
+      ? Math.max(44, Math.min(110, widthMm))
+      : 58;
+
   const printWindow = new BrowserWindow({
-    width: 220,
-    height: 600,
+    width: 420,
+    height: 800,
     show: false,
     webPreferences: {
       contextIsolation: true,
@@ -115,7 +117,7 @@ async function printHiddenHtml(html, options, waitForImages) {
       paintWhenInitiallyHidden: true,
     },
   });
-  const printableHtml = preparePrintableHtml(html, Boolean(waitForImages));
+  const printableHtml = preparePrintableHtml(html, Boolean(waitForImages), effectiveWidthMm);
   const tempFile = path.join(os.tmpdir(), `pos-ticket-${Date.now()}.html`);
   fs.writeFileSync(tempFile, printableHtml, 'utf8');
 
@@ -144,75 +146,91 @@ async function printHiddenHtml(html, options, waitForImages) {
           waitImgs.then(() => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         })`
       ),
-      new Promise((resolve) => setTimeout(resolve, 900)),
+      new Promise((resolve) => setTimeout(resolve, 1200)),
     ]);
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => setTimeout(resolve, 350));
 
-    await new Promise((resolve, reject) => {
-      let settled = false;
-      const done = (err) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(printTimer);
-        if (err) reject(err);
-        else resolve();
-      };
-      const printTimer = setTimeout(() => {
-        done(new Error('La impresora no confirmó la impresión a tiempo. Revisa su estado o cola.'));
-      }, 6000);
+    const hasCustomLabelSize =
+      waitForImages &&
+      Number.isFinite(widthMm) &&
+      Number.isFinite(heightMm) &&
+      widthMm > 0 &&
+      heightMm > 0;
 
-      const widthMm = Number(options?.width);
-      const heightMm = Number(options?.height);
-      const hasCustomLabelSize =
-        waitForImages &&
-        Number.isFinite(widthMm) &&
-        Number.isFinite(heightMm) &&
-        widthMm > 0 &&
-        heightMm > 0;
+    const labelHeightMm =
+      Number.isFinite(heightMm) && heightMm > 0 ? heightMm : 297;
 
-      const labelHeightMm =
-        Number.isFinite(heightMm) && heightMm > 0 ? heightMm : 297;
+    const basePrintOptions = {
+      printBackground: true,
+      margins: { marginType: 'none' },
+      scaleFactor: 100,
+      ...(waitForImages && hasCustomLabelSize
+        ? {
+            pageSize: {
+              width: Math.round(widthMm * 1000),
+              height: Math.round(heightMm * 1000),
+            },
+          }
+        : waitForImages
+        ? {
+            pageSize: {
+              width: Math.round(effectiveWidthMm * 1000),
+              height: Math.round(labelHeightMm * 1000),
+            },
+          }
+        : {
+            pageSize: {
+              width: Math.round(effectiveWidthMm * 1000),
+              height: 297000,
+            },
+          }),
+    };
 
-      const printOptions = {
-        silent: true,
-        printBackground: true,
-        margins: { marginType: 'none' },
-        scaleFactor: 100,
-        ...(waitForImages && hasCustomLabelSize
-          ? {
-              pageSize: {
-                width: Math.round(widthMm * 1000),
-                height: Math.round(heightMm * 1000),
-              },
-            }
-          : waitForImages
-          ? {
-              pageSize: {
-                width: 55000,
-                height: Math.round(labelHeightMm * 1000),
-              },
-            }
-          : {
-              pageSize: {
-                width: 46000,
-                height: 297000,
-              },
-            }),
-      };
+    const rawPrinterName = typeof options?.printerName === 'string' ? options.printerName.trim() : '';
+    const cleanPrinterName = rawPrinterName.replace(/\s*\(predeterminada\)\s*$/i, '').trim();
 
-      const rawPrinterName = typeof options?.printerName === 'string' ? options.printerName.trim() : '';
-      const cleanPrinterName = rawPrinterName.replace(/\s*\(predeterminada\)\s*$/i, '').trim();
-      if (cleanPrinterName) printOptions.deviceName = cleanPrinterName;
+    const executePrint = (silentMode, includeDeviceName) =>
+      new Promise((resolve, reject) => {
+        let settled = false;
+        const done = (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(printTimer);
+          if (err) reject(err);
+          else resolve();
+        };
+        const printTimer = setTimeout(() => {
+          done(new Error('La impresora no confirmó la impresión a tiempo. Revisa su estado o cola.'));
+        }, 8000);
 
+        const printOptions = {
+          ...basePrintOptions,
+          silent: silentMode,
+        };
+        if (includeDeviceName && cleanPrinterName) {
+          printOptions.deviceName = cleanPrinterName;
+        }
+
+        try {
+          printWindow.webContents.print(printOptions, (success, failureReason) => {
+            if (success) done();
+            else done(new Error(failureReason || 'No se pudo enviar el trabajo a la impresora.'));
+          });
+        } catch (err) {
+          done(err instanceof Error ? err : new Error('Error al invocar la impresión.'));
+        }
+      });
+
+    if (cleanPrinterName) {
       try {
-        printWindow.webContents.print(printOptions, (success, failureReason) => {
-          if (success) done();
-          else done(new Error(failureReason || 'No se pudo enviar el trabajo a la impresora.'));
-        });
-      } catch (err) {
-        done(err instanceof Error ? err : new Error('Error al invocar la impresión.'));
+        await executePrint(true, true);
+      } catch {
+        // Respaldo: si el envío silencioso con deviceName falla, abre el selector de impresora
+        await executePrint(false, false);
       }
-    });
+    } else {
+      await executePrint(false, false);
+    }
 
     await new Promise((resolve) => setTimeout(resolve, 250));
   } finally {
