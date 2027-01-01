@@ -8,6 +8,7 @@ import { parseGranelQrForCart } from '@/lib/granelQr';
 import { printTicket, buildTicketText, buildWhatsAppUrl, generateQrDataUrl, generateTicketPdfBase64, type TicketData } from '@/components/TicketPrint';
 import POSSubMenu from '@/components/POSSubMenu';
 import PhoneDigitsInput from '@/components/PhoneDigitsInput';
+import { QuickEmailInput } from '@/components/QuickEmailInput';
 import type { Product, ProductBranchPrice, ProductPresentation, SaleItem, Customer, Ad, BankAccount, WalletSaleResult } from '@/lib/types';
 import { effectivePrices } from '@/lib/branchPrices';
 import Button from '@/components/Button';
@@ -2359,14 +2360,11 @@ export default function POSPage() {
           <Field label="WhatsApp (10 dígitos) *">
             <PhoneDigitsInput value={ncPhone} onChange={setNcPhone} />
           </Field>
-          <Field label="Correo electrónico *">
-            <Input
-              type="email"
-              value={ncEmail}
-              onChange={(e) => setNcEmail(e.target.value)}
-              placeholder="cliente@correo.com"
-            />
-          </Field>
+          <QuickEmailInput
+            value={ncEmail}
+            onChange={setNcEmail}
+            required
+          />
           <div className="grid grid-cols-3 gap-3">
             <div className="col-span-2"><Field label="Calle *"><Input value={ncCalle} onChange={(e) => setNcCalle(e.target.value)} /></Field></div>
             <Field label="Número *"><Input value={ncNumero} onChange={(e) => setNcNumero(e.target.value)} /></Field>
