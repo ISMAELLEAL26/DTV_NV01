@@ -20,7 +20,7 @@ import {
   Plus, Minus, Trash2, ShoppingCart, X, Image as ImageIcon,
   CreditCard, Banknote, ArrowLeftRight, Ticket, WalletCards, FileCheck2,
   UserPlus, CheckCircle2, AlertTriangle, ScanLine, Building2, Upload, Landmark,
-  Lock, MessageCircle, Mail, Camera,
+  Lock, MessageCircle, Mail, Camera, Sparkles,
 } from 'lucide-react';
 
 interface CartItem extends SaleItem {
@@ -33,6 +33,13 @@ interface CartItem extends SaleItem {
   presentation_id: string | null;
   pieces_per_unit: number;
   barcode: string | null;
+}
+
+interface WelcomeCustomerData {
+  customer: Customer;
+  storeName: string;
+  logoUrl: string;
+  emailStatus: 'sent' | 'failed';
 }
 
 const forceCloseTicketPopup = (popupRef: { current: Window | null }) => {
@@ -265,6 +272,13 @@ function hablarGraciasPos(): void {
   hablarPos('Gracias por su compra');
 }
 
+function resolveStoreLogoUrl(branchLogoUrl?: string | null): string {
+  const raw = (branchLogoUrl || PROGRAM_LOGO || '').trim();
+  if (!raw) return `${window.location.origin}${PROGRAM_LOGO}`;
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return `${window.location.origin}${raw.startsWith('/') ? '' : '/'}${raw}`;
+}
+
 export default function POSPage() {
   const { user, profile, currentBranch } = useAuth();
   const { mode } = useDeviceMode();
@@ -356,6 +370,7 @@ export default function POSPage() {
   const [ncPaterno, setNcPaterno] = useState('');
   const [ncMaterno, setNcMaterno] = useState('');
   const [ncPhone, setNcPhone] = useState('');
+  const [ncEmail, setNcEmail] = useState('');
   const [ncCalle, setNcCalle] = useState('');
   const [ncNumero, setNcNumero] = useState('');
   const [ncColonia, setNcColonia] = useState('');
@@ -363,8 +378,11 @@ export default function POSPage() {
   const [ncMunicipio, setNcMunicipio] = useState('');
   const [ncSaving, setNcSaving] = useState(false);
   const [ncError, setNcError] = useState<string | null>(null);
+  const [welcomeCustomer, setWelcomeCustomer] = useState<WelcomeCustomerData | null>(null);
+  const [resendingWelcome, setResendingWelcome] = useState(false);
 
   const isAdmin = profile?.role?.permissions?.includes('all') ?? false;
+  const canEditCustomer = isAdmin;
   const canSellWithoutStock = isAdmin && allowAdminSellWithoutStock;
 
   const subMenu = POSSubMenu({ onTurnChange: () => loadProducts() });
@@ -397,11 +415,17 @@ export default function POSPage() {
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !checkoutOpen && !lastSale) {
+      if (event.key === 'Escape' && !checkoutOpen && !lastSale && !welcomeCustomer) {
         startNewSale();
         return;
       }
       if (event.key !== 'Enter') return;
+      if (welcomeCustomer) {
+        event.preventDefault();
+        event.stopPropagation();
+        setWelcomeCustomer(null);
+        return;
+      }
       if (lastSale) {
         const target = event.target as HTMLElement | null;
         const tagName = target?.tagName?.toUpperCase() ?? '';
@@ -454,7 +478,7 @@ export default function POSPage() {
     };
     window.addEventListener('keydown', handleShortcut, true);
     return () => window.removeEventListener('keydown', handleShortcut, true);
-  }, [checkoutOpen, lastSale, processing, walletPinSending, saleStartedAt, cart.length, activeRegister, search, closeSaleCompletedAndFocus]);
+  }, [checkoutOpen, lastSale, welcomeCustomer, processing, walletPinSending, saleStartedAt, cart.length, activeRegister, search, closeSaleCompletedAndFocus]);
 
   useEffect(() => {
     if (!checkoutOpen) return;
@@ -686,7 +710,7 @@ export default function POSPage() {
     setLoading(false);
   }, [currentBranch]);
 
-  const [stockMap, setStockMap] = useState<Map<string, number>>(new Map());
+  const [stockMap, setStockMap] = useState>(new Map());
 
   const loadAds = useCallback(async () => {
     const { data } = await supabase
@@ -767,7 +791,7 @@ export default function POSPage() {
     product.track_inventory ? availableStock.get(product.id) ?? 0 : Number.POSITIVE_INFINITY
   );
 
-  const refreshProductStock = async (productId: string): Promise<Map<string, number> | null> => {
+  const refreshProductStock = async (productId: string): Promise | null> => {
     if (!currentBranch) return null;
     const { data, error } = await supabase
       .from('product_stock')
@@ -988,13 +1012,13 @@ export default function POSPage() {
   };
 
   useEffect(() => {
-    if (!activeRegister || scannerOpen || checkoutOpen || lastSale) return;
+    if (!activeRegister || scannerOpen || checkoutOpen || lastSale || welcomeCustomer) return;
     if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
       return;
     }
     const frame = window.requestAnimationFrame(() => searchInputRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
-  }, [activeRegister, scannerOpen, checkoutOpen, lastSale]);
+  }, [activeRegister, scannerOpen, checkoutOpen, lastSale, welcomeCustomer]);
 
   const openBulkQuantity = (product: Product) => {
     setBulkProduct(product);
@@ -1539,24 +1563,123 @@ export default function POSPage() {
     return `CLI-${code}`;
   };
 
+  const updateExistingCustomer = async (
+    customerId: string,
+    updates: Partial<Pick<Customer, 'name' | 'phone' | 'email' | 'address'>>,
+  ) => {
+    if (!canEditCustomer) {
+      setError('Por seguridad, solo el administrador puede modificar los datos de un cliente ya registrado.');
+      return null;
+    }
+    const { data, error: updErr } = await supabase
+      .from('customers')
+      .update(updates)
+      .eq('id', customerId)
+      .select()
+      .single();
+    if (updErr) {
+      console.error(updErr);
+      setError('No se pudieron actualizar los datos del cliente.');
+      return null;
+    }
+    const updated = data as Customer;
+    setCustomers((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    if (selectedCustomer?.id === updated.id) setSelectedCustomer(updated);
+    return updated;
+  };
+
+  const sendWelcomeEmail = async (customer: Customer, storeName: string, logoUrl: string): Promise<boolean> => {
+    if (!customer.email) return false;
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const sessionToken = sessionData?.session?.access_token;
+      if (!sessionToken) return false;
+
+      const text = [
+        `¡Bienvenido a bordo, ${customer.name}!`,
+        `Tienda: ${storeName}`,
+        `Número de cliente: ${customer.codigo_cliente ?? 'Asignado en caja'}`,
+        `WhatsApp registrado: ${customer.phone ?? ''}`,
+        `Correo registrado: ${customer.email}`,
+        `Ya puedes acumular y canjear beneficios en tu monedero electrónico.`,
+      ].join('\n');
+
+      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/send-ticket-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+        body: JSON.stringify({
+          to: customer.email,
+          subject: `¡Bienvenido a bordo! Tu número de cliente en ${storeName}: ${customer.codigo_cliente ?? ''}`,
+          text,
+          folio: customer.codigo_cliente ?? 'BIENVENIDA',
+          storeName,
+          logoUrl,
+          welcome: true,
+          customerName: customer.name,
+          customerCode: customer.codigo_cliente ?? null,
+        }),
+      });
+      return res.ok;
+    } catch (err) {
+      console.error('Welcome email failed:', err);
+      return false;
+    }
+  };
+
   const saveQuickCustomer = async () => {
     setNcError(null);
-    if (!ncName.trim()) { setNcError('El nombre es obligatorio'); return; }
-    if (!ncPaterno.trim()) { setNcError('El apellido paterno es obligatorio'); return; }
-    if (ncPhone.replace(/\D/g, '').length !== 10) { setNcError('El teléfono debe tener 10 dígitos'); return; }
-    if (!ncCalle.trim() || !ncNumero.trim() || !ncColonia.trim() || !ncMunicipio.trim()) {
-      setNcError('Calle, número, colonia y municipio son obligatorios'); return;
+    const cleanName = ncName.trim();
+    const cleanPaterno = ncPaterno.trim();
+    const cleanMaterno = ncMaterno.trim();
+    const cleanPhone = ncPhone.replace(/\D/g, '');
+    const cleanEmail = ncEmail.trim().toLowerCase();
+
+    if (!cleanName) { setNcError('El nombre es obligatorio'); return; }
+    if (!cleanPaterno) { setNcError('El apellido paterno es obligatorio'); return; }
+    if (cleanPhone.length !== 10) { setNcError('El teléfono debe tener 10 dígitos'); return; }
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setNcError('Ingresa un correo electrónico válido');
+      return;
     }
+    if (!ncCalle.trim() || !ncNumero.trim() || !ncColonia.trim() || !ncMunicipio.trim()) {
+      setNcError('Calle, número, colonia y municipio son obligatorios');
+      return;
+    }
+
     setNcSaving(true);
-    const fullName = `${ncName.trim()} ${ncPaterno.trim()}${ncMaterno.trim() ? ' ' + ncMaterno.trim() : ''}`;
+
+    const { data: existingPhone } = await supabase
+      .from('customers')
+      .select('id')
+      .eq('phone', cleanPhone)
+      .maybeSingle();
+    if (existingPhone) {
+      setNcError('Ya existe un cliente registrado con ese número de WhatsApp.');
+      setNcSaving(false);
+      return;
+    }
+
+    const { data: existingEmail } = await supabase
+      .from('customers')
+      .select('id')
+      .ilike('email', cleanEmail)
+      .maybeSingle();
+    if (existingEmail) {
+      setNcError('Ya existe un cliente registrado con ese correo electrónico.');
+      setNcSaving(false);
+      return;
+    }
+
+    const fullName = `${cleanName} ${cleanPaterno}${cleanMaterno ? ' ' + cleanMaterno : ''}`;
     const fullAddress = `${ncCalle.trim()} ${ncNumero.trim()}, ${ncColonia.trim()}${ncPoblacion.trim() ? ', ' + ncPoblacion.trim() : ''}, ${ncMunicipio.trim()}`;
     const code = generateCustomerCode();
     const { data, error: insErr } = await supabase.from('customers').insert({
       name: fullName,
       codigo_cliente: code,
-      paterno: ncPaterno.trim(),
-      materno: ncMaterno.trim() || null,
-      phone: ncPhone.replace(/\D/g, ''),
+      paterno: cleanPaterno,
+      materno: cleanMaterno || null,
+      phone: cleanPhone,
+      email: cleanEmail,
       address: fullAddress,
       calle: ncCalle.trim(),
       numero_ext: ncNumero.trim(),
@@ -1567,18 +1690,32 @@ export default function POSPage() {
     if (insErr) {
       console.error(insErr);
       setNcError(insErr.code === '23505'
-        ? 'Ya existe un cliente con ese teléfono. Verifica el número.'
+        ? 'Ya existe un cliente con ese WhatsApp o correo electrónico.'
         : 'No se pudo registrar el cliente. Verifica los datos.');
       setNcSaving(false);
       return;
     }
+
     const created = data as Customer;
+    const storeName = currentBranch?.name ?? 'Tienda Bienestar';
+    const logoUrl = resolveStoreLogoUrl((currentBranch as { logo_url?: string | null } | null)?.logo_url);
+    const emailOk = await sendWelcomeEmail(created, storeName, logoUrl);
+
     setCustomers((prev) => [...prev, created]);
     setSelectedCustomer(created);
     setSendPhone(created.phone ?? '');
-    setNcName(''); setNcPaterno(''); setNcMaterno(''); setNcPhone('');
+    setSendEmail(created.email ?? '');
+    setNcName(''); setNcPaterno(''); setNcMaterno(''); setNcPhone(''); setNcEmail('');
     setNcCalle(''); setNcNumero(''); setNcColonia(''); setNcPoblacion(''); setNcMunicipio('');
-    setNcSaving(false); setNewCustomerOpen(false); setCustomerSearchOpen(false);
+    setNcSaving(false);
+    setNewCustomerOpen(false);
+    setCustomerSearchOpen(false);
+    setWelcomeCustomer({
+      customer: created,
+      storeName,
+      logoUrl,
+      emailStatus: emailOk ? 'sent' : 'failed',
+    });
   };
 
   const filteredCustomers = customers.filter((c) =>
@@ -2211,9 +2348,9 @@ export default function POSPage() {
         </div>
       </Modal>
 
-      <Modal open={newCustomerOpen} onClose={() => { setNewCustomerOpen(false); setCustomerSearchOpen(false); }} title="Nuevo cliente" size="md">
+      <Modal open={newCustomerOpen} onClose={() => { setNewCustomerOpen(false); setCustomerSearchOpen(false); setNcError(null); }} title="Nuevo cliente" size="md">
         <div className="space-y-3">
-          <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">El sistema genera automáticamente un código único para el cliente.</div>
+          <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">El sistema genera automáticamente un código único para el cliente y le envía su bienvenida por correo. Una vez guardado, solo el administrador podrá modificar sus datos.</div>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Nombre *"><Input value={ncName} onChange={(e) => setNcName(e.target.value)} placeholder="Nombre" /></Field>
             <Field label="Apellido paterno *"><Input value={ncPaterno} onChange={(e) => setNcPaterno(e.target.value)} /></Field>
@@ -2221,6 +2358,14 @@ export default function POSPage() {
           <Field label="Apellido materno"><Input value={ncMaterno} onChange={(e) => setNcMaterno(e.target.value)} /></Field>
           <Field label="WhatsApp (10 dígitos) *">
             <PhoneDigitsInput value={ncPhone} onChange={setNcPhone} />
+          </Field>
+          <Field label="Correo electrónico *">
+            <Input
+              type="email"
+              value={ncEmail}
+              onChange={(e) => setNcEmail(e.target.value)}
+              placeholder="cliente@correo.com"
+            />
           </Field>
           <div className="grid grid-cols-3 gap-3">
             <div className="col-span-2"><Field label="Calle *"><Input value={ncCalle} onChange={(e) => setNcCalle(e.target.value)} /></Field></div>
@@ -2234,9 +2379,89 @@ export default function POSPage() {
           {ncError && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{ncError}</div>}
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => { setNewCustomerOpen(false); setNcError(null); }}>Cancelar</Button>
-            <Button onClick={saveQuickCustomer} disabled={ncSaving}>{ncSaving ? 'Guardando...' : 'Guardar y seleccionar'}</Button>
+            <Button onClick={saveQuickCustomer} disabled={ncSaving}>{ncSaving ? 'Guardando y enviando...' : 'Guardar y seleccionar'}</Button>
           </div>
         </div>
+      </Modal>
+
+      <Modal open={!!welcomeCustomer} onClose={() => setWelcomeCustomer(null)} title="¡Bienvenido a bordo!" size="sm">
+        {welcomeCustomer && (
+          <div className="space-y-4 py-1 text-center">
+            <div className="rounded-2xl border border-emerald-200 bg-gradient-to-b from-emerald-50 to-white p-5 shadow-xs">
+              <img
+                src={welcomeCustomer.logoUrl}
+                alt={welcomeCustomer.storeName}
+                className="mx-auto mb-3 h-14 max-w-[220px] object-contain"
+              />
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold uppercase tracking-wide text-emerald-800">
+                <Sparkles size={13} /> Alta confirmada
+              </div>
+              <h3 className="mt-2.5 text-xl font-extrabold text-slate-900">
+                ¡Bienvenido a bordo, {welcomeCustomer.customer.name}!
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">{welcomeCustomer.storeName}</p>
+
+              <div className="mt-4 rounded-xl border border-slate-200 bg-white p-3.5 text-left text-sm">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <span className="text-slate-500">Número de cliente</span>
+                  <span className="rounded-md bg-emerald-50 px-2.5 py-1 font-mono text-sm font-extrabold text-emerald-700">
+                    {welcomeCustomer.customer.codigo_cliente ?? 'Asignado'}
+                  </span>
+                </div>
+                <div className="mt-2 flex items-center justify-between text-xs">
+                  <span className="text-slate-500">WhatsApp</span>
+                  <span className="font-semibold text-slate-800">{welcomeCustomer.customer.phone ?? '—'}</span>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-500">Correo</span>
+                  <span className="truncate font-semibold text-slate-800">{welcomeCustomer.customer.email ?? '—'}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className={`rounded-lg px-3 py-2 text-xs font-medium ${
+              welcomeCustomer.emailStatus === 'sent'
+                ? 'bg-emerald-50 text-emerald-700'
+                : 'bg-amber-50 text-amber-800'
+            }`}>
+              {welcomeCustomer.emailStatus === 'sent'
+                ? `Se envió la bienvenida y su número de cliente a ${welcomeCustomer.customer.email}.`
+                : 'Cliente guardado, pero no se pudo confirmar el envío automático del correo.'}
+            </div>
+
+            <div className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-600">
+              <Lock size={13} className="text-slate-500" />
+              <span>
+                {canEditCustomer
+                  ? 'Modo administrador: puedes modificar este cliente si lo requieres.'
+                  : 'Datos protegidos: solo el administrador puede modificar este cliente.'}
+              </span>
+            </div>
+
+            <div className="flex gap-2">
+              <Button
+                variant="secondary"
+                className="flex-1"
+                disabled={resendingWelcome || !welcomeCustomer.customer.email}
+                onClick={async () => {
+                  setResendingWelcome(true);
+                  const ok = await sendWelcomeEmail(
+                    welcomeCustomer.customer,
+                    welcomeCustomer.storeName,
+                    welcomeCustomer.logoUrl,
+                  );
+                  setWelcomeCustomer((prev) => prev ? { ...prev, emailStatus: ok ? 'sent' : 'failed' } : null);
+                  setResendingWelcome(false);
+                }}
+              >
+                {resendingWelcome ? 'Reenviando...' : 'Reenviar correo'}
+              </Button>
+              <Button className="flex-1" onClick={() => setWelcomeCustomer(null)}>
+                Continuar en caja
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       <Modal open={!!rechargeConfirmation} onClose={() => {}} title={rechargeConfirmation?.result.ok && rechargeConfirmation.reason !== '__needs_reason__' ? 'Confirmar recarga' : 'Recarga no confirmada'} size="sm">
